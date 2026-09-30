@@ -152,9 +152,10 @@ Installation (idempotente, relançable ; mode non interactif via variables d'env
      `{serverHostname: MAIL_HOSTNAME, defaultDomain: MAIL_DOMAIN, requestTlsCertificate: false}` →
      Stalwart renvoie un admin permanent `admin@MAIL_DOMAIN` + mot de passe, stocké dans `.env`
      (`STALWART_ADMIN`, fichier `0600`) → `STALWART_RECOVERY_ADMIN` retiré de `.env` (la doc Stalwart
-     recommande de ne pas le laisser actif) → **redémarrage du conteneur** (obligatoire pour sortir du
-     mode bootstrap). Le domaine `MAIL_DOMAIN` est créé par le bootstrap (DKIM Ed25519 + RSA automatique).
-     *À vérifier au plan 2 : auth Basic de l'admin permanent sur `/jmap/`.*
+     recommande de ne pas le laisser actif) → **recréation du conteneur** (`docker compose up -d`, pas
+     `restart`, qui ne relit pas `.env`) : obligatoire pour sortir du mode bootstrap et pour désactiver
+     l'admin de secours. Le domaine `MAIL_DOMAIN` est créé par le bootstrap (DKIM Ed25519 + RSA automatique).
+     Auth Basic de l'admin permanent sur `/jmap/` : vérifiée (FINDINGS §1).
    - Puis, chaque création précédée d'un `x:…/query` (filtres `name` / `clientId`) :
      - `x:Account` `{"@type":"User", name: <partie locale d'ADMIN_EMAIL>, domainId,
        credentials:{"0":{"@type":"Password",secret}}, aliases:{"0":{name:"postmaster",domainId},
@@ -447,8 +448,8 @@ Commits, `CHANGELOG.md` manuel avec une section « Migration » par release (rel
 rythme augmente).
 
 **RGPD** (README) : l'exploitant du serveur est responsable de traitement ; stalmail-web ne charge
-aucune ressource externe et n'envoie aucune télémétrie ; purge Corbeille/Indésirables proposée à
-l'installation.
+aucune ressource externe et n'envoie aucune télémétrie ; purge Corbeille/Indésirables activée par défaut
+(30 jours, `x:DataRetention.expungeTrashAfter`, réglable ; README).
 
 ## 11. Points tranchés
 
@@ -459,6 +460,7 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 |---|---|
 | Rechargement des certificats | ACME natif Stalwart en `Http01`, relayé par Caddy : validé (§4.4) |
 | Révocation de token | Aucun endpoint → déconnexion locale (§5.9) |
+| Admin permanent | Auth Basic sur `/jmap/` : validée ; recovery admin retiré après bootstrap (§4.5.5) |
 | Admin Stalwart | Servie sous `/admin` par Stalwart → publiée en natif sur `ADMIN_PORT` (§4.1) |
 | API d'administration | `POST /jmap/`, bootstrap par `x:Bootstrap` + redémarrage : validé (§4.5) |
 | Enregistrements DNS | `x:Domain/get` → `dnsZoneFile` (zone BIND), filtré (§4.5.6) |
@@ -467,5 +469,5 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 | Épinglés / favoris | `hasKeyword` / `notKeyword` + `collapseThreads` en un lot : validé (§6) |
 | Réponse `/api/auth` | Champ `client_code` (et non `clientCode`) (§5.3) |
 
-Restent à vérifier au plan 2 : auth Basic de l'admin permanent sur `/jmap/`, rattachement d'un
+Restent à vérifier au plan 2 : rattachement d'un
 `x:MtaRoute` Relay à la stratégie sortante, renouvellement ACME en staging Let's Encrypt.

@@ -6,6 +6,8 @@
 - **API d'administration = `POST /jmap/`** (l'`apiUrl` de la session JMAP), avec `using: [core, urn:stalwart:jmap]`.
   `/api` répond 404 : les exemples `curl …/api` de la doc de référence sont faux pour 0.16.24.
 - Auth Basic `STALWART_RECOVERY_ADMIN` acceptée sur `/jmap/`, y compris après bootstrap.
+- **Auth Basic de l'admin permanent** (`admin@example.test` + secret renvoyé par `x:Bootstrap/set`) acceptée
+  sur `/jmap/` après redémarrage : `x:Domain/query` et `x:Account/query` OK (vérifié le 2026-09-30, relecture finale).
 - La session JMAP annonce aussi `urn:ietf:params:jmap:websocket` (non utilisé en V1).
 
 ## 2. Bootstrap par l'API (§12.2) — VERDICT : OK
@@ -84,6 +86,33 @@
 - Confiance CA en local : Stalwart (reqwest + rustls, racines système) ignore `SSL_CERT_FILE` seul ;
   il a fallu remplacer `/etc/ssl/certs/ca-certificates.crt` par bundle système + CA Pebble. Inutile en
   prod avec Let's Encrypt.
+- **Preuve** (ré-exécution du 2026-09-30, `spikes/out/acme-evidence.txt`) : deux certificats distincts,
+  Caddy `serial=529B0756AFD8AF05` sur 10.30.0.10:443, Stalwart `serial=36C5DF031E7AAA5A` sur 10.30.0.20:443
+  et :993, tous deux `DNS:mail.example.test`, émetteur Pebble ; deux autorisations `set VALID` distinctes.
+
+```
+# ACME evidence 2026-09-30T21:05:37Z
+"msg":"certificate obtained successfully","identifier":"mail.example.test","issuer":"pebble:14000-dir"
+Pebble 2026/09/30 21:05:24 authz vvNu4oKUktmjUbv_n31p2CHrGWz3u6or33Q7PyZFe3A set VALID by completed challenge TQneSrNIPz7Ebm5nMSOducMrUyBwJ4qyJLmObsdC8Dk
+Pebble 2026/09/30 21:05:24 Issued certificate serial 529b0756afd8af05 for order t-ri9288CVIuz9l2mJnT6vuZJDnST-WShecpmOTK438
+Pebble 2026/09/30 21:05:34 authz 4rSW1FGPd9Yie1z2fGUhW5r_WX2zZsvGO-Dj2gH4yzM set VALID by completed challenge VcuhXZcniGMocW1idCHpGYdw1be2fBk1eoqV-usKcfs
+Pebble 2026/09/30 21:05:35 Issued certificate serial 36c5df031e7aaa5a for order Al1k43dBMmShJm3KYhLVodSCW56AMNJOw_-pGwjdCTE
+== 10.30.0.10:443
+issuer=CN=Pebble Intermediate CA 59847e
+serial=529B0756AFD8AF05
+X509v3 Subject Alternative Name: critical
+    DNS:mail.example.test
+== 10.30.0.20:443
+issuer=CN=Pebble Intermediate CA 59847e
+serial=36C5DF031E7AAA5A
+X509v3 Subject Alternative Name: critical
+    DNS:mail.example.test
+== 10.30.0.20:993
+issuer=CN=Pebble Intermediate CA 59847e
+serial=36C5DF031E7AAA5A
+X509v3 Subject Alternative Name: critical
+    DNS:mail.example.test
+```
 - Non testé : renouvellement (Pebble émet des certificats longs). Stalwart le gère nativement
   (`renewBefore`), à observer en staging.
 
