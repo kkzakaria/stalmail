@@ -1,0 +1,22 @@
+{
+	email spike@example.test
+	cert_issuer acme https://pebble:14000/dir {
+		trusted_roots /etc/caddy/pebble.minica.pem
+		disable_tlsalpn_challenge
+	}
+}
+
+http://mail.example.test {
+	# Les challenges de Caddy sont interceptés par Caddy avant ce bloc ;
+	# tout autre token est relayé à Stalwart.
+	handle /.well-known/acme-challenge/* {
+		reverse_proxy stalwart:8080
+	}
+	handle {
+		redir https://{host}{uri}
+	}
+}
+
+https://mail.example.test {
+	respond "caddy ok"
+}
