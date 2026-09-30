@@ -36,11 +36,19 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          show_full_output: true  # diagnostic temporaire
-          plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
-          plugins: 'code-review@claude-code-plugins'
-          prompt: '/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
-          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
-          # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
-          # or https://code.claude.com/docs/en/cli-reference for available options
+          # Consigne directe : le plugin /code-review lance un agent en arrière-plan,
+          # abandonné quand la session headless se termine (aucun commentaire publié).
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
 
+            Relis cette pull request toi-même, sans lancer d'agent en arrière-plan. Réponds en français.
+            1. Lis le contexte avec `gh pr view` et le diff avec `gh pr diff`.
+            2. Cherche en priorité : bugs et erreurs factuelles, failles de sécurité, incohérences avec
+               la spec (docs/superpowers/specs/) et le plan concerné (docs/superpowers/plans/).
+               Ignore le style des scripts jetables de spikes/.
+            3. Pour chaque problème précis et localisé, publie un commentaire inline avec
+               mcp__github_inline_comment__create_inline_comment.
+            4. Termine par UN commentaire de synthèse via `gh pr comment` : verdict (bloquant / à
+               corriger / OK), liste courte des points classés par gravité.
+          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"'
