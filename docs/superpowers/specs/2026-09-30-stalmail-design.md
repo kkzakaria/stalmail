@@ -1,6 +1,6 @@
 # Stalmail — spécification de conception (V1)
 
-Date : 2026-09-30 · Statut : en revue
+Date : 2026-09-30 · Statut : en revue (rév. 2, après relecture d'architecture)
 
 ## 1. Objectif
 
@@ -13,18 +13,34 @@ stalmail-web est un produit distribué et maintenu. Il se distingue par :
 - **Simplicité** : interface pour non-techniciens, installation guidée en CLI.
 
 Hors V1 (V2+) : calendrier, contacts, résumés/réponses IA, « Reporter » (snooze), comptes d'autres
-serveurs, assistant d'installation web, chiffrement PGP/S-MIME.
+serveurs, assistant d'installation web, chiffrement PGP/S-MIME, synchronisation des réglages entre
+appareils, langues autres que le français.
+
+Conséquence assumée de l'absence de backend : les réglages d'apparence et de notification sont
+propres à chaque appareil.
 
 ## 2. Existant
 
 Le prototype Claude Design est importé dans `design/` (référence, non buildé) : React 18 UMD + Babel
 navigateur, ~7 000 lignes, données simulées.
 
-- **Repris** : `mail.css` (thèmes, accent, densité), icônes, Sidebar, MailList (Row, swipe, filtres
-  de date, squelettes), Reader, Composer, Settings, Help, parcours de connexion (`mail-addaccount.jsx`),
-  raccourcis clavier.
-- **Jeté** : `tweaks-panel.jsx` (outil Claude Design), `mail-data.jsx` (données simulées, sauf les
-  générateurs réutilisés par `seed.ts`), le monolithe `App` (découpé).
+**Repris** : `mail.css` (thèmes, accent, densité), icônes, Sidebar, MailList (Row, swipe, filtres de
+date, squelettes), Reader, Composer, Settings, Help, étapes email → mot de passe de
+`mail-addaccount.jsx`, raccourcis clavier.
+
+**Retiré** (ne pas porter, pas de code mort) :
+
+- `tweaks-panel.jsx` (outil Claude Design) et `mail-data.jsx` (sauf ses générateurs, réutilisés par
+  `seed.ts`).
+- Reporter / snooze : barre du lecteur, menu de ligne, `SNOOZE_OPTIONS`, dossier « En attente ».
+- IA : résumé, réponses suggérées, « Générer un brouillon », « Améliorer », section Intelligence des
+  réglages.
+- Calendrier et Contacts (entrées « Espaces » de la sidebar, `mail-contacts.jsx`, `CalendarView`).
+- Multi-compte multi-serveur : `AddAccountView` réduit à email → mot de passe → TOTP ; retirer les
+  7 méthodes alternatives (SSO, clé d'accès, SMS, QR…) et « comptes trouvés sur cet appareil ».
+- Actions « Ignorer », « Filtrer », « Bloquer », « Hameçonnage », menu « Options d'envoi ».
+- Simulations : latence, arrivée de mails, dates codées en dur (`2026-06-08`, `FR_MONTHS`).
+- Le monolithe `App` (découpé, §7).
 
 ## 3. Structure du dépôt
 
@@ -38,6 +54,7 @@ stalmail/
 ├── docker-compose.yml
 ├── compose.dev.yml      # Stalwart seul, pour `vite dev`
 ├── install.sh
+├── README.md
 └── CHANGELOG.md
 ```
 
@@ -47,63 +64,113 @@ stalmail/
 
 | Service | Image | Ports publics |
 |---|---|---|
-| `stalwart` | `stalwartlabs/stalwart:<version figée>` | 25, 465, 587, 993, 4190 (standards, non modifiables) |
-| `stalmail-web` | `ghcr.io/<org>/stalmail-web:<STALMAIL_VERSION>` | 80, `WEBMAIL_PORT`, `ADMIN_PORT` |
+| `stalwart` | `stalwartlabs/stalwart:<version figée>` | 25, 465, 587, 993, 4190 (standards) ; `ADMIN_PORT` → listener HTTPS natif de Stalwart |
+| `stalmail-web` | `ghcr.io/<org>/stalmail-web:<STALMAIL_VERSION>` | 80, `WEBMAIL_PORT` |
 
-HTTP de Stalwart interne au réseau Docker uniquement (`stalwart:8080`). Pas de base de données
-supplémentaire, pas de backend stalmail-web.
+- Le listener HTTP interne de Stalwart (`stalwart:8080`) n'est jamais publié : il ne sert qu'à Caddy.
+- L'administration est servie **directement par Stalwart** sur son listener HTTPS natif (`/admin`),
+  publié sur `ADMIN_PORT`, avec le certificat de Stalwart (§4.4). Caddy ne la proxifie pas : elle
+  peut être fermée au pare-feu ou réservée à un VPN indépendamment du webmail.
+- Les deux services : `restart: unless-stopped`, `logging` json-file avec `max-size: 10m`,
+  `max-file: 3`, `healthcheck` (Stalwart : HTTP sur `:8080` ; Caddy : `/` sur le port interne).
+- Pas de base de données supplémentaire, pas de backend stalmail-web.
 
-### 4.2 Ports configurables (`.env`)
+### 4.2 Variables (`.env`)
 
 ```env
 STALMAIL_VERSION=0.1.0
-DOMAIN=mail.exemple.fr
-WEBMAIL_PORT=443     # webmail
-ADMIN_PORT=8443      # interface d'administration Stalwart
+MAIL_HOSTNAME=mail.exemple.fr   # hôte du serveur : A, PTR, certificats, URL du webmail
+MAIL_DOMAIN=exemple.fr          # domaine des adresses : MX, SPF, DKIM, DMARC
+ADMIN_EMAIL=moi@exemple.fr      # premier utilisateur
+WEBMAIL_PORT=443
+ADMIN_PORT=8443
+# Relais SMTP sortant (optionnel, proposé si le port 25 sortant est fermé)
+RELAY_HOST=
+RELAY_PORT=587
+RELAY_USER=
+RELAY_PASS=
+STALWART_RECOVERY_ADMIN=admin:<généré>
 ```
 
-Le port 80 reste ouvert (challenge ACME HTTP-01 + redirection HTTPS). Les ports mail restent
-standards : le 25 est imposé par la livraison MX.
+- Défaut de `MAIL_DOMAIN` à l'installation : `MAIL_HOSTNAME` sans son premier label.
+- Le port 80 reste ouvert (challenges ACME HTTP-01 de Caddy et de Stalwart, redirection HTTPS).
+- Les ports mail restent standards : le 25 est imposé par la livraison MX.
 
-### 4.3 Routage Caddy (hôte `DOMAIN`)
+### 4.3 Routage Caddy (hôte `MAIL_HOSTNAME`)
+
+Port 80 :
+
+- `/.well-known/acme-challenge/*` : challenges de Caddy résolus par Caddy ; les autres tokens
+  proxifiés vers `stalwart:8080` (challenge ACME de Stalwart, §4.4).
+- tout le reste → redirection HTTPS.
 
 Sur `WEBMAIL_PORT` :
 
 - `/.well-known/jmap`, `/.well-known/oauth-*`, `/jmap/*`, `/auth/*`, `/api/*` → `stalwart:8080`
 - tout le reste → `dist/`, fallback `index.html`
-- en-têtes : CSP `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
-  img-src 'self' data: blob: https:; frame-ancestors 'none'` (l'iframe `srcdoc` hérite de la CSP :
-  les styles inline des mails doivent passer, jamais les scripts ; `https:` en `img-src` ne sert
-  qu'après clic « Afficher les images »), `Referrer-Policy: no-referrer`,
-  `X-Content-Type-Options: nosniff`
-- polices (Onest, etc.) auto-hébergées dans `dist/` : pas de Google Fonts (CSP + vie privée)
-- cache : `index.html` en `no-cache`, assets hashés en `immutable`
+- en-têtes :
+  - CSP `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+    img-src 'self' data: blob: https:; font-src 'self'; object-src 'none'; base-uri 'none';
+    form-action 'self'; frame-ancestors 'none'` (l'iframe `srcdoc` hérite de la CSP : les styles
+    inline des mails doivent passer, jamais les scripts ; `https:` en `img-src` ne sert qu'après clic
+    « Afficher les images »)
+  - `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
+    `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`
+- cache : `index.html` et `manifest.webmanifest` en `no-cache`, assets hashés en `immutable`
+- polices (Onest, etc.) auto-hébergées dans `dist/` : aucune ressource externe (CSP + vie privée)
 
-Sur `ADMIN_PORT` : tout → `stalwart:8080` (interface web d'administration).
-
-Mode `DOMAIN=localhost` : `tls internal` (dev local et CI).
+Mode `MAIL_HOSTNAME=localhost` : `tls internal` (dev local et CI), certificats auto-signés des deux
+côtés.
 
 ### 4.4 Certificats
 
-Caddy obtient le certificat. Stalwart monte le volume de certificats de Caddy **en lecture seule**
-et l'utilise pour SMTP/IMAP. **À vérifier à l'implémentation** : rechargement du certificat renouvelé
-par Stalwart ; sinon, rechargement périodique déclenché par `install.sh`.
+- Caddy obtient son certificat pour `MAIL_HOSTNAME` (webmail).
+- **Stalwart obtient son propre certificat** pour `MAIL_HOSTNAME` via son ACME natif (HTTP-01), le
+  challenge transitant par Caddy sur le port 80 (§4.3). Il sert SMTP, IMAP, Sieve et `ADMIN_PORT`,
+  et le renouvellement/rechargement est natif. Deux certificats indépendants, aucun partage.
+- **Tâche 1 de l'implémentation : spike de validation** (challenge relayé par Caddy, émission,
+  renouvellement).
+- Repli si le spike échoue : volume de certificats Caddy monté en lecture seule dans Stalwart +
+  objet `Certificate` (`@type: File`) + `defaultCertificateId` dans `SystemSettings` + tâche
+  périodique `x:Action/set` `ReloadTlsCertificates`.
 
 ### 4.5 `install.sh`
 
-Commandes : `install.sh` (installation) et `install.sh upgrade [version]`.
+Commandes : `install.sh` (installation), `install.sh status`, `install.sh backup`,
+`install.sh upgrade [version]` (§10).
 
-Installation (idempotente, relançable) :
+Installation (idempotente, relançable ; mode non interactif via variables d'environnement) :
 
-1. Vérifie Docker et la disponibilité des ports.
-2. Demande le domaine et l'email admin (ou lit les variables d'environnement : mode non interactif).
-3. Génère `.env` avec un mot de passe admin aléatoire, affiché une seule fois.
-4. `docker compose up -d`, attend que Stalwart réponde.
-5. Via l'API Stalwart : crée le domaine, le compte admin et le client OAuth `stalmail-web`
-   (`x:OAuthClient/set`, redirect URI sur `DOMAIN:WEBMAIL_PORT`). Chaque création vérifie d'abord
-   l'existence.
-6. Récupère et affiche les enregistrements DNS générés par Stalwart (MX, SPF, DKIM, DMARC, SRV
-   autoconfig) et rappelle le PTR à configurer chez l'hébergeur.
+1. Vérifie Docker, la disponibilité des ports et l'espace disque.
+2. Demande `MAIL_HOSTNAME`, `MAIL_DOMAIN` (défaut dérivé), `ADMIN_EMAIL`.
+3. Génère `.env` : `STALWART_RECOVERY_ADMIN` (superadmin Stalwart, aléatoire) et mot de passe du
+   premier utilisateur (aléatoire). Les deux sont affichés **une seule fois**.
+4. `docker compose up -d`, attend le healthcheck de Stalwart.
+5. Via l'API Stalwart (authentifiée en superadmin), chaque création précédée d'un `x:…/query`
+   d'existence :
+   - domaine `MAIL_DOMAIN` (`x:Domain/set`, `dkimManagement: {"@type":"Automatic"}`) ;
+   - premier utilisateur `ADMIN_EMAIL`, alias `postmaster@` et `abuse@` vers ce compte ;
+   - client OAuth `stalmail-web` (`x:OAuthClient/set`), `redirectUris` avec origine normalisée
+     (`https://MAIL_HOSTNAME` sans `:443`, sinon `https://MAIL_HOSTNAME:WEBMAIL_PORT`) ;
+   - réglages ACME (§4.4) ;
+   - relais SMTP si `RELAY_HOST` est renseigné ;
+   - purge automatique Corbeille et Indésirables (30 jours, proposée, désactivable).
+   **À valider en premier** (spike avec §4.4) : tout le bootstrap est faisable par l'API objets, sans
+   l'assistant web.
+6. Affiche les enregistrements DNS extraits de `dnsZoneFile` (`x:Domain/get`), **filtrés à MX, SPF,
+   DKIM, DMARC**, plus l'enregistrement A de `MAIL_HOSTNAME`. MTA-STS, TLS-RPT, autoconfig et
+   autodiscover ne sont pas affichés en V1 (non servis).
+7. **Diagnostic de délivrabilité** :
+   - port 25 sortant (connexion TCP vers un MX public, timeout 5 s) ;
+   - A(`MAIL_HOSTNAME`) = IP publique du serveur ;
+   - PTR(IP publique) = `MAIL_HOSTNAME`.
+   Si le port 25 sortant est fermé : explique la situation (hébergeurs et FAI qui bloquent) et
+   propose de saisir `RELAY_*` puis réapplique l'étape 5. Si le PTR ne correspond pas : indique
+   comment le configurer chez l'hébergeur. Les écarts DNS sont des avertissements, pas des erreurs
+   (propagation).
+
+`install.sh status` : état des conteneurs, espace disque, dates d'expiration des certificats, relance
+du diagnostic de l'étape 7.
 
 ## 5. Authentification
 
@@ -111,17 +178,26 @@ L'UI de connexion est celle du design ; aucune authentification Basic.
 
 1. Email + mot de passe → `POST /api/auth`
    `{type:"authCode", accountName, accountSecret, clientId:"stalmail-web", redirectUri, codeChallenge, codeChallengeMethod:"S256"}`.
-2. Réponse `mfaRequired` → champ code TOTP → même requête avec `mfaToken`.
+2. Réponse `mfaRequired` → **écran TOTP** (un champ 6 chiffres, à concevoir : absent du prototype) →
+   même requête avec `mfaToken`.
 3. Réponse `authenticated` → `clientCode` → `POST /auth/token`
-   (`grant_type=authorization_code`, `code_verifier`) → access token + refresh token.
-4. Le mot de passe est effacé de la mémoire après l'étape 1 ou 2 ; il n'est jamais stocké.
-5. Access token **en mémoire uniquement** ; refresh token en `localStorage` (protégé par la CSP et
+   (`grant_type=authorization_code`, `code`, `code_verifier`, `redirect_uri`, `client_id`) → access
+   token + refresh token.
+4. Réponse `failure` ou 401/429 : messages distincts (identifiants invalides, trop de tentatives —
+   Stalwart limite les essais, pas de fail2ban côté stalmail).
+5. Le mot de passe est effacé de la mémoire après l'étape 1 ou 2 ; il n'est jamais stocké.
+6. Access token **en mémoire uniquement** ; refresh token en `localStorage` (protégé par la CSP et
    l'iframe sandbox des mails).
-6. Appels JMAP : `Authorization: Bearer`. Sur 401 : un seul refresh puis rejeu ; échec → écran de
-   connexion.
-7. Déconnexion : suppression locale des tokens + révocation côté serveur si l'endpoint est disponible.
+7. **Refresh proactif** à `expires_in − 60 s`. Avant chaque refresh, relecture du refresh token dans
+   `localStorage` (un autre onglet a pu le faire tourner) ; écoute de l'évènement `storage` pour
+   partager la session entre onglets.
+8. Appels JMAP : `Authorization: Bearer`. Sur 401 malgré tout : un seul refresh puis rejeu ; échec →
+   écran de connexion.
+9. **Déconnexion locale uniquement** (Stalwart n'a pas d'endpoint de révocation) : suppression des
+   tokens ; libellé UI « Se déconnecter de cet appareil ».
 
-`/api/auth` appartient à l'API récente de Stalwart : la version de Stalwart est figée par release.
+Durées par défaut Stalwart : access 1 h, refresh 30 j. `/api/auth` appartient à l'API récente de
+Stalwart : la version de Stalwart est figée par release.
 
 ## 6. Couche JMAP (`web/src/jmap/`)
 
@@ -130,18 +206,34 @@ Aucune dépendance externe.
 - **`auth.ts`** : flux §5, PKCE, refresh.
 - **`client.ts`** : récupère la session (`/.well-known/jmap`) au démarrage (comptes, capacités,
   `downloadUrl`, `uploadUrl`, `eventSourceUrl`). `request(calls)` envoie un lot d'appels en une
-  requête avec back-references (`#ids`) : `query` + `get` en un aller-retour. Gestion du 401 (§5).
+  requête avec back-references (`#ids`). Gestion du 401 (§5.8).
 - **`store.ts`** : maps par type (`Mailbox`, `Email`, `Thread`, `Identity`) avec leur `state`.
-  Listes = résultats `Email/query` (`collapseThreads: true`) mis en cache par (filtre, tri),
-  paginées par 50. Abonnement des composants via `useSyncExternalStore`.
-- **`push.ts`** : `EventSource` sur `eventSourceUrl`. Sur `StateChange` : `Email/changes`,
-  `Mailbox/changes`, fusion, invalidation des listes touchées (rechargement de la page visible).
-  Coupure → reconnexion avec backoff exponentiel puis rattrapage `/changes` depuis le dernier `state`.
+  Abonnement des composants via `useSyncExternalStore`.
+- **`push.ts`** : **`fetch` avec Bearer** sur `eventSourceUrl` (`types=Email,Mailbox`,
+  `closeafter=no`, `ping=30`), flux `text/event-stream` lu via `ReadableStream` et parsé à la main.
+  `EventSource` natif exclu : il ne peut pas envoyer d'en-tête `Authorization` et Stalwart n'offre
+  pas de ticket pour ce point d'accès. Sur `StateChange` : `Email/changes`, `Mailbox/changes`,
+  fusion, invalidation des listes touchées. Absence de ping pendant 2 × l'intervalle ou coupure →
+  reconnexion avec backoff exponentiel puis rattrapage `/changes` depuis le dernier `state`.
   `cannotCalculateChanges` → rechargement complet du type concerné.
 
-**Mises à jour optimistes** : archiver, supprimer, spam, lu/non lu, favori, épingler, étiqueter
-s'appliquent immédiatement au store, puis `Email/set`. Échec → rollback + toast d'erreur. Le
-mécanisme « Annuler » du design réutilise le même snapshot.
+**Chargement de la liste** (un seul aller-retour) :
+`Email/query` (`collapseThreads: true`, par pages de 50) → `Email/get` avec `properties` réduites
+(`id threadId mailboxIds keywords from to subject receivedAt preview hasAttachment`) → `Thread/get`
+(nombre de messages du fil). Listes mises en cache par (compte, filtre, tri).
+
+**Épinglés** : deux `Email/query` dans le même lot (`hasKeyword: $pinned` puis le reste, avec
+`notKeyword: $pinned`), concaténés. `$pinned` est posé sur le dernier email du fil.
+
+**Lecture d'un fil** : `Email/get` des `emailIds` du thread avec `fetchHTMLBodyValues`,
+`fetchTextBodyValues`, `maxBodyValueBytes` (256 Ko ; au-delà, lien « Afficher tout le message »).
+
+**Actions par conversation** : archiver, supprimer, spam, étiqueter, lu/non lu s'appliquent à
+**tous** les `emailIds` du `Thread` (un seul `Email/set`). Favori et épingle : dernier email du fil.
+
+**Mises à jour optimistes** : l'action s'applique immédiatement au store, puis `Email/set`. Échec →
+rollback local + toast d'erreur. **« Annuler »** envoie au serveur l'opération inverse (snapshot des
+`mailboxIds`/`keywords` d'avant l'action) : ce n'est pas un simple rollback local.
 
 **Correspondance design → JMAP**
 
@@ -149,6 +241,7 @@ mécanisme « Annuler » du design réutilise le même snapshot.
 |---|---|
 | Dossiers système | `Mailbox` avec `role` : inbox, sent, drafts, archive, junk, trash |
 | Étiquettes | `Mailbox` sans `role` (un email peut être dans plusieurs : `mailboxIds`) |
+| Couleur d'étiquette | pas de `color` sur `Mailbox` : défaut = hash(nom) → palette du design (identique sur tous les appareils), surcharge en `localStorage` |
 | Favoris | requête `hasKeyword: $flagged` (pas une mailbox) |
 | Lu / favori / épinglé | keywords `$seen`, `$flagged`, `$pinned` |
 | Recherche | `Email/query` filtre `text` (plein texte serveur) |
@@ -172,18 +265,29 @@ web/src/
 │   ├── useMailView.ts    # dossier/étiquette/filtre/tri/sélection
 │   ├── useShortcuts.ts   # raccourcis du design
 │   └── useToast.ts
-├── mail.css              # copié du design
+├── strings.ts            # toutes les chaînes UI (FR)
+├── mail.css              # copié du design (+ §7.5)
 └── main.tsx
 ```
 
 Dépendances d'exécution : `react`, `react-dom`, `dompurify`. `react-virtuoso` seulement si le
 protocole §8.3 l'exige.
 
+**Langue** : français seul en V1. Chaînes centralisées dans `strings.ts` ; dates et durées via
+`Intl.DateTimeFormat` / `Intl.RelativeTimeFormat` (locale `fr`). L'ajout d'une langue ne touche pas
+les composants.
+
+**PWA légère** : `manifest.webmanifest` + icônes + `theme-color` (installable Android/iOS), **pas de
+service worker** en V1. Hauteurs en `100dvh` (iOS). Sur iOS, les notifications exigent l'app
+installée : l'indiquer dans Réglages → Notifications.
+
+**Vie privée** : aucune ressource externe, aucune télémétrie.
+
 ### 7.1 Routes (`useRoute`, ~40 lignes sur `history.pushState` / `popstate`)
 
 ```
-/mail/:mailbox[/:threadId]
-/label/:id[/:threadId]
+/mail/:mailbox[/:threadId]     # :mailbox = rôle (inbox, sent, drafts, archive, junk, trash, starred)
+/label/:id[/:threadId]         # :id = id JMAP de la mailbox
 /search?q=…
 /settings/:section
 /help
@@ -198,13 +302,20 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
   **sans** `allow-scripts` ni `allow-same-origin`.
 - Liens ouverts dans un nouvel onglet (`target=_blank`, `rel=noopener noreferrer`).
 - Images distantes bloquées par défaut (réécriture des `src`), bouton « Afficher les images ».
+- Images `cid:` résolues vers les pièces jointes (blob).
 - Mails texte : échappés, liens détectés.
 - Pièces jointes : `fetch` Bearer sur `downloadUrl` → blob → object URL.
 
 ### 7.3 Rédaction
 
-Éditeur `contentEditable` du design. Envoi `multipart/alternative` (HTML + texte). Pièces jointes via
-`uploadUrl`. Brouillons sauvegardés par `Email/set` (debounce).
+- Éditeur `contentEditable` du design ; `document.execCommand` assumé (déprécié mais fonctionnel
+  dans tous les navigateurs cibles).
+- Champs À / Cc / Cci : saisie libre découpée sur virgule/point-virgule, format `Nom <adresse>` ou
+  `adresse` → `EmailAddress[]` ; adresses invalides signalées, envoi bloqué tant qu'il en reste.
+- Envoi `multipart/alternative` (HTML + texte).
+- Images collées ou insérées (`data:`) converties à l'envoi en pièces jointes inline `cid:` via
+  `uploadUrl`.
+- Pièces jointes via `uploadUrl`. Brouillons sauvegardés par `Email/set` (debounce).
 
 ### 7.4 Réglages V1
 
@@ -212,31 +323,46 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 |---|---|
 | Profil (nom affiché, adresse de réponse) | `Identity` |
 | Rédaction (signature, annulation d'envoi) | `Identity` / `localStorage` |
-| Étiquettes (créer, renommer, recolorer, supprimer) | `Mailbox` (couleur en `localStorage`, clé = id) |
+| Étiquettes (créer, renommer, recolorer, supprimer) | `Mailbox` (couleur : §6) |
 | Apparence (thème, accent, densité, police, largeur) | `localStorage` |
 | Notifications (bureau, son) | `localStorage` + API `Notification` |
-| Confidentialité (blocage images) | `localStorage` ; mot de passe/2FA → lien self-service Stalwart |
+| Confidentialité (blocage images) | `localStorage` ; mot de passe/2FA → lien vers l'admin/self-service Stalwart |
 
 « Tri et alertes » (expéditeurs bloqués via Sieve) : V1.1.
+
+### 7.5 Accessibilité (V1, produit « clavier d'abord »)
+
+- Règle `:focus-visible` globale (absente du prototype).
+- Liste : conteneur `role="listbox"`, lignes `role="option"` focusables (`tabIndex`, roving focus
+  synchronisé avec j/k), `aria-selected`.
+- `Entrée` ouvre la conversation (listé dans l'aide, non câblé dans le prototype).
+- Popovers et modales : focus déplacé à l'ouverture, piégé, restitué à la fermeture ; `Échap` ferme.
+- Toasts dans une région `aria-live="polite"` (dont « Annuler »).
+- Boutons icônes : `aria-label` (les `title` du prototype ne suffisent pas).
 
 ## 8. Tests
 
 ### 8.1 Unitaires (Vitest)
 
-- `auth.ts` : PKCE, branche `mfaRequired`, refresh sur 401 avec une seule relance.
-- `store.ts` : fusion `/changes`, rollback optimiste, invalidation des listes.
-- `MessageBody` : corpus XSS (`<script>`, `on*=`, `javascript:`, SVG, CSS `url()`, `<meta refresh>`)
-  → rien ne passe ; images distantes bloquées.
+- `auth.ts` : PKCE, branche `mfaRequired`, refresh proactif, refresh sur 401 avec une seule relance,
+  relecture multi-onglets.
+- `push.ts` : parseur `text/event-stream` (évènements fragmentés entre chunks, `ping`, reconnexion).
+- `store.ts` : fusion `/changes`, rollback optimiste, « Annuler » = opération inverse, invalidation.
+- `MessageBody` : corpus XSS (`<script>`, `on*=`, `javascript:`, SVG, CSS `url()`,
+  `<meta refresh>`, `<base>`, `<form>`) → rien ne passe ; images distantes bloquées.
+- Composer : parsing des destinataires.
 - `useRoute` : lecture/écriture des 5 routes.
 
 ### 8.2 Bout en bout (Playwright, vrai Stalwart via compose + `tls internal` + `seed.ts`)
 
 1. Connexion, dont compte avec 2FA TOTP.
-2. Mail envoyé en SMTP → visible sans rechargement.
+2. Mail envoyé en SMTP → visible sans rechargement (push).
 3. Rédaction, envoi, annulation pendant le délai.
-4. Archiver + annuler ; étiqueter ; lu/non lu ; recherche.
+4. Archiver + annuler (vérifié côté serveur) ; étiqueter un fil de plusieurs messages ; lu/non lu ;
+   recherche.
 5. Viewport 390 px : retour navigateur ferme la lecture.
-6. Test de performance §8.3.
+6. Parcours complet au clavier seul (ouvrir, naviguer, archiver, rédiger, envoyer).
+7. Test de performance §8.3.
 
 ### 8.3 Protocole de performance (décide de la virtualisation)
 
@@ -244,14 +370,16 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 - Playwright scrolle jusqu'à 1 000 / 3 000 / 5 000 lignes chargées et relève : nœuds DOM, long tasks
   (`PerformanceObserver`), INP sur `j`, tas JS.
 - **Seuil** (à 3 000 lignes) : INP < 100 ms et aucune long task > 100 ms pendant le scroll.
-- Étape 1 : `content-visibility: auto` sur les lignes. Seuil tenu → terminé.
+- Étape 1 : `content-visibility: auto` + `contain-intrinsic-size` sur les lignes. Seuil tenu →
+  terminé.
 - Étape 2 sinon : `react-virtuoso` dans `MailList`.
 - Le test reste en CI comme garde-fou de régression.
 
 ### 8.4 `install.sh`
 
-ShellCheck ; exécution non interactive en CI (`DOMAIN=localhost`) → vérifie client OAuth, login,
-affichage DNS ; seconde exécution → idempotence.
+ShellCheck ; exécution non interactive en CI (`MAIL_HOSTNAME=localhost`) → vérifie domaine, premier
+utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → idempotence ;
+`backup` puis `upgrade` vers la même version → contrôle de santé OK.
 
 ## 9. CI (GitHub Actions)
 
@@ -259,7 +387,9 @@ affichage DNS ; seconde exécution → idempotence.
 2. PR et `main` : compose + Playwright + `install.sh`.
 3. Tag `v*` : build et push `ghcr.io/<org>/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`).
 
-## 10. Versionnage et mises à jour
+## 10. Versionnage, sauvegardes et mises à jour
+
+**Versionnage**
 
 - **SemVer** unique pour le produit, tag git `vX.Y.Z`.
 - Chaque release fige la version de Stalwart testée dans son `docker-compose.yml`.
@@ -267,18 +397,54 @@ affichage DNS ; seconde exécution → idempotence.
 - **Majeur** = action manuelle requise (nouvelle variable `.env` obligatoire, migration Stalwart,
   changement de ports).
 - `.env` : `STALMAIL_VERSION` explicite, jamais `latest` en production.
-- `install.sh upgrade [version]` : sauvegarde horodatée (volume Stalwart + `.env`) dans `backups/`
-  → mise à jour de `STALMAIL_VERSION` → `pull` + `up -d` → contrôle de santé (Stalwart répond,
-  login OAuth OK) → échec : retour automatique à la version précédente et restauration.
 - Version affichée dans Aide (injectée au build depuis `package.json`).
 - Pas de bannière « nouvelle version » en V1.
-- Git : `main` toujours publiable, branches + PR, CI verte obligatoire, Conventional Commits,
-  `CHANGELOG.md` manuel (release-please si le rythme augmente).
 
-## 11. Points à vérifier à l'implémentation
+**Sauvegardes : `install.sh backup`**
 
-1. Rechargement par Stalwart du certificat renouvelé par Caddy (§4.4).
-2. Endpoint de révocation de token Stalwart (§5.7).
-3. Chemin et fonctionnement de l'interface d'administration Stalwart derrière `ADMIN_PORT` (§4.3).
-4. Endpoint API Stalwart pour récupérer les enregistrements DNS d'un domaine (§4.5).
-5. Support du keyword `$pinned` et des couleurs de mailbox (sinon couleurs locales, déjà prévu).
+- Arrêt de Stalwart (`docker compose stop stalwart`, coupure de quelques secondes) → archive du
+  volume de données + `.env` dans `backups/<horodatage>.tar.gz` → redémarrage. Une copie à chaud de
+  RocksDB n'est pas garantie cohérente.
+- L'externalisation (restic, rclone…) est documentée dans le README, hors périmètre du script.
+
+**Mise à jour : `install.sh upgrade [version]`**
+
+1. Affiche les notes de migration du `CHANGELOG.md` entre la version installée et la cible ; demande
+   confirmation.
+2. **Refuse** si la cible fait sauter plus d'une version mineure de Stalwart (les montées de Stalwart
+   peuvent comporter des étapes manuelles et des migrations de données) : indique la version
+   intermédiaire à installer d'abord.
+3. `install.sh backup`.
+4. Met à jour `STALMAIL_VERSION` → `docker compose pull` → `up -d`.
+5. Contrôle de santé : healthchecks OK + login OAuth réussi.
+6. Échec → arrêt, **restauration de la sauvegarde de l'étape 3** et retour à la version précédente
+   (le rollback d'image seul ne suffit pas après une migration de données).
+
+**Git et changelog** : `main` toujours publiable, branches + PR, CI verte obligatoire, Conventional
+Commits, `CHANGELOG.md` manuel avec une section « Migration » par release (release-please si le
+rythme augmente).
+
+**RGPD** (README) : l'exploitant du serveur est responsable de traitement ; stalmail-web ne charge
+aucune ressource externe et n'envoie aucune télémétrie ; purge Corbeille/Indésirables proposée à
+l'installation.
+
+## 11. Points tranchés par la relecture (vérifiés dans la doc/le code Stalwart)
+
+| Point | Résultat |
+|---|---|
+| Rechargement des certificats | Non automatique pour un fichier externe → ACME natif Stalwart (§4.4) |
+| Révocation de token | Aucun endpoint → déconnexion locale (§5.9) |
+| Admin Stalwart | Servie sous `/admin` par Stalwart → publiée en natif sur `ADMIN_PORT` (§4.1) |
+| Enregistrements DNS | `x:Domain/get` → `dnsZoneFile`, filtré (§4.5.6) |
+| Couleurs d'étiquettes | Pas de `color` sur `Mailbox` → hash(nom) + surcharge locale (§6) |
+| Push | `EventSource` impossible avec Bearer → `fetch` + `ReadableStream` (§6) |
+
+## 12. Spikes à mener en premier (tâche 1 du plan)
+
+1. ACME Stalwart HTTP-01 relayé par Caddy sur le port 80 (§4.4).
+2. Bootstrap complet par l'API objets sans assistant web : domaine, utilisateur, alias, client OAuth,
+   ACME, relais (§4.5.5).
+3. Tri/filtre `hasKeyword` dans `Email/query` avec `collapseThreads` (épinglés, favoris) (§6).
+4. Flux push via `fetch` + Bearer sur `eventSourceUrl` (§6).
+
+Chaque spike échoué fait revenir sur la section concernée avant d'écrire le code qui en dépend.
