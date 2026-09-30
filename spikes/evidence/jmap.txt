@@ -1,0 +1,9 @@
+api/auth 200 failure 
+api/auth 200 authenticated 
+auth/token 200 [
+] expires_in 3600 
+[["Email/query",{"accountId":"c","queryState":"sai","canCalculateChanges":true,"position":0,"ids":[]},"p"],["Email/query",{"accountId":"c","queryState":"sai","canCalculateChanges":true,"position":0,"ids":["iaaaaac","eaaaaab"]},"r"],["Email/query",{"accountId":"c","queryState":"sai","canCalculateChanges":true,"position":0,"ids":[]},"f"]]
+push: écoute 20000 ms
+eventsource 200 text/event-stream
+SSE state {"@type":"StateChange","changed":{"c":{"Thread":"saq","Mailbox":"saq","EmailDelivery":"saq","Email":"saq"}}}
+events reçus 1 state

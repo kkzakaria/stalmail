@@ -10,7 +10,7 @@
   `STALWART_RECOVERY_ADMIN` vide → `admin:devpassword` reçoit **401**, l'admin permanent **200**.
   Un simple `restart` ne relit pas l'environnement. **Reproductible** : `bash spikes/admin-check.sh`
   (instance neuve → bootstrap avec capture du secret → recréation sans la variable → 200/401 ;
-  contrôle croisé : sans vider la variable, le script échoue avec 200/200). Sortie : `spikes/out/admin-check.txt`.
+  contrôle croisé : sans vider la variable, le script échoue avec 200/200). Sortie : `spikes/evidence/admin-check.txt`.
 - **Auth Basic de l'admin permanent** (`admin@example.test` + secret renvoyé par `x:Bootstrap/set`) acceptée
   sur `/jmap/` : `x:Domain/query` et `x:Account/query` OK, et 200 sur `/jmap/session` (`admin-check.sh`).
 - La session JMAP annonce aussi `urn:ietf:params:jmap:websocket` (non utilisé en V1).
@@ -61,7 +61,7 @@
 - **Filtrage prouvé** : `node spikes/jmap-spike.mjs keywords` envoie 3 mails (sujets distincts, donc 3 fils),
   pose `$pinned` sur l'un et `$flagged` sur un autre via `Email/set`, puis vérifie les ids exacts :
   `hasKeyword:$pinned` → [pin], `notKeyword:$pinned` → [flag, plain], `hasKeyword:$flagged` → [flag].
-  Résultat : `keywords OK` (`spikes/out/keywords.txt`). Contrôle croisé : une attente fausse fait échouer
+  Résultat : `keywords OK` (`spikes/evidence/keywords.txt`). Contrôle croisé : une attente fausse fait échouer
   l'assertion `hasKeyword $flagged`.
 - Conséquence spec §6 : aucune sur les filtres (deux requêtes dans le lot, pas de tri client) ; les
   URL de session ci-dessous, elles, modifient §6.
@@ -98,7 +98,7 @@
 - Confiance CA en local : Stalwart (reqwest + rustls, racines système) ignore `SSL_CERT_FILE` seul ;
   il a fallu remplacer `/etc/ssl/certs/ca-certificates.crt` par bundle système + CA Pebble. Inutile en
   prod avec Let's Encrypt.
-- **Preuve** (ré-exécution du 2026-09-30, `spikes/out/acme-evidence.txt`) : deux certificats distincts,
+- **Preuve** (ré-exécution du 2026-09-30, `spikes/evidence/acme-evidence.txt`) : deux certificats distincts,
   Caddy `serial=529B0756AFD8AF05` sur 10.30.0.10:443, Stalwart `serial=36C5DF031E7AAA5A` sur 10.30.0.20:443
   et :993, tous deux `DNS:mail.example.test`, émetteur Pebble ; deux autorisations `set VALID` distinctes.
 

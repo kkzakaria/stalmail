@@ -1,0 +1,4 @@
+recovery env in container: ''
+permanent admin admin@example.test: 200
+recovery admin admin:devpassword: 401
+admin-check OK

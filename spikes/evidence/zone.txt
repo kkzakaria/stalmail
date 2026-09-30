@@ -1,0 +1,23 @@
+v1-ed25519-20260930._domainkey.example.test. IN TXT "v=DKIM1; k=ed25519; h=sha256; p=TiE/Z7bCxq1WCPsGVF6yftyUHxENP1TAglnPgb3hlyg="
+v1-rsa-20260930._domainkey.example.test. IN TXT (
+    "v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw5XtRdjTWt6FP755VL/AdkHEAQlI1Uv//8eR1yjN3lwaeoZ7escKAkBI7tD3AdKhGW6Otnulk4T5p9UkKRReN48mCgvdogxe+auSFXgKkExH+5s7qVuVXyzsCzSGWs7tUuLXlNAbFLLInO5q117inDZphHewqcPt4wmULFkbPfq1TGGhM83l3Uj"
+    "3K9DAMqeepQ7YQZrL7iye/Fjoctf+bdyoEP5fXzpuxVUrn6Za8gnZDjJ/NrbannsO/2WOXNJRPfyW+SR1LZhKaOTtdVEQTqNVw5SY4uEoJ7ojVPD+CM0SaFKoeURWrOVat+2URA7u/RdIPu4l+zC2TM46B6YYPQIDAQAB"
+)
+mail.example.test. IN TXT "v=spf1 a -all"
+example.test. IN TXT "v=spf1 mx -all"
+example.test. IN MX 10 mail.example.test.
+_dmarc.example.test. IN TXT "v=DMARC1; p=reject; rua=mailto:postmaster@example.test"
+_caldavs._tcp.example.test. IN SRV 0 1 443 mail.example.test.
+_carddavs._tcp.example.test. IN SRV 0 1 443 mail.example.test.
+_imaps._tcp.example.test. IN SRV 0 1 993 mail.example.test.
+_jmap._tcp.example.test. IN SRV 0 1 443 mail.example.test.
+_pop3s._tcp.example.test. IN SRV 0 1 995 mail.example.test.
+_submissions._tcp.example.test. IN SRV 0 1 465 mail.example.test.
+mta-sts.example.test. IN CNAME mail.example.test.
+_mta-sts.example.test. IN TXT "v=STSv1; id=8430040749345519133"
+_smtp._tls.example.test. IN TXT "v=TLSRPTv1; rua=mailto:postmaster@example.test"
+ua-auto-config.example.test. IN CNAME mail.example.test.
+_ua-auto-config.example.test. IN TXT "v=UAAC1; a=sha256; d=aFFVVE6vCyUhFoZpRTg926Qt9xTydVU8XBdYLZY4yGw="
+autoconfig.example.test. IN CNAME mail.example.test.
+autodiscover.example.test. IN CNAME mail.example.test.
+

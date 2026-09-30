@@ -144,7 +144,10 @@ Commandes : `install.sh` (installation), `install.sh status`, `install.sh backup
 Installation (idempotente, relançable ; mode non interactif via variables d'environnement) :
 
 1. Vérifie Docker, la disponibilité des ports et l'espace disque.
-2. Demande `MAIL_HOSTNAME`, `MAIL_DOMAIN` (défaut dérivé), `ADMIN_EMAIL`.
+2. Demande `MAIL_HOSTNAME`, `MAIL_DOMAIN` (défaut dérivé), `ADMIN_EMAIL`, et **valide** avant toute
+   action : `ADMIN_EMAIL` doit être sur `MAIL_DOMAIN` (sinon refus explicite) et sa partie locale ne doit
+   pas être `admin` (réservée à l'admin permanent créé par le bootstrap : collision, compte utilisateur
+   jamais créé).
 3. Génère `.env` (fichier `0600`) avec le mot de passe du premier utilisateur (aléatoire) et un
    `STALWART_RECOVERY_ADMIN` **temporaire** (aléatoire), utilisé uniquement pour le bootstrap.
    Le `docker-compose.yml` de prod ne donne **aucune** valeur par défaut à cette variable
@@ -162,9 +165,15 @@ Installation (idempotente, relançable ; mode non interactif via variables d'env
      4. vérifier : admin permanent → 200, ancien admin de secours → 401 ;
      5. afficher le mot de passe de l'admin permanent **une seule fois**, avec l'emplacement où il est
         conservé (`.env`).
-     Si le script est relancé après une interruption entre `x:Bootstrap/set` et l'étape 1, l'instance
-     n'est plus en mode bootstrap et le secret est perdu : récupération manuelle documentée dans le
-     README (redémarrer avec `STALWART_RECOVERY_ADMIN`, réinitialiser le mot de passe admin).
+     **Reprise après interruption** : la réponse brute de `x:Bootstrap/set` est écrite dans
+     `.bootstrap-response.json` (`0600`, créé avec `umask 077` **avant** l'appel, ignoré par git) avant
+     tout traitement. Une relance qui trouve ce fichier reprend à l'étape 1 à partir de son contenu, puis
+     le supprime une fois l'étape 4 validée. Seul un arrêt pendant l'appel HTTP lui-même impose la
+     récupération manuelle documentée dans le README (redémarrer avec `STALWART_RECOVERY_ADMIN`,
+     réinitialiser le mot de passe admin).
+   - **Secrets hors ligne de commande** : aucun identifiant en argument de processus (visible dans
+     `ps`). Les appels `curl` lisent l'auth via `--netrc-file` (fichier temporaire `0600`, supprimé par
+     `trap`) et les corps JSON contenant des secrets via `--data @-` (stdin).
      Le domaine `MAIL_DOMAIN` est créé par le bootstrap (DKIM Ed25519 + RSA automatique).
      Auth Basic de l'admin permanent et refus de l'admin de secours après recréation : vérifiés
      (FINDINGS §1).
