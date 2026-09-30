@@ -5,3 +5,4 @@ backups/
 .superpowers/
 spikes/.env
 spikes/out/
+spikes/acme/ca-bundle.crt

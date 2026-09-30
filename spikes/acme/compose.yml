@@ -25,6 +25,8 @@ services:
     environment:
       STALWART_RECOVERY_ADMIN: admin:devpassword
       SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+    # ca-bundle.crt = bundle système du conteneur + pebble.minica.pem (généré, non versionné) :
+    # docker run --rm --entrypoint cat stalwartlabs/stalwart:v0.16.24 /etc/ssl/certs/ca-certificates.crt > ca-bundle.crt && cat pebble.minica.pem >> ca-bundle.crt
     volumes: ["./ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro"]
     ports: ["127.0.0.1:18080:8080"]
     networks: { acme: { ipv4_address: 10.30.0.20 } }

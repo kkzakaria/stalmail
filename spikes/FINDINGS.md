@@ -65,3 +65,24 @@
   watchdog client à 2 × 30 s.
 - Redémarrage serveur pendant l'écoute : fin de flux détectée immédiatement (`stream ended by server`),
   pas de blocage.
+
+## 6. ACME relayé (§12.1) — VERDICT : OK
+- Montage : Pebble (HTTP-01 sur :80) + `pebble-challtestsrv` (DNS : `mail.example.test` → Caddy).
+  **Caddy et Stalwart ont chacun obtenu un certificat pour `mail.example.test`**, les deux challenges
+  arrivant sur Caddy:80. Stalwart sert le sien sur 443 (admin) et 993 (IMAPS) ; Caddy sert le sien sur 443.
+- Configuration Caddy retenue : bloc `http://<hôte>` avec `handle /.well-known/acme-challenge/*` →
+  `reverse_proxy stalwart:8080` ; Caddy intercepte ses propres tokens avant ce handler.
+  `cert_issuer acme … { disable_tlsalpn_challenge }` a servi à forcer HTTP-01 côté Caddy (en prod,
+  TLS-ALPN sur 443 reste possible pour Caddy, sans impact sur Stalwart).
+- Objets Stalwart : `x:AcmeProvider` `{directory, challengeType:"Http01", contact:{"mailto:…":true}}`
+  (enum : `TlsAlpn01` (défaut), `Http01`, `Dns01`, `DnsPersist01`), puis sur le `x:Domain` :
+  `certificateManagement: {"@type":"Automatic","acmeProviderId":…,"subjectAlternativeNames":{"<hôte>":true}}`.
+  L'émission démarre dans la seconde qui suit la mise à jour du domaine.
+- `x:Bootstrap.requestTlsCertificate: true` (défaut) crée probablement un provider Let's Encrypt en
+  `TlsAlpn01`, qui échouerait derrière Caddy (443 pris) : `install.sh` doit bootstrapper avec `false`
+  puis créer le provider en `Http01` comme ci-dessus.
+- Confiance CA en local : Stalwart (reqwest + rustls, racines système) ignore `SSL_CERT_FILE` seul ;
+  il a fallu remplacer `/etc/ssl/certs/ca-certificates.crt` par bundle système + CA Pebble. Inutile en
+  prod avec Let's Encrypt.
+- Non testé : renouvellement (Pebble émet des certificats longs). Stalwart le gère nativement
+  (`renewBefore`), à observer en staging.
