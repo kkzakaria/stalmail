@@ -64,7 +64,7 @@ stalmail/
 
 | Service | Image | Ports publics |
 |---|---|---|
-| `stalwart` | `stalwartlabs/stalwart:v0.16.24` (digest noté dans FINDINGS §1) | 25, 465, 587, 993, 4190 (standards) ; `ADMIN_PORT` → listener HTTPS natif de Stalwart |
+| `stalwart` | `stalwartlabs/stalwart:v0.16.24@sha256:ec011be2…` (tag **et** digest, FINDINGS §1) | 25, 465, 587, 993, 4190 (standards) ; `ADMIN_PORT` → listener HTTPS natif de Stalwart |
 | `stalmail-web` | `ghcr.io/<org>/stalmail-web:<STALMAIL_VERSION>` | 80, `WEBMAIL_PORT` |
 
 - Le listener HTTP interne de Stalwart (`stalwart:8080`) n'est jamais publié : il ne sert qu'à Caddy.
@@ -144,18 +144,29 @@ Installation (idempotente, relançable ; mode non interactif via variables d'env
 
 1. Vérifie Docker, la disponibilité des ports et l'espace disque.
 2. Demande `MAIL_HOSTNAME`, `MAIL_DOMAIN` (défaut dérivé), `ADMIN_EMAIL`.
-3. Génère `.env` avec le mot de passe du premier utilisateur (aléatoire) et un
+3. Génère `.env` (fichier `0600`) avec le mot de passe du premier utilisateur (aléatoire) et un
    `STALWART_RECOVERY_ADMIN` **temporaire** (aléatoire), utilisé uniquement pour le bootstrap.
+   Le `docker-compose.yml` de prod ne donne **aucune** valeur par défaut à cette variable
+   (`${STALWART_RECOVERY_ADMIN:-}` : absente = désactivée) ; seul `compose.dev.yml` en a une.
 4. `docker compose up -d`, attend le healthcheck de Stalwart.
 5. API d'administration = `POST /jmap/` (JMAP, `using: [core, urn:stalwart:jmap]`, **pas** `/api`).
    - **Bootstrap** (instance neuve, seul `x:Bootstrap` accessible) : `x:Bootstrap/set` update `singleton`
      `{serverHostname: MAIL_HOSTNAME, defaultDomain: MAIL_DOMAIN, requestTlsCertificate: false}` →
-     Stalwart renvoie un admin permanent `admin@MAIL_DOMAIN` + mot de passe, stocké dans `.env`
-     (`STALWART_ADMIN`, fichier `0600`) → `STALWART_RECOVERY_ADMIN` retiré de `.env` (la doc Stalwart
-     recommande de ne pas le laisser actif) → **recréation du conteneur** (`docker compose up -d`, pas
-     `restart`, qui ne relit pas `.env`) : obligatoire pour sortir du mode bootstrap et pour désactiver
-     l'admin de secours. Le domaine `MAIL_DOMAIN` est créé par le bootstrap (DKIM Ed25519 + RSA automatique).
-     Auth Basic de l'admin permanent sur `/jmap/` : vérifiée (FINDINGS §1).
+     Stalwart renvoie un admin permanent `admin@MAIL_DOMAIN` + mot de passe. Ordre **imposé** (sinon
+     une interruption fait perdre le secret et bloque l'instance) :
+     1. écrire `STALWART_ADMIN` dans `.env` (écriture atomique : fichier temporaire + `mv`) ;
+     2. seulement ensuite vider `STALWART_RECOVERY_ADMIN` dans `.env` ;
+     3. **recréer** le conteneur (`docker compose up -d --force-recreate stalwart` ; `restart` ne relit
+        pas l'environnement) : sortie du mode bootstrap et désactivation de l'admin de secours ;
+     4. vérifier : admin permanent → 200, ancien admin de secours → 401 ;
+     5. afficher le mot de passe de l'admin permanent **une seule fois**, avec l'emplacement où il est
+        conservé (`.env`).
+     Si le script est relancé après une interruption entre `x:Bootstrap/set` et l'étape 1, l'instance
+     n'est plus en mode bootstrap et le secret est perdu : récupération manuelle documentée dans le
+     README (redémarrer avec `STALWART_RECOVERY_ADMIN`, réinitialiser le mot de passe admin).
+     Le domaine `MAIL_DOMAIN` est créé par le bootstrap (DKIM Ed25519 + RSA automatique).
+     Auth Basic de l'admin permanent et refus de l'admin de secours après recréation : vérifiés
+     (FINDINGS §1).
    - Puis, chaque création précédée d'un `x:…/query` (filtres `name` / `clientId`) :
      - `x:Account` `{"@type":"User", name: <partie locale d'ADMIN_EMAIL>, domainId,
        credentials:{"0":{"@type":"Password",secret}}, aliases:{"0":{name:"postmaster",domainId},
@@ -460,7 +471,7 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 |---|---|
 | Rechargement des certificats | ACME natif Stalwart en `Http01`, relayé par Caddy : validé (§4.4) |
 | Révocation de token | Aucun endpoint → déconnexion locale (§5.9) |
-| Admin permanent | Auth Basic sur `/jmap/` : validée ; recovery admin retiré après bootstrap (§4.5.5) |
+| Admin permanent | Auth Basic sur `/jmap/` : validée ; admin de secours refusé (401) après recréation sans la variable : validé (§4.5.5) |
 | Admin Stalwart | Servie sous `/admin` par Stalwart → publiée en natif sur `ADMIN_PORT` (§4.1) |
 | API d'administration | `POST /jmap/`, bootstrap par `x:Bootstrap` + redémarrage : validé (§4.5) |
 | Enregistrements DNS | `x:Domain/get` → `dnsZoneFile` (zone BIND), filtré (§4.5.6) |

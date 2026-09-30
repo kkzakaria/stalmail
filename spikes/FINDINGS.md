@@ -6,11 +6,14 @@
 - **API d'administration = `POST /jmap/`** (l'`apiUrl` de la session JMAP), avec `using: [core, urn:stalwart:jmap]`.
   `/api` répond 404 : les exemples `curl …/api` de la doc de référence sont faux pour 0.16.24.
 - Auth Basic `STALWART_RECOVERY_ADMIN` acceptée sur `/jmap/`, y compris après bootstrap.
+- **Désactivation de l'admin de secours** : conteneur recréé (`up -d --force-recreate`) avec
+  `STALWART_RECOVERY_ADMIN` vide → `admin:devpassword` reçoit **401**, l'admin permanent **200**
+  (vérifié le 2026-09-30, relecture PR #1). Un simple `restart` ne relit pas l'environnement.
 - **Auth Basic de l'admin permanent** (`admin@example.test` + secret renvoyé par `x:Bootstrap/set`) acceptée
   sur `/jmap/` après redémarrage : `x:Domain/query` et `x:Account/query` OK (vérifié le 2026-09-30, relecture finale).
 - La session JMAP annonce aussi `urn:ietf:params:jmap:websocket` (non utilisé en V1).
 
-## 2. Bootstrap par l'API (§12.2) — VERDICT : OK
+## 2. Bootstrap par l'API (ex-§12.2, voir spec §11) — VERDICT : OK
 - **Instance neuve = mode bootstrap** : seul `x:Bootstrap` est accessible (`forbidden` sinon).
   `x:Bootstrap/set` update `singleton` `{serverHostname, defaultDomain, requestTlsCertificate}` →
   renvoie un admin permanent `admin@<domaine>` + mot de passe généré, puis **redémarrage du conteneur requis**
@@ -50,15 +53,16 @@
   différent), `invalid_grant` (PKCE faux).
 - Non testé ici : grant `refresh_token` et branche `mfaRequired` (couverts par les tests du plan 3).
 
-## 4. hasKeyword / notKeyword + collapseThreads (§12.3) — VERDICT : OK
+## 4. hasKeyword / notKeyword + collapseThreads (ex-§12.3, voir spec §11) — VERDICT : OK
 - Les trois `Email/query` (`hasKeyword:$pinned`, `notKeyword:$pinned` + tri `receivedAt` desc,
   `hasKeyword:$flagged`) avec `collapseThreads:true` passent dans un même lot, sans erreur.
-- Conséquence spec §6 : aucune (deux requêtes dans le lot, pas de tri client).
+- Conséquence spec §6 : aucune sur les filtres (deux requêtes dans le lot, pas de tri client) ; les
+  URL de session ci-dessous, elles, modifient §6.
 - Les URL de la session (`apiUrl`, `eventSourceUrl`, `downloadUrl`…) sont **absolues** sur
   `https://<serverHostname>` : le client doit les utiliser telles quelles en prod, et les réécrire vers
   l'origine du proxy Vite en dev.
 
-## 5. Push via fetch + Bearer (§12.4) — VERDICT : OK
+## 5. Push via fetch + Bearer (ex-§12.4, voir spec §11) — VERDICT : OK
 - `fetch(eventSourceUrl, {headers:{Authorization:Bearer}})` → 200 `text/event-stream`.
 - Évènement reçu ~2 s après livraison SMTP :
   `event: state` / `data: {"@type":"StateChange","changed":{"<accountId>":{"Thread":"…","Mailbox":"…","EmailDelivery":"…","Email":"…"}}}`
@@ -68,7 +72,7 @@
 - Redémarrage serveur pendant l'écoute : fin de flux détectée immédiatement (`stream ended by server`),
   pas de blocage.
 
-## 6. ACME relayé (§12.1) — VERDICT : OK
+## 6. ACME relayé (ex-§12.1, voir spec §11) — VERDICT : OK
 - Montage : Pebble (HTTP-01 sur :80) + `pebble-challtestsrv` (DNS : `mail.example.test` → Caddy).
   **Caddy et Stalwart ont chacun obtenu un certificat pour `mail.example.test`**, les deux challenges
   arrivant sur Caddy:80. Stalwart sert le sien sur 443 (admin) et 993 (IMAPS) ; Caddy sert le sien sur 443.
@@ -80,8 +84,9 @@
   (enum : `TlsAlpn01` (défaut), `Http01`, `Dns01`, `DnsPersist01`), puis sur le `x:Domain` :
   `certificateManagement: {"@type":"Automatic","acmeProviderId":…,"subjectAlternativeNames":{"<hôte>":true}}`.
   L'émission démarre dans la seconde qui suit la mise à jour du domaine.
-- `x:Bootstrap.requestTlsCertificate: true` (défaut) crée probablement un provider Let's Encrypt en
-  `TlsAlpn01`, qui échouerait derrière Caddy (443 pris) : `install.sh` doit bootstrapper avec `false`
+- `x:Bootstrap.requestTlsCertificate: true` (défaut) crée un provider Let's Encrypt en `TlsAlpn01` et
+  enregistre le compte ACME dès le bootstrap (source : `crates/registry/src/mapping/bootstrap.rs:358-372`,
+  vérifié par la relecture de branche), qui échouerait derrière Caddy (443 pris) : `install.sh` doit bootstrapper avec `false`
   puis créer le provider en `Http01` comme ci-dessus.
 - Confiance CA en local : Stalwart (reqwest + rustls, racines système) ignore `SSL_CERT_FILE` seul ;
   il a fallu remplacer `/etc/ssl/certs/ca-certificates.crt` par bundle système + CA Pebble. Inutile en
@@ -124,4 +129,5 @@ X509v3 Subject Alternative Name: critical
 - §4.5.6 — filtrage DNS : format BIND multi-lignes — FINDINGS §2
 - §5.3/§5.4 — `clientCode` → `client_code` ; échec = 200 `failure` ; codes d'erreur token ; `http://localhost` accepté avec PKCE en dev — FINDINGS §3
 - §6 — URL de session absolues (réécriture en dev) ; ping ≥ 30 s ; format de l'évènement `state` — FINDINGS §4, §5
-- §11/§12 — liste des spikes → tableau des points tranchés + 3 vérifications renvoyées au plan 2
+- §11/ex-§12 — liste des spikes → tableau des points tranchés + 2 vérifications renvoyées au plan 2
+  (rattachement `x:MtaRoute` Relay, renouvellement ACME en staging)

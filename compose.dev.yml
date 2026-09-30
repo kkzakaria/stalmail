@@ -1,9 +1,12 @@
 services:
   stalwart:
-    image: stalwartlabs/stalwart:v0.16.24
+    # Tag + digest : un tag seul est mutable.
+    image: stalwartlabs/stalwart:v0.16.24@sha256:ec011be228596e37e65f41aab17deed573859614430472f7eeb42178c50d87b7
     restart: unless-stopped
     environment:
-      STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN:-admin:devpassword}
+      # DEV UNIQUEMENT : défaut à mot de passe public, jamais repris en prod (spec §4.5.5).
+      # `STALWART_RECOVERY_ADMIN= docker compose … up -d --force-recreate` le désactive.
+      STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN-admin:devpassword}
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:2525:25"
