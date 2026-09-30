@@ -1,6 +1,6 @@
 # Stalmail — spécification de conception (V1)
 
-Date : 2026-09-30 · Statut : en revue (rév. 2, après relecture d'architecture)
+Date : 2026-09-30 · Statut : en revue (rév. 3, après spikes — voir `spikes/FINDINGS.md`)
 
 ## 1. Objectif
 
@@ -64,7 +64,7 @@ stalmail/
 
 | Service | Image | Ports publics |
 |---|---|---|
-| `stalwart` | `stalwartlabs/stalwart:<version figée>` | 25, 465, 587, 993, 4190 (standards) ; `ADMIN_PORT` → listener HTTPS natif de Stalwart |
+| `stalwart` | `stalwartlabs/stalwart:v0.16.24@sha256:ec011be2…` (tag **et** digest, FINDINGS §1) | 25, 465, 587, 993, 4190 (standards) ; `ADMIN_PORT` → listener HTTPS natif de Stalwart |
 | `stalmail-web` | `ghcr.io/<org>/stalmail-web:<STALMAIL_VERSION>` | 80, `WEBMAIL_PORT` |
 
 - Le listener HTTP interne de Stalwart (`stalwart:8080`) n'est jamais publié : il ne sert qu'à Caddy.
@@ -89,7 +89,8 @@ RELAY_HOST=
 RELAY_PORT=587
 RELAY_USER=
 RELAY_PASS=
-STALWART_RECOVERY_ADMIN=admin:<généré>
+STALWART_ADMIN=admin@<MAIL_DOMAIN>:<généré par Stalwart au bootstrap>
+STALWART_RECOVERY_ADMIN=        # temporaire : rempli par install.sh pour le bootstrap, puis vidé (§4.5.5)
 ```
 
 - Défaut de `MAIL_DOMAIN` à l'installation : `MAIL_HOSTNAME` sans son premier label.
@@ -128,11 +129,12 @@ côtés.
 - **Stalwart obtient son propre certificat** pour `MAIL_HOSTNAME` via son ACME natif (HTTP-01), le
   challenge transitant par Caddy sur le port 80 (§4.3). Il sert SMTP, IMAP, Sieve et `ADMIN_PORT`,
   et le renouvellement/rechargement est natif. Deux certificats indépendants, aucun partage.
-- **Tâche 1 de l'implémentation : spike de validation** (challenge relayé par Caddy, émission,
-  renouvellement).
-- Repli si le spike échoue : volume de certificats Caddy monté en lecture seule dans Stalwart +
-  objet `Certificate` (`@type: File`) + `defaultCertificateId` dans `SystemSettings` + tâche
-  périodique `x:Action/set` `ReloadTlsCertificates`.
+- **Validé par spike** (FINDINGS §6) : Caddy intercepte ses propres tokens, tout autre
+  `/.well-known/acme-challenge/*` est relayé à `stalwart:8080`. Configuration Stalwart :
+  `x:AcmeProvider {directory, challengeType:"Http01", contact}` puis, sur le `x:Domain`,
+  `certificateManagement: {"@type":"Automatic", acmeProviderId, subjectAlternativeNames:{MAIL_HOSTNAME:true}}`.
+  **Ne pas** laisser `x:Bootstrap.requestTlsCertificate` à `true` (défaut `TlsAlpn01`, 443 pris par Caddy).
+- Renouvellement : natif (`renewBefore`), non observé en spike → à vérifier en staging Let's Encrypt.
 
 ### 4.5 `install.sh`
 
@@ -142,24 +144,55 @@ Commandes : `install.sh` (installation), `install.sh status`, `install.sh backup
 Installation (idempotente, relançable ; mode non interactif via variables d'environnement) :
 
 1. Vérifie Docker, la disponibilité des ports et l'espace disque.
-2. Demande `MAIL_HOSTNAME`, `MAIL_DOMAIN` (défaut dérivé), `ADMIN_EMAIL`.
-3. Génère `.env` : `STALWART_RECOVERY_ADMIN` (superadmin Stalwart, aléatoire) et mot de passe du
-   premier utilisateur (aléatoire). Les deux sont affichés **une seule fois**.
+2. Demande `MAIL_HOSTNAME`, `MAIL_DOMAIN` (défaut dérivé), `ADMIN_EMAIL`, et **valide** avant toute
+   action : `ADMIN_EMAIL` doit être sur `MAIL_DOMAIN` (sinon refus explicite) et sa partie locale ne doit
+   pas être `admin` (réservée à l'admin permanent créé par le bootstrap : collision, compte utilisateur
+   jamais créé).
+3. Génère `.env` (fichier `0600`) avec le mot de passe du premier utilisateur (aléatoire) et un
+   `STALWART_RECOVERY_ADMIN` **temporaire** (aléatoire), utilisé uniquement pour le bootstrap.
+   Le `docker-compose.yml` de prod ne donne **aucune** valeur par défaut à cette variable
+   (`${STALWART_RECOVERY_ADMIN:-}` : absente = désactivée) ; seul `compose.dev.yml` en a une.
 4. `docker compose up -d`, attend le healthcheck de Stalwart.
-5. Via l'API Stalwart (authentifiée en superadmin), chaque création précédée d'un `x:…/query`
-   d'existence :
-   - domaine `MAIL_DOMAIN` (`x:Domain/set`, `dkimManagement: {"@type":"Automatic"}`) ;
-   - premier utilisateur `ADMIN_EMAIL`, alias `postmaster@` et `abuse@` vers ce compte ;
-   - client OAuth `stalmail-web` (`x:OAuthClient/set`), `redirectUris` avec origine normalisée
-     (`https://MAIL_HOSTNAME` sans `:443`, sinon `https://MAIL_HOSTNAME:WEBMAIL_PORT`) ;
-   - réglages ACME (§4.4) ;
-   - relais SMTP si `RELAY_HOST` est renseigné ;
-   - purge automatique Corbeille et Indésirables (30 jours, proposée, désactivable).
-   **À valider en premier** (spike avec §4.4) : tout le bootstrap est faisable par l'API objets, sans
-   l'assistant web.
-6. Affiche les enregistrements DNS extraits de `dnsZoneFile` (`x:Domain/get`), **filtrés à MX, SPF,
-   DKIM, DMARC**, plus l'enregistrement A de `MAIL_HOSTNAME`. MTA-STS, TLS-RPT, autoconfig et
-   autodiscover ne sont pas affichés en V1 (non servis).
+5. API d'administration = `POST /jmap/` (JMAP, `using: [core, urn:stalwart:jmap]`, **pas** `/api`).
+   - **Bootstrap** (instance neuve, seul `x:Bootstrap` accessible) : `x:Bootstrap/set` update `singleton`
+     `{serverHostname: MAIL_HOSTNAME, defaultDomain: MAIL_DOMAIN, requestTlsCertificate: false}` →
+     Stalwart renvoie un admin permanent `admin@MAIL_DOMAIN` + mot de passe. Ordre **imposé** (sinon
+     une interruption fait perdre le secret et bloque l'instance) :
+     1. écrire `STALWART_ADMIN` dans `.env` (écriture atomique : fichier temporaire + `mv`) ;
+     2. seulement ensuite vider `STALWART_RECOVERY_ADMIN` dans `.env` ;
+     3. **recréer** le conteneur (`docker compose up -d --force-recreate stalwart` ; `restart` ne relit
+        pas l'environnement) : sortie du mode bootstrap et désactivation de l'admin de secours ;
+     4. vérifier : admin permanent → 200, ancien admin de secours → 401 ;
+     5. afficher le mot de passe de l'admin permanent **une seule fois**, avec l'emplacement où il est
+        conservé (`.env`).
+     **Reprise après interruption** : la réponse brute de `x:Bootstrap/set` est écrite dans
+     `.bootstrap-response.json` (`0600`, créé avec `umask 077` **avant** l'appel, ignoré par git) avant
+     tout traitement. Une relance qui trouve ce fichier reprend à l'étape 1 à partir de son contenu, puis
+     le supprime une fois l'étape 4 validée. Seul un arrêt pendant l'appel HTTP lui-même impose la
+     récupération manuelle documentée dans le README (redémarrer avec `STALWART_RECOVERY_ADMIN`,
+     réinitialiser le mot de passe admin).
+   - **Secrets hors ligne de commande** : aucun identifiant en argument de processus (visible dans
+     `ps`). Les appels `curl` lisent l'auth via `--netrc-file` (fichier temporaire `0600`, supprimé par
+     `trap`) et les corps JSON contenant des secrets via `--data @-` (stdin).
+     Le domaine `MAIL_DOMAIN` est créé par le bootstrap (DKIM Ed25519 + RSA automatique).
+     Auth Basic de l'admin permanent et refus de l'admin de secours après recréation : vérifiés
+     (FINDINGS §1).
+   - Puis, chaque création précédée d'un `x:…/query` (filtres `name` / `clientId`) :
+     - `x:Account` `{"@type":"User", name: <partie locale d'ADMIN_EMAIL>, domainId,
+       credentials:{"0":{"@type":"Password",secret}}, aliases:{"0":{name:"postmaster",domainId},
+       "1":{name:"abuse",domainId}}}` ;
+     - `x:OAuthClient` `{clientId:"stalmail-web", redirectUris:{<origine normalisée>:true}, contacts:{}}`
+       — origine `https://MAIL_HOSTNAME` sans `:443`, sinon `https://MAIL_HOSTNAME:WEBMAIL_PORT` ;
+     - ACME (§4.4) : `x:AcmeProvider` Let's Encrypt en `Http01` + `certificateManagement` du domaine ;
+     - si `RELAY_HOST` : `x:MtaRoute` `{"@type":"Relay", address, port, authUsername,
+       authSecret:{"@type":"Value",…}}` — *rattachement à la stratégie sortante à établir au plan 2*.
+   - Purge Corbeille/Indésirables : rien à faire, `x:DataRetention.expungeTrashAfter` vaut 30 jours par
+     défaut (mentionné dans le README).
+6. Affiche les enregistrements DNS extraits de `dnsZoneFile` (`x:Domain/get`). Format **zone BIND**
+   (noms absolus, DKIM RSA sur plusieurs lignes entre parenthèses : parser les parenthèses, pas de
+   grep ligne à ligne). **Filtrés à MX, SPF (domaine et hôte), DKIM (×2), DMARC**, plus l'enregistrement
+   A de `MAIL_HOSTNAME`. SRV, MTA-STS, TLS-RPT, `ua-auto-config`, autoconfig et autodiscover ne sont
+   pas affichés en V1.
 7. **Diagnostic de délivrabilité** :
    - port 25 sortant (connexion TCP vers un MX public, timeout 5 s) ;
    - A(`MAIL_HOSTNAME`) = IP publique du serveur ;
@@ -180,10 +213,13 @@ L'UI de connexion est celle du design ; aucune authentification Basic.
    `{type:"authCode", accountName, accountSecret, clientId:"stalmail-web", redirectUri, codeChallenge, codeChallengeMethod:"S256"}`.
 2. Réponse `mfaRequired` → **écran TOTP** (un champ 6 chiffres, à concevoir : absent du prototype) →
    même requête avec `mfaToken`.
-3. Réponse `authenticated` → `clientCode` → `POST /auth/token`
+3. Réponse `authenticated` → champ **`client_code`** (snake_case ; la doc Stalwart écrit à tort
+   `clientCode`) → `POST /auth/token`
    (`grant_type=authorization_code`, `code`, `code_verifier`, `redirect_uri`, `client_id`) → access
    token + refresh token.
-4. Réponse `failure` ou 401/429 : messages distincts (identifiants invalides, trop de tentatives —
+4. Identifiants invalides = HTTP 200 `{"type":"failure"}` (pas de 401) ; 429 = trop de tentatives.
+   Erreurs de `/auth/token` : `access_denied` (code inconnu/expiré), `invalid_client`, `invalid_grant`.
+   Messages distincts (identifiants invalides, trop de tentatives —
    Stalwart limite les essais, pas de fail2ban côté stalmail).
 5. Le mot de passe est effacé de la mémoire après l'étape 1 ou 2 ; il n'est jamais stocké.
 6. Access token **en mémoire uniquement** ; refresh token en `localStorage` (protégé par la CSP et
@@ -196,7 +232,10 @@ L'UI de connexion est celle du design ; aucune authentification Basic.
 9. **Déconnexion locale uniquement** (Stalwart n'a pas d'endpoint de révocation) : suppression des
    tokens ; libellé UI « Se déconnecter de cet appareil ».
 
-Durées par défaut Stalwart : access 1 h, refresh 30 j. `/api/auth` appartient à l'API récente de
+En dev (`vite dev`), `redirectUri` en `http://localhost:5173` est accepté par Stalwart parce que PKCE
+est présent (FINDINGS §3) ; il doit figurer dans les `redirectUris` du client de dev.
+
+Durées par défaut Stalwart : access 1 h (`expires_in: 3600`, vérifié), refresh 30 j. `/api/auth` appartient à l'API récente de
 Stalwart : la version de Stalwart est figée par release.
 
 ## 6. Couche JMAP (`web/src/jmap/`)
@@ -206,13 +245,18 @@ Aucune dépendance externe.
 - **`auth.ts`** : flux §5, PKCE, refresh.
 - **`client.ts`** : récupère la session (`/.well-known/jmap`) au démarrage (comptes, capacités,
   `downloadUrl`, `uploadUrl`, `eventSourceUrl`). `request(calls)` envoie un lot d'appels en une
-  requête avec back-references (`#ids`). Gestion du 401 (§5.8).
+  requête avec back-references (`#ids`). Gestion du 401 (§5.8). Les URL de la session sont
+  **absolues** (`https://MAIL_HOSTNAME/…`) : utilisées telles quelles en prod ; en dev, réécrites vers
+  l'origine du proxy Vite (on garde `pathname + search`).
 - **`store.ts`** : maps par type (`Mailbox`, `Email`, `Thread`, `Identity`) avec leur `state`.
   Abonnement des composants via `useSyncExternalStore`.
 - **`push.ts`** : **`fetch` avec Bearer** sur `eventSourceUrl` (`types=Email,Mailbox`,
-  `closeafter=no`, `ping=30`), flux `text/event-stream` lu via `ReadableStream` et parsé à la main.
+  `closeafter=no`, `ping=30` — minimum imposé par Stalwart), flux `text/event-stream` lu via `ReadableStream` et parsé à la main.
   `EventSource` natif exclu : il ne peut pas envoyer d'en-tête `Authorization` et Stalwart n'offre
-  pas de ticket pour ce point d'accès. Sur `StateChange` : `Email/changes`, `Mailbox/changes`,
+  pas de ticket pour ce point d'accès. Validé par spike (FINDINGS §5) : évènement
+  `event: state` / `data: {"@type":"StateChange","changed":{<accountId>:{"Email":…,"Mailbox":…,"Thread":…,"EmailDelivery":…}}}`
+  environ 2 s après livraison ; `event: ping` / `data: {"interval":<ms>}` ; fin de flux immédiatement
+  détectée au redémarrage du serveur. Sur `StateChange` : `Email/changes`, `Mailbox/changes`,
   fusion, invalidation des listes touchées. Absence de ping pendant 2 × l'intervalle ou coupure →
   reconnexion avec backoff exponentiel puis rattrapage `/changes` depuis le dernier `state`.
   `cannotCalculateChanges` → rechargement complet du type concerné.
@@ -425,26 +469,26 @@ Commits, `CHANGELOG.md` manuel avec une section « Migration » par release (rel
 rythme augmente).
 
 **RGPD** (README) : l'exploitant du serveur est responsable de traitement ; stalmail-web ne charge
-aucune ressource externe et n'envoie aucune télémétrie ; purge Corbeille/Indésirables proposée à
-l'installation.
+aucune ressource externe et n'envoie aucune télémétrie ; purge Corbeille/Indésirables activée par défaut
+(30 jours, `x:DataRetention.expungeTrashAfter`, réglable ; README).
 
-## 11. Points tranchés par la relecture (vérifiés dans la doc/le code Stalwart)
+## 11. Points tranchés
+
+Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et preuves :
+`spikes/FINDINGS.md`) :
 
 | Point | Résultat |
 |---|---|
-| Rechargement des certificats | Non automatique pour un fichier externe → ACME natif Stalwart (§4.4) |
+| Rechargement des certificats | ACME natif Stalwart en `Http01`, relayé par Caddy : validé (§4.4) |
 | Révocation de token | Aucun endpoint → déconnexion locale (§5.9) |
+| Admin permanent | Auth Basic sur `/jmap/` : validée ; admin de secours refusé (401) après recréation sans la variable : validé (§4.5.5) |
 | Admin Stalwart | Servie sous `/admin` par Stalwart → publiée en natif sur `ADMIN_PORT` (§4.1) |
-| Enregistrements DNS | `x:Domain/get` → `dnsZoneFile`, filtré (§4.5.6) |
+| API d'administration | `POST /jmap/`, bootstrap par `x:Bootstrap` + redémarrage : validé (§4.5) |
+| Enregistrements DNS | `x:Domain/get` → `dnsZoneFile` (zone BIND), filtré (§4.5.6) |
 | Couleurs d'étiquettes | Pas de `color` sur `Mailbox` → hash(nom) + surcharge locale (§6) |
-| Push | `EventSource` impossible avec Bearer → `fetch` + `ReadableStream` (§6) |
+| Push | `fetch` + Bearer + `ReadableStream` : validé, ping ≥ 30 s (§6) |
+| Épinglés / favoris | `hasKeyword` / `notKeyword` + `collapseThreads` en un lot : validé (§6) |
+| Réponse `/api/auth` | Champ `client_code` (et non `clientCode`) (§5.3) |
 
-## 12. Spikes à mener en premier (tâche 1 du plan)
-
-1. ACME Stalwart HTTP-01 relayé par Caddy sur le port 80 (§4.4).
-2. Bootstrap complet par l'API objets sans assistant web : domaine, utilisateur, alias, client OAuth,
-   ACME, relais (§4.5.5).
-3. Tri/filtre `hasKeyword` dans `Email/query` avec `collapseThreads` (épinglés, favoris) (§6).
-4. Flux push via `fetch` + Bearer sur `eventSourceUrl` (§6).
-
-Chaque spike échoué fait revenir sur la section concernée avant d'écrire le code qui en dépend.
+Restent à vérifier au plan 2 : rattachement d'un
+`x:MtaRoute` Relay à la stratégie sortante, renouvellement ACME en staging Let's Encrypt.

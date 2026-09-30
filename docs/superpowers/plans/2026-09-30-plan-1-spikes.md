@@ -1,5 +1,10 @@
 # Plan 1 — Spikes de faisabilité — Implementation Plan
 
+> **Document historique — exécuté le 2026-09-30.** Plusieurs hypothèses de ce plan se sont révélées
+> fausses (API `POST /api` → `POST /jmap/`, admin de secours permanent → admin permanent issu du bootstrap,
+> défaut `${VAR:-…}` → `${VAR-…}`, formes des objets). **`spikes/FINDINGS.md` et la spec rév. 3 font foi** ;
+> ne pas réutiliser ce plan comme référence pour les plans 2 et suivants.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Trancher les 4 inconnues de la spec §12 (ACME relayé, bootstrap par API, filtres `hasKeyword`, push via `fetch`) avant d'écrire le code produit, et reporter les résultats dans la spec.

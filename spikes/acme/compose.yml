@@ -1,0 +1,32 @@
+# Spike jetable : Caddy et Stalwart obtiennent chacun un certificat pour le même hôte,
+# les deux challenges HTTP-01 arrivant sur Caddy:80.
+networks:
+  acme:
+    ipam: { config: [{ subnet: 10.30.0.0/24 }] }
+services:
+  challtestsrv:
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:latest
+    command: -defaultIPv6 "" -defaultIPv4 10.30.0.10 -doh "" -http01 "" -https01 "" -tlsalpn01 ""
+    networks: { acme: { ipv4_address: 10.30.0.3 } }
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:latest
+    command: -config /spike/pebble-config.json -dnsserver 10.30.0.3:8053
+    environment: { PEBBLE_VA_NOSLEEP: "1", PEBBLE_WFE_NONCEREJECT: "0" }
+    volumes: ["./pebble-config.json:/spike/pebble-config.json:ro"]
+    networks: { acme: { ipv4_address: 10.30.0.2, aliases: [pebble] } }
+  caddy:
+    image: caddy:2
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./pebble.minica.pem:/etc/caddy/pebble.minica.pem:ro
+    networks: { acme: { ipv4_address: 10.30.0.10 } }
+  stalwart:
+    image: stalwartlabs/stalwart:v0.16.24
+    environment:
+      STALWART_RECOVERY_ADMIN: admin:devpassword
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+    # ca-bundle.crt = bundle système du conteneur + pebble.minica.pem (généré, non versionné) :
+    # docker run --rm --entrypoint cat stalwartlabs/stalwart:v0.16.24 /etc/ssl/certs/ca-certificates.crt > ca-bundle.crt && cat pebble.minica.pem >> ca-bundle.crt
+    volumes: ["./ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro"]
+    ports: ["127.0.0.1:18080:8080"]
+    networks: { acme: { ipv4_address: 10.30.0.20 } }
