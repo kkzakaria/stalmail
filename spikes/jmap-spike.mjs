@@ -109,4 +109,38 @@ async function main() {
   const events = await push(tok.access_token, q.session.eventSourceUrl, +(process.env.LISTEN_MS ?? 20000));
   console.log('events reçus', events.length, events.map((e) => e.event).join(','));
 }
-await main();
+// Mode keywords : prouve que hasKeyword / notKeyword + collapseThreads filtrent réellement.
+async function keywords() {
+  const { execFileSync } = await import('node:child_process');
+  const tag = Date.now().toString(36);
+  const subjects = ['pin', 'flag', 'plain'].map((k) => `kw-${k}-${tag}`);
+  for (const s of subjects) execFileSync('python3', ['spikes/send-mail.py', USER, s]);
+  const { ok, tok } = await login(USER, PASS);
+  assert.ok(ok, 'login réel échoué');
+  const t = tok.access_token;
+  let ids = {};
+  for (let i = 0; i < 20 && Object.keys(ids).length < 3; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    const { res } = await jmap(t, [
+      ['Email/query', { filter: { text: tag } }, 'q'],
+      ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['subject'] }, 'g'],
+    ]);
+    ids = Object.fromEntries(res.methodResponses[1][1].list.map((e) => [e.subject.split('-')[1], e.id]));
+  }
+  assert.deepEqual(Object.keys(ids).sort(), ['flag', 'pin', 'plain'], 'les 3 mails de test ne sont pas arrivés');
+  const set = await jmap(t, [['Email/set', { update: {
+    [ids.pin]: { 'keywords/$pinned': true }, [ids.flag]: { 'keywords/$flagged': true } } }, 's']]);
+  assert.equal(Object.keys(set.res.methodResponses[0][1].updated ?? {}).length, 2, 'Email/set keywords');
+  const { res } = await jmap(t, [
+    ['Email/query', { filter: { operator: 'AND', conditions: [{ text: tag }, { hasKeyword: '$pinned' }] }, collapseThreads: true }, 'p'],
+    ['Email/query', { filter: { operator: 'AND', conditions: [{ text: tag }, { notKeyword: '$pinned' }] }, collapseThreads: true,
+      sort: [{ property: 'receivedAt', isAscending: false }] }, 'r'],
+    ['Email/query', { filter: { operator: 'AND', conditions: [{ text: tag }, { hasKeyword: '$flagged' }] }, collapseThreads: true }, 'f'],
+  ]);
+  const got = Object.fromEntries(res.methodResponses.map(([, r, id]) => [id, [...r.ids].sort()]));
+  assert.deepEqual(got.p, [ids.pin], 'hasKeyword $pinned');
+  assert.deepEqual(got.r, [ids.flag, ids.plain].sort(), 'notKeyword $pinned');
+  assert.deepEqual(got.f, [ids.flag], 'hasKeyword $flagged');
+  console.log('keywords OK', JSON.stringify(got));
+}
+if (process.argv[2] === 'keywords') await keywords(); else await main();

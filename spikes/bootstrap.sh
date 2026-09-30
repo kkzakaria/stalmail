@@ -15,7 +15,7 @@ if api '[["x:Domain/query",{},"q"]]' 2>/dev/null | jq -e '.methodResponses[0][0]
    || ! api '[["x:Domain/query",{},"q"]]' >/dev/null 2>&1; then
   api "[[\"x:Bootstrap/set\",{\"update\":{\"singleton\":{\"serverHostname\":\"$HOST\",\"defaultDomain\":\"$DOMAIN\",\"requestTlsCertificate\":false}}},\"s\"]]" \
     | jq -c '.methodResponses[0][1].updated.singleton | {username}'
-  $COMPOSE restart stalwart >/dev/null 2>&1
+  $COMPOSE up -d --force-recreate stalwart >/dev/null 2>&1   # restart ne relit pas l'environnement
   for _ in $(seq 30); do api '[["x:Domain/query",{},"q"]]' >/dev/null 2>&1 && break; sleep 2; done
   echo "Bootstrap done"
 else

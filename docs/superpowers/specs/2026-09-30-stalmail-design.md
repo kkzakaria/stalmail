@@ -90,6 +90,7 @@ RELAY_PORT=587
 RELAY_USER=
 RELAY_PASS=
 STALWART_ADMIN=admin@<MAIL_DOMAIN>:<généré par Stalwart au bootstrap>
+STALWART_RECOVERY_ADMIN=        # temporaire : rempli par install.sh pour le bootstrap, puis vidé (§4.5.5)
 ```
 
 - Défaut de `MAIL_DOMAIN` à l'installation : `MAIL_HOSTNAME` sans son premier label.

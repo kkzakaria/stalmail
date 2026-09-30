@@ -7,10 +7,12 @@
   `/api` répond 404 : les exemples `curl …/api` de la doc de référence sont faux pour 0.16.24.
 - Auth Basic `STALWART_RECOVERY_ADMIN` acceptée sur `/jmap/`, y compris après bootstrap.
 - **Désactivation de l'admin de secours** : conteneur recréé (`up -d --force-recreate`) avec
-  `STALWART_RECOVERY_ADMIN` vide → `admin:devpassword` reçoit **401**, l'admin permanent **200**
-  (vérifié le 2026-09-30, relecture PR #1). Un simple `restart` ne relit pas l'environnement.
+  `STALWART_RECOVERY_ADMIN` vide → `admin:devpassword` reçoit **401**, l'admin permanent **200**.
+  Un simple `restart` ne relit pas l'environnement. **Reproductible** : `bash spikes/admin-check.sh`
+  (instance neuve → bootstrap avec capture du secret → recréation sans la variable → 200/401 ;
+  contrôle croisé : sans vider la variable, le script échoue avec 200/200). Sortie : `spikes/out/admin-check.txt`.
 - **Auth Basic de l'admin permanent** (`admin@example.test` + secret renvoyé par `x:Bootstrap/set`) acceptée
-  sur `/jmap/` après redémarrage : `x:Domain/query` et `x:Account/query` OK (vérifié le 2026-09-30, relecture finale).
+  sur `/jmap/` : `x:Domain/query` et `x:Account/query` OK, et 200 sur `/jmap/session` (`admin-check.sh`).
 - La session JMAP annonce aussi `urn:ietf:params:jmap:websocket` (non utilisé en V1).
 
 ## 2. Bootstrap par l'API (ex-§12.2, voir spec §11) — VERDICT : OK
@@ -56,6 +58,11 @@
 ## 4. hasKeyword / notKeyword + collapseThreads (ex-§12.3, voir spec §11) — VERDICT : OK
 - Les trois `Email/query` (`hasKeyword:$pinned`, `notKeyword:$pinned` + tri `receivedAt` desc,
   `hasKeyword:$flagged`) avec `collapseThreads:true` passent dans un même lot, sans erreur.
+- **Filtrage prouvé** : `node spikes/jmap-spike.mjs keywords` envoie 3 mails (sujets distincts, donc 3 fils),
+  pose `$pinned` sur l'un et `$flagged` sur un autre via `Email/set`, puis vérifie les ids exacts :
+  `hasKeyword:$pinned` → [pin], `notKeyword:$pinned` → [flag, plain], `hasKeyword:$flagged` → [flag].
+  Résultat : `keywords OK` (`spikes/out/keywords.txt`). Contrôle croisé : une attente fausse fait échouer
+  l'assertion `hasKeyword $flagged`.
 - Conséquence spec §6 : aucune sur les filtres (deux requêtes dans le lot, pas de tri client) ; les
   URL de session ci-dessous, elles, modifient §6.
 - Les URL de la session (`apiUrl`, `eventSourceUrl`, `downloadUrl`…) sont **absolues** sur
