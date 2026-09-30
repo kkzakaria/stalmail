@@ -33,3 +33,35 @@
 - Purge Corbeille/Indésirables : objet **`x:DataRetention`**, `expungeTrashAfter` — **30 jours par défaut** :
   rien à configurer à l'installation.
 - Idempotence : OK (2e exécution = 0 création).
+
+## 3. Authentification (§5) — VERDICT : OK (avec 1 écart de doc)
+- `POST /api/auth` : mauvais mot de passe → HTTP 200 `{"type":"failure"}` (pas de 401).
+  Succès → `{"type":"authenticated","client_code":"…","iss":"https://<serverHostname>"}`.
+  **Le champ est `client_code` (snake_case), pas `clientCode` comme dans la doc** (source :
+  `crates/http/src/auth/oauth/auth.rs`, `rename_all` s'applique aux variantes, pas aux champs).
+  Utiliser `client_code` ; code attendu `access_denied` au token si on se trompe.
+- `redirectUri` en `http://` refusé **sauf si un `codeChallenge` PKCE est présent** (ou mode recovery/dev) →
+  en dev local, `http://localhost:5173` fonctionnera avec PKCE.
+- `/auth/token` : exige `code`, `client_id`, `redirect_uri` identiques à ceux de `/api/auth`, et
+  `code_verifier` si PKCE. Réponse : `access_token`, `token_type`, `expires_in` = 3600, `refresh_token`,
+  `id_token`. Codes d'erreur : `access_denied` (code inconnu/expiré), `invalid_client` (client/redirect
+  différent), `invalid_grant` (PKCE faux).
+- Non testé ici : grant `refresh_token` et branche `mfaRequired` (couverts par les tests du plan 3).
+
+## 4. hasKeyword / notKeyword + collapseThreads (§12.3) — VERDICT : OK
+- Les trois `Email/query` (`hasKeyword:$pinned`, `notKeyword:$pinned` + tri `receivedAt` desc,
+  `hasKeyword:$flagged`) avec `collapseThreads:true` passent dans un même lot, sans erreur.
+- Conséquence spec §6 : aucune (deux requêtes dans le lot, pas de tri client).
+- Les URL de la session (`apiUrl`, `eventSourceUrl`, `downloadUrl`…) sont **absolues** sur
+  `https://<serverHostname>` : le client doit les utiliser telles quelles en prod, et les réécrire vers
+  l'origine du proxy Vite en dev.
+
+## 5. Push via fetch + Bearer (§12.4) — VERDICT : OK
+- `fetch(eventSourceUrl, {headers:{Authorization:Bearer}})` → 200 `text/event-stream`.
+- Évènement reçu ~2 s après livraison SMTP :
+  `event: state` / `data: {"@type":"StateChange","changed":{"<accountId>":{"Thread":"…","Mailbox":"…","EmailDelivery":"…","Email":"…"}}}`
+- **Ping : minimum 30 s imposé par le serveur** (`max(ping, 30)`, `crates/jmap/src/api/event_source.rs`) ;
+  format `event: ping` / `data: {"interval": <ms>}`. `ping=30` de la spec est donc le bon réglage ;
+  watchdog client à 2 × 30 s.
+- Redémarrage serveur pendant l'écoute : fin de flux détectée immédiatement (`stream ended by server`),
+  pas de blocage.
