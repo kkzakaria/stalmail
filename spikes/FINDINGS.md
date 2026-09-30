@@ -86,3 +86,13 @@
   prod avec Let's Encrypt.
 - Non testé : renouvellement (Pebble émet des certificats longs). Stalwart le gère nativement
   (`renewBefore`), à observer en staging.
+
+## Impacts spec (appliqués en rév. 3)
+- §4.1 — `<version figée>` → `v0.16.24` + digest — FINDINGS §1
+- §4.2 — `STALWART_RECOVERY_ADMIN` permanent → `STALWART_ADMIN` (admin permanent renvoyé par le bootstrap), recovery admin temporaire — FINDINGS §2 + recommandation doc Stalwart
+- §4.4 — spike à mener → validé ; objets `x:AcmeProvider` (`Http01`) + `certificateManagement` ; `requestTlsCertificate:false` — FINDINGS §6
+- §4.5.5 — API `/api` → `POST /jmap/` ; étape bootstrap + redémarrage ; noms/formes réels des objets ; relais `x:MtaRoute` ; purge = défaut 30 j (retirée de l'install) — FINDINGS §1, §2
+- §4.5.6 — filtrage DNS : format BIND multi-lignes — FINDINGS §2
+- §5.3/§5.4 — `clientCode` → `client_code` ; échec = 200 `failure` ; codes d'erreur token ; `http://localhost` accepté avec PKCE en dev — FINDINGS §3
+- §6 — URL de session absolues (réécriture en dev) ; ping ≥ 30 s ; format de l'évènement `state` — FINDINGS §4, §5
+- §11/§12 — liste des spikes → tableau des points tranchés + 3 vérifications renvoyées au plan 2
