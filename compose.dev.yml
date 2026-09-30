@@ -1,0 +1,20 @@
+services:
+  stalwart:
+    image: stalwartlabs/stalwart:v0.16.24
+    restart: unless-stopped
+    environment:
+      STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN:-admin:devpassword}
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:2525:25"
+    volumes:
+      - stalwart-etc:/etc/stalwart
+      - stalwart-data:/var/lib/stalwart
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/.well-known/jmap >/dev/null 2>&1 || curl -fsS -o /dev/null http://localhost:8080/.well-known/jmap || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+volumes:
+  stalwart-etc:
+  stalwart-data:

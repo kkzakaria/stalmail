@@ -2,3 +2,6 @@ node_modules/
 dist/
 .env
 backups/
+.superpowers/
+spikes/.env
+spikes/out/
