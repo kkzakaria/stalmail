@@ -558,12 +558,16 @@ cmd_upgrade() {
   confirm "Poursuivre la mise à jour ?"
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
   [[ $ref == HEAD ]] || git checkout -q "$ref"
-  if ! { compose pull -q stalwart && compose build -q; }; then
+  # Image du webmail étiquetée avec la version cible (l'environnement prime sur .env) : celle de $cur reste intacte.
+  if ! { compose pull -q stalwart && STALMAIL_VERSION=$target compose build -q; }; then
     git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "téléchargement ou construction des images impossible : mise à jour annulée, rien n'a été modifié"
   fi
   # .env et volumes encore d'avant la mise à jour : la sauvegarde les capture tels quels.
-  archive=$(do_backup) || { git checkout -q "$prev"; die "sauvegarde impossible : mise à jour annulée"; }
+  archive=$(do_backup) || {
+    git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    die "sauvegarde impossible : mise à jour annulée"
+  }
   env_set STALMAIL_VERSION "$target"
   if compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"

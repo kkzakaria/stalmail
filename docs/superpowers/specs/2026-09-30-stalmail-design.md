@@ -478,7 +478,7 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
 2. **Refuse** si la cible fait sauter plus d'une version mineure de Stalwart (les montées de Stalwart
    peuvent comporter des étapes manuelles et des migrations de données) : le message nomme la
    prochaine mineure autorisée (version de stalmail à installer d'abord).
-3. `git checkout v<version>` → `docker compose pull` + `build` (le webmail est construit localement, §4.1).
+3. `git checkout v<version>` → `docker compose pull` + `build` (le webmail est construit localement, §4.1, et étiqueté avec la version cible : l'image de la version installée reste intacte).
    Échec → retour au commit précédent, volumes et `.env` non touchés (aucune sauvegarde prise).
 4. `install.sh backup` (après pull/build : le courrier reçu pendant la mise à jour et perdu en cas de
    rollback se limite au redémarrage) → met à jour `STALMAIL_VERSION` → `up -d`.
