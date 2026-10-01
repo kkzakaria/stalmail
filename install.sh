@@ -88,6 +88,13 @@ stalwart_version_in() { grep -oE 'stalwartlabs/stalwart:v[0-9]+\.[0-9]+\.[0-9]+'
 
 minor_of() { local v=${1#v}; printf '%s\n' "${v%.*}"; }
 
+next_stalwart_minor() { local m; m=$(minor_of "$1"); printf '%s.%s\n' "${m%.*}" "$((${m#*.} + 1))"; }
+
+upgrade_refusal_msg() {
+  printf "Stalwart %s → %s saute plus d'une version mineure : installez d'abord une version de stalmail livrée avec Stalwart %s\n" \
+    "$1" "$2" "$(next_stalwart_minor "$1")"
+}
+
 stalwart_upgrade_allowed() {
   local cur tgt
   cur=$(minor_of "$1"); tgt=$(minor_of "$2")
@@ -472,7 +479,7 @@ do_backup() {
   dir=$(mktemp -d -p "$WORKDIR") # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
   out="backups/$ts.tar.gz"
   info "Sauvegarde : arrêt de Stalwart…" >&2
-  compose stop stalwart >/dev/null
+  compose stop stalwart >/dev/null || die "impossible d'arrêter Stalwart : sauvegarde annulée"
   if ! docker run --rm -v "${PROJECT}_stalwart-etc:/v/etc:ro" -v "${PROJECT}_stalwart-data:/v/data:ro" "$ALPINE" \
       tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
     compose start stalwart >/dev/null
@@ -480,8 +487,10 @@ do_backup() {
   fi
   compose start stalwart >/dev/null
   wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
-  cp "$ENV_FILE" "$dir/env"
-  (umask 077; tar czf "$out" -C "$dir" volumes.tar.gz env)
+  if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
+    rm -f "$out.part"
+    die "écriture de l'archive de sauvegarde impossible (espace disque ?)"
+  fi
   chmod 600 "$out"
   info "Sauvegarde : $out" >&2
   printf '%s\n' "$out"
@@ -490,7 +499,8 @@ do_backup() {
 restore_backup() {
   local archive=$1 dir
   dir=$(mktemp -d -p "$WORKDIR")
-  tar xzf "$archive" -C "$dir"
+  { tar xzf "$archive" -C "$dir" && gzip -t "$dir/volumes.tar.gz" && tar tzf "$dir/volumes.tar.gz" >/dev/null && [[ -s $dir/env ]]; } 2>/dev/null \
+    || die "sauvegarde $archive illisible : volumes non modifiés"
   compose stop stalwart >/dev/null 2>&1 || true
   docker run --rm -i -v "${PROJECT}_stalwart-etc:/v/etc" -v "${PROJECT}_stalwart-data:/v/data" "$ALPINE" \
     sh -c 'find /v/etc /v/data -mindepth 1 -delete && tar xzf - -C /v' <"$dir/volumes.tar.gz"
@@ -513,7 +523,7 @@ cmd_backup() {
 }
 
 cmd_upgrade() {
-  local target=${1:-} self cur ref prev archive
+  local target=${1:-} self cur ref prev archive manual
   [[ -n $target ]] || die "usage : $0 upgrade <version>"
   # git checkout réécrit ce script : on s'exécute depuis une copie.
   if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
@@ -535,22 +545,23 @@ cmd_upgrade() {
     git rev-parse -q --verify "refs/tags/$ref" >/dev/null || die "version inconnue : $target"
   fi
   stalwart_upgrade_allowed "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)" \
-    || die "cette version fait sauter plus d'une version mineure de Stalwart : installez d'abord une version intermédiaire"
+    || die "$(upgrade_refusal_msg "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)")"
   info "Notes de migration $cur → $target :"
   git show "$ref:CHANGELOG.md" | changelog_between /dev/stdin "$cur" "$target"
   confirm "Poursuivre la mise à jour ?"
-  archive=$(do_backup)
+  archive=$(do_backup) || die "sauvegarde impossible : mise à jour annulée"
   [[ $ref == HEAD ]] || git checkout -q "$ref"
   env_set STALMAIL_VERSION "$target"
   if compose pull -q stalwart && compose up -d --build --force-recreate --wait >/dev/null && health_check; then
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else
     warn "échec de la mise à jour : restauration de $archive"
+    manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
     compose down >/dev/null 2>&1 || true
-    git checkout -q "$prev"
-    restore_backup "$archive"
-    compose up -d --build --force-recreate --wait >/dev/null
-    health_check || die "la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
+    git checkout -q "$prev" || die "$manual"
+    restore_backup "$archive" || die "$manual"
+    compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
+    health_check || die "$manual"
     die "mise à jour annulée, version $cur restaurée"
   fi
 }

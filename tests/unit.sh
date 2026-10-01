@@ -114,6 +114,8 @@ t "message PTR avec l'IP publique fallback" bash -c 'grep -F "PTR) de l" <<<"$1"
 t "resolve_ptr sans PTR : rc=0, vide" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; x=$(resolve_ptr 203.0.113.77); echo "rc=0 [$x]"' 2>&1)" "rc=0 []"
 # shellcheck disable=SC2016
 t "resolve_a inconnu : rc=0, vide" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; x=$(resolve_a nonexistent.invalid); echo "rc=0 [$x]"' 2>&1)" "rc=0 []"
+t "next_stalwart_minor : v0.16.24 → 0.17" eq "$(next_stalwart_minor v0.16.24)" "0.17"
+t "refus de saut : nomme la version intermédiaire" eq "$(upgrade_refusal_msg v0.16.24 v0.18.0)" "Stalwart v0.16.24 → v0.18.0 saute plus d'une version mineure : installez d'abord une version de stalmail livrée avec Stalwart 0.17"
 # shellcheck disable=SC2016
 t "cert_expiry port fermé : indisponible, rc=0" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; MAIL_HOSTNAME=localhost cert_expiry test 1; echo rc=$?' 2>&1)" "$(printf 'Certificat test : indisponible\nrc=0')"
 

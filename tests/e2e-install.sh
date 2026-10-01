@@ -115,5 +115,21 @@ t "rollback : données intactes (compte alice)" test "$(echo '[["x:Account/query
 t "rollback : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 t "upgrade : saut de 2 mineures Stalwart refusé" bash -c 'source ./install.sh; ! stalwart_upgrade_allowed v0.16.24 v0.18.0'
 
+# --- restauration réelle (le rollback ci-dessus n'atteint pas les données) ---
+acct_count() { echo '[["x:Account/query",{"filter":{"name":"'"$1"'"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length'; }
+run out-backup2.txt ./install.sh backup
+archive=$(find backups -maxdepth 1 -name '*.tar.gz' | sort | tail -n 1)
+did=$(echo '[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
+echo '[["x:Account/set",{"create":{"b":{"@type":"User","name":"bob","domainId":"'"$did"'","credentials":{"0":{"@type":"Password","secret":"Bob-secret-123"}}}}},"s"]]' | api >/dev/null
+t "restauration : compte bob créé avant restauration" test "$(acct_count bob)" = 1
+t "restauration : restore_backup réussit" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; restore_backup "$1"; compose up -d --force-recreate --wait >/dev/null' _ "$archive"
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check' >/dev/null 2>&1 || true
+t "restauration : bob disparu" test "$(acct_count bob)" = 0
+t "restauration : alice conservée" test "$(acct_count alice)" = 1
+head -c 200 "$archive" >backups/corrompu.tar.gz
+t "restauration : archive corrompue refusée (illisible)" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; ! out=$(restore_backup backups/corrompu.tar.gz 2>&1) || exit 1; grep -q illisible <<<"$out"'
+t "restauration : volumes intacts après archive corrompue (alice)" test "$(acct_count alice)" = 1
+rm -f backups/corrompu.tar.gz
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
