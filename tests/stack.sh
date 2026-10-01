@@ -48,6 +48,14 @@ t "API Stalwart sur 127.0.0.1:18081 seulement" \
   bash -c 'docker port '"$P"'-stalwart-1 8080/tcp | grep -qx "127.0.0.1:18081"'
 t "port 8080 de Stalwart non publié publiquement" \
   bash -c '! docker port '"$P"'-stalwart-1 8080/tcp | grep -q "0.0.0.0"'
+t "oauth-* relayé à Stalwart (métadonnées JSON)" \
+  bash -c 'curl -sk https://localhost:8444/.well-known/oauth-authorization-server | jq -e ".token_endpoint" >/dev/null'
+t "pas de CSP sur une réponse relayée" \
+  bash -c '! grep -qi "^content-security-policy:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
+t "pas d'en-tête Server sur une réponse relayée" \
+  bash -c '! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
+t "pas d'en-tête Server sur la SPA" \
+  bash -c '! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
 
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

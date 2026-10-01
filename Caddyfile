@@ -17,7 +17,6 @@
 		Referrer-Policy "no-referrer"
 		X-Content-Type-Options "nosniff"
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
-		-Server
 	}
 }
 
@@ -33,6 +32,7 @@ http://{$MAIL_HOSTNAME} {
 
 https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 	import tls-{$TLS_MODE}
+	header -Server
 
 	@stalwart path /.well-known/jmap /.well-known/oauth-* /jmap/* /auth/* /api/*
 	handle @stalwart {
