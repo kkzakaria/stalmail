@@ -51,11 +51,13 @@ t "port 8080 de Stalwart non publié publiquement" \
 t "oauth-* relayé à Stalwart (métadonnées JSON)" \
   bash -c 'curl -sk https://localhost:8444/.well-known/oauth-authorization-server | jq -e ".token_endpoint" >/dev/null'
 t "pas de CSP sur une réponse relayée" \
-  bash -c '! grep -qi "^content-security-policy:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
+  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^content-security-policy:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
 t "pas d'en-tête Server sur une réponse relayée" \
-  bash -c '! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
+  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
 t "pas d'en-tête Server sur la SPA" \
-  bash -c '! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
+  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
+t "HTTP→HTTPS : status et pas d'en-tête Server" \
+  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr http://localhost/boite)"
 
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

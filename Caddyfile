@@ -21,6 +21,7 @@
 }
 
 http://{$MAIL_HOSTNAME} {
+	header -Server
 	# Caddy résout ses propres challenges avant ce bloc ; les autres (Stalwart) sont relayés.
 	handle /.well-known/acme-challenge/* {
 		reverse_proxy stalwart:8080
