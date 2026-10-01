@@ -117,7 +117,7 @@ deliverability_report() {
   if [[ ${ptr%.} == "$host" ]]; then
     info "✓ Reverse DNS (PTR) de $public_ip = $host"
   else
-    warn "Le reverse DNS (PTR) de ${public_ip:-l\'IP publique} est « ${ptr:-absent} » au lieu de $host : configurez-le chez votre hébergeur, sinon Gmail et Outlook rejetteront vos mails."
+    warn "Le reverse DNS (PTR) de ${public_ip:-"l'IP publique"} est « ${ptr:-absent} » au lieu de $host : configurez-le chez votre hébergeur, sinon Gmail et Outlook rejetteront vos mails."
   fi
 }
 

@@ -48,8 +48,10 @@ t "apostrophe refusée" eq "$( (env_set X "l'eau" "$f") 2>&1; echo "rc=$?")" \
 rc=1"
 # shellcheck disable=SC2016
 t "Compose lit la valeur littéralement" eq \
-  "$(printf 'services:\n  t:\n    image: alpine\n    environment:\n      P: ${RELAY_PASS}\n' >"$tmpd/c.yml"
-     docker compose -f "$tmpd/c.yml" --env-file "$f" config --format json | jq -r '.services.t.environment.P')" \
+  "$(printf 'services:\n  t:\n    image: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8\n    environment:\n      P: ${RELAY_PASS}\n' >"$tmpd/c.yml"
+     docker compose -f "$tmpd/c.yml" --env-file "$f" run --rm -T t printenv P 2>/dev/null
+     docker compose -f "$tmpd/c.yml" --env-file "$f" down >/dev/null 2>&1
+  )" \
   'nouveau $HOME'
 rm -rf "$tmpd"
 
@@ -103,6 +105,8 @@ t "port 25 fermé signalé avec le relais" bash -c 'grep -q "Port 25 sortant blo
 t "A incohérent signalé" bash -c 'grep -q "5.6.7.8" <<<"$1"' _ "$out"
 # shellcheck disable=SC2016
 t "PTR absent signalé" bash -c 'grep -q "reverse DNS" <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "message PTR contient l'IP publique correct" bash -c 'grep -F "l'"'"'IP publique" <<<"$1"' _ "$out"
 
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
