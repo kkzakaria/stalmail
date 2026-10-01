@@ -60,25 +60,31 @@ export function startPush(deps: PushDeps) {
 
   async function run() {
     let failures = 0;
-    let connectedBefore = false;
+    let attempts = 0;
     while (!stopped) {
       controller = new AbortController();
-      let window = 2 * DEFAULT_PING_MS;
+      let silence = 2 * DEFAULT_PING_MS;
+      const ctl = controller;
       try {
         const url = deps.url().replace('{types}', 'Email,Mailbox').replace('{closeafter}', 'no').replace('{ping}', '30');
-        const res = await deps.authed(url, { headers: { Accept: 'text/event-stream' }, signal: controller.signal });
+        arm(silence); // armé avant authed : une connexion à moitié ouverte est aussi coupée
+        const res = await deps.authed(url, { headers: { Accept: 'text/event-stream' }, signal: ctl.signal });
         if (!res.ok || !res.body) throw new Error(`push HTTP ${res.status}`);
-        arm(window);
-        if (connectedBefore) deps.onChange(); // rattrapage des changements manqués pendant la coupure
-        connectedBefore = true;
+        arm(silence);
+        if (attempts > 0) deps.onChange(); // rattrapage : toute connexion après une tentative précédente
         failures = 0;
         const feed = createSseParser((e) => {
           if (e.event === 'ping') {
-            const interval = Number(JSON.parse(e.data || '{}').interval) || DEFAULT_PING_MS;
-            window = 2 * interval;
-            arm(window);
+            let interval = DEFAULT_PING_MS;
+            try {
+              interval = Number(JSON.parse(e.data || '{}').interval) || DEFAULT_PING_MS;
+            } catch {
+              // ping mal formé : on garde l'intervalle par défaut
+            }
+            silence = 2 * interval;
+            arm(silence);
           } else if (e.event === 'state') {
-            arm(window);
+            arm(silence); // le contenu n'est pas lu : « quelque chose a changé » suffit
             deps.onChange();
           }
         });
@@ -90,9 +96,12 @@ export function startPush(deps: PushDeps) {
         }
       } catch {
         // coupure réseau, redémarrage du serveur, chien de garde ou arrêt : on reconnecte
+      } finally {
+        ctl.abort(); // libère la connexion quelle que soit la cause de sortie
       }
       if (watchdog !== null) clearTimer(watchdog);
       watchdog = null;
+      attempts++;
       if (stopped) break;
       const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** failures) * (0.5 + random() / 2);
       failures++;

@@ -75,36 +75,99 @@ describe('startPush', () => {
     push.stop();
   });
 
-  it('le chien de garde coupe un flux muet après 2 × l’intervalle annoncé', async () => {
+  it('le chien de garde coupe un flux muet après 2 × l’intervalle annoncé, puis reconnecte', async () => {
     const stream = controlledStream();
     const armed: number[] = [];
     let fire: (() => void) | null = null;
+    let calls = 0;
     const push = startPush({
       url: () => 'u',
       authed: async (_u, init) => {
+        calls++;
+        if (calls > 1) return new Promise<Response>(() => {});
         init?.signal?.addEventListener('abort', () => stream.error());
         return new Response(stream.body);
       },
       onChange: () => {},
-      sleep: () => new Promise(() => {}),
+      sleep: async () => {},
       setTimer: (fn, ms) => (armed.push(ms), (fire = fn), 0),
       clearTimer: () => {},
     });
     await tick();
-    stream.push('event: ping\ndata: {"interval":30000}\n\n');
+    stream.push('event: ping\ndata: {"interval":10000}\n\n');
     await tick();
-    expect(armed.at(-1)).toBe(60000);
+    expect(armed.at(-1)).toBe(20000);
+    expect(calls).toBe(1);
     fire!();
-    await tick();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(calls).toBe(2);
     push.stop();
   });
 
   it('stop() interrompt et ne relance plus', async () => {
     let calls = 0;
-    const push = startPush({ url: () => 'u', authed: async () => (calls++, new Response(controlledStream().body)), onChange: () => {}, sleep: async () => {} });
+    const push = startPush({
+      url: () => 'u',
+      authed: async (_u, init) => {
+        calls++;
+        const s = controlledStream();
+        init?.signal?.addEventListener('abort', () => s.error());
+        return new Response(s.body);
+      },
+      onChange: () => {},
+      sleep: async () => {},
+    });
     await tick();
-    push.stop();
-    await tick(); await tick();
     expect(calls).toBe(1);
+    push.stop();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(calls).toBe(1);
+  });
+
+  it('un ping mal formé ne reconnecte pas et la connexion n’est coupée qu’à stop()', async () => {
+    const stream = controlledStream();
+    let calls = 0;
+    let signal: AbortSignal | undefined;
+    const push = startPush({
+      url: () => 'u',
+      authed: async (_u, init) => {
+        calls++;
+        signal = init?.signal ?? undefined;
+        return new Response(stream.body);
+      },
+      onChange: () => {},
+      sleep: async () => {},
+    });
+    await tick();
+    stream.push('event: ping\ndata: {oops\n\n');
+    for (let i = 0; i < 3; i++) await tick();
+    expect(calls).toBe(1);
+    expect(signal!.aborted).toBe(false);
+    push.stop();
+    expect(signal!.aborted).toBe(true);
+  });
+
+  it('rattrape aussi quand la première connexion a échoué', async () => {
+    let calls = 0;
+    let changes = 0;
+    let first: AbortSignal | undefined;
+    const push = startPush({
+      url: () => 'u',
+      authed: async (_u, init) => {
+        if (++calls === 1) {
+          first = init?.signal ?? undefined;
+          return new Response('', { status: 503 });
+        }
+        return new Response(controlledStream().body);
+      },
+      onChange: () => changes++,
+      sleep: async () => {},
+      random: () => 1,
+    });
+    for (let i = 0; i < 5; i++) await tick();
+    expect(calls).toBe(2);
+    expect(changes).toBe(1);
+    expect(first!.aborted).toBe(true); // pas de connexion laissée ouverte après un échec
+    push.stop();
   });
 });
