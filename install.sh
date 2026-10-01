@@ -356,15 +356,12 @@ oauth_login_ok() {
 }
 
 print_dns() {
-  local zone ip=127.0.0.1
+  local ip=127.0.0.1
   [[ $MAIL_HOSTNAME == localhost ]] || ip=${PUBLIC_IP:-$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)}
   info ""
   info "Enregistrements DNS à créer chez votre fournisseur de domaine :"
-  zone=$(jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
-    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone)
-  printf '%s\n' "$zone"
-  # Stalwart n'émet le SPF de l'hôte que s'il est dans la zone du domaine : on le complète sinon.
-  grep -q "^$MAIL_HOSTNAME\. .*v=spf1" <<<"$zone" || printf '%-42s TXT  "v=spf1 a -all"\n' "$MAIL_HOSTNAME."
+  jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
+    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone
   printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
 }
 

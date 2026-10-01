@@ -37,7 +37,7 @@ t "client OAuth stalmail-web (origine https://localhost)" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
     | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
 t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
-t "DNS : 6 enregistrements + A" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 7
+t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 6
 t "webmail servi avec CSP" bash -c 'curl -sk -D - -o /dev/null https://localhost/ | grep -qi "^content-security-policy:"'
 t "admin Stalwart sur 8443" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:8443/admin); [[ $c =~ ^(200|30[0-9])$ ]]'
 
