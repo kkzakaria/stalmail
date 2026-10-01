@@ -48,9 +48,11 @@ env_get() {
 }
 
 # Écriture atomique ; valeur entre apostrophes (littérale pour Docker Compose).
+env_check() { [[ $2 != *"'"* ]] || die "valeur de $1 invalide : l'apostrophe n'est pas autorisée"; }
+
 env_set() {
   local key=$1 val=$2 file=${3:-$ENV_FILE} tmp
-  [[ $val != *"'"* ]] || die "valeur de $key invalide : l'apostrophe n'est pas autorisée"
+  env_check "$key" "$val"
   tmp=$(mktemp "${file}.XXXXXX")
   if [[ -f $file ]]; then
     K=$key V="'$val'" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
@@ -209,6 +211,7 @@ configure_env() {
   set_default ADMIN_EMAIL_PASSWORD "$(gen_secret)"
   # Relais : une variable d'environnement non vide remplace la valeur de .env (ajout ou changement de relais).
   [[ -z ${RELAY_PORT:-} ]] || check_relay_port "$RELAY_PORT"
+  for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do env_check "$k" "${!k:-}"; done
   for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do
     if [[ -n ${!k:-} ]]; then env_set "$k" "${!k}"; fi
   done
@@ -298,10 +301,11 @@ bootstrap_stalwart() {
 
 # ensure OBJET FILTRE_JSON < objet_à_créer.json → id (message « OBJET : existe|créé » sur stderr)
 ensure() {
-  local obj=$1 filter=$2 create id
+  local obj=$1 filter=$2 create id resp
   create=$(cat)
-  id=$(jq -cn --argjson f "$filter" --arg m "x:$obj/query" '[[$m, {filter: $f}, "q"]]' | stalwart_api \
-    | jq -r '.methodResponses[0][1].ids[0] // empty')
+  resp=$(jq -cn --argjson f "$filter" --arg m "x:$obj/query" '[[$m, {filter: $f}, "q"]]' | stalwart_api) \
+    || die "interrogation impossible : $obj"
+  id=$(jq -r '.methodResponses[0][1].ids[0] // empty' <<<"$resp")
   if [[ -n $id ]]; then info "  $obj : existe" >&2; printf '%s\n' "$id"; return 0; fi
   id=$(printf '%s' "$create" | jq -c --arg m "x:$obj/set" '[[$m, {create: {n: .}}, "s"]]' | stalwart_api \
     | jq -r '.methodResponses[0][1].created.n.id // empty')
@@ -311,9 +315,9 @@ ensure() {
 }
 
 provision_acme() {
-  local domain_id=$1 pid mode
-  pid=$(jq -cn '[["x:AcmeProvider/get", {ids: null}, "g"]]' | stalwart_api \
-    | jq -r --arg d "$ACME_DIRECTORY" '[.methodResponses[0][1].list[] | select(.directory == $d) | .id][0] // empty')
+  local domain_id=$1 pid mode resp
+  resp=$(jq -cn '[["x:AcmeProvider/get", {ids: null}, "g"]]' | stalwart_api) || die "interrogation impossible : AcmeProvider"
+  pid=$(jq -r --arg d "$ACME_DIRECTORY" '[.methodResponses[0][1].list[] | select(.directory == $d) | .id][0] // empty' <<<"$resp")
   if [[ -z $pid ]]; then
     pid=$(jq -cn --arg d "$ACME_DIRECTORY" --arg c "mailto:$ADMIN_EMAIL" \
       '[["x:AcmeProvider/set", {create: {a: {directory: $d, challengeType: "Http01", contact: {($c): true}}}}, "s"]]' \
@@ -384,8 +388,9 @@ provision_relay() {
   [[ -z $RELAY_HOST ]] || check_relay_port "$RELAY_PORT"
   # Mail sortant : retour direct (mx) avant de toucher à la route, puis relais seulement une fois créée.
   set_outbound "'mx'"
-  route_id=$(jq -cn '[["x:MtaRoute/get", {ids: null, properties: ["name"]}, "g"]]' | stalwart_api \
-    | jq -r '[.methodResponses[0][1].list[] | select(.name == "relay") | .id][0] // empty')
+  resp=$(jq -cn '[["x:MtaRoute/get", {ids: null, properties: ["name"]}, "g"]]' | stalwart_api) \
+    || die "interrogation impossible : MtaRoute"
+  route_id=$(jq -r '[.methodResponses[0][1].list[] | select(.name == "relay") | .id][0] // empty' <<<"$resp")
   if [[ -n $route_id ]]; then
     jq -cn --arg i "$route_id" '[["x:MtaRoute/set", {destroy: [$i]}, "d"]]' | stalwart_api >/dev/null
   fi
@@ -446,6 +451,7 @@ deliverability() {
     read -r -p "Identifiant du relais : " RELAY_USER
     read -r -s -p "Mot de passe du relais : " RELAY_PASS
     echo
+    for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do env_check "$k" "${!k}"; done # tout valider avant d'écrire
     for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do env_set "$k" "${!k}"; done
     API_AUTH=$STALWART_ADMIN provision_relay
   fi
@@ -501,7 +507,7 @@ restore_backup() {
   dir=$(mktemp -d -p "$WORKDIR") || return 1
   { tar xzf "$archive" -C "$dir" && gzip -t "$dir/volumes.tar.gz" && tar tzf "$dir/volumes.tar.gz" >/dev/null && [[ -s $dir/env ]]; } 2>/dev/null \
     || die "sauvegarde $archive illisible : volumes non modifiés"
-  compose stop stalwart >/dev/null 2>&1 || true
+  compose stop stalwart >/dev/null 2>&1 || { warn "impossible d'arrêter Stalwart : volumes non modifiés"; return 1; }
   docker run --rm -i -v "${PROJECT}_stalwart-etc:/v/etc" -v "${PROJECT}_stalwart-data:/v/data" "$ALPINE" \
     sh -c 'find /v/etc /v/data -mindepth 1 -delete && tar xzf - -C /v' <"$dir/volumes.tar.gz" \
     || { warn "restauration des volumes impossible"; return 1; }
@@ -548,11 +554,18 @@ cmd_upgrade() {
     || die "$(upgrade_refusal_msg "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)")"
   info "Notes de migration $cur → $target :"
   git show "$ref:CHANGELOG.md" | changelog_between /dev/stdin "$cur" "$target"
+  health_check || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   confirm "Poursuivre la mise à jour ?"
-  archive=$(do_backup) || die "sauvegarde impossible : mise à jour annulée"
+  # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
   [[ $ref == HEAD ]] || git checkout -q "$ref"
+  if ! { compose pull -q stalwart && compose build -q; }; then
+    git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    die "téléchargement ou construction des images impossible : mise à jour annulée, rien n'a été modifié"
+  fi
+  # .env et volumes encore d'avant la mise à jour : la sauvegarde les capture tels quels.
+  archive=$(do_backup) || { git checkout -q "$prev"; die "sauvegarde impossible : mise à jour annulée"; }
   env_set STALMAIL_VERSION "$target"
-  if compose pull -q stalwart && compose up -d --build --force-recreate --wait >/dev/null && health_check; then
+  if compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else
     warn "échec de la mise à jour : restauration de $archive"

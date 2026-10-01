@@ -132,6 +132,43 @@ restore_fails_visibly() {
   [[ $out == *CAUGHT* && $out != *ENV_OVERWRITTEN* ]] || { printf '    sortie : %s\n' "$out"; return 1; }
 }
 t "restore_backup : échec de docker propagé sous « || » (env intact)" restore_fails_visibly
+# restore_backup : Stalwart impossible à arrêter → volumes jamais effacés
+restore_refuses_running_stalwart() {
+  local d out
+  d=$(mktemp -d -p "$WORKDIR")
+  echo vol >"$d/volumes.txt"; tar czf "$d/volumes.tar.gz" -C "$d" volumes.txt; echo "X='1'" >"$d/env"
+  tar czf "$d/good.tar.gz" -C "$d" volumes.tar.gz env
+  out=$(
+    docker() { echo DOCKER_CALLED; }
+    compose() { [[ $1 != stop ]]; }
+    ENV_FILE=$d/target.env
+    restore_backup "$d/good.tar.gz" 2>&1 || echo CAUGHT
+  )
+  [[ $out == *CAUGHT* && $out != *DOCKER_CALLED* ]] || { printf '    sortie : %s\n' "$out"; return 1; }
+}
+t "restore_backup : arrêt de Stalwart en échec → non nul, volumes non effacés" restore_refuses_running_stalwart
+# ensure : requête en échec → arrêt, jamais de création
+ensure_query_failure() {
+  local calls out
+  calls=$(mktemp -p "$WORKDIR")
+  out=$( (stalwart_api() { cat >>"$calls"; echo >>"$calls"; return 1; }; ensure Domain '{"name":"a"}' <<<'{"name":"a"}') 2>&1; echo "rc=$?")
+  [[ $out == *"interrogation impossible : Domain"* && $out == *rc=1 && $(grep -c '/set' "$calls") == 0 ]] \
+    || { printf '    sortie : %s\n    appels : %s\n' "$out" "$(cat "$calls")"; return 1; }
+}
+t "ensure : requête en échec → « interrogation impossible », aucune création" ensure_query_failure
+# Relais interactif : une valeur invalide n'écrit aucune clé (pas de relais à moitié configuré)
+relay_prompt_atomic() {
+  local d out
+  d=$(mktemp -d -p "$WORKDIR")
+  # shellcheck disable=SC2016
+  out=$(printf "smtp.relay.test\n587\nu\np'x\n" | ROOT=$ROOT ENV_FILE=$d/.env script -qec 'bash -c '\''source "$ROOT/install.sh"
+    probe_port25() { echo closed; }; public_ip() { echo 1.2.3.4; }; resolve_a() { :; }; resolve_ptr() { :; }
+    deliverability_report() { :; }; provision_relay() { echo PROVISIONED; }
+    RELAY_HOST= MAIL_HOSTNAME=mail.a.fr deliverability'\''' /dev/null 2>&1)
+  [[ $out == *apostrophe* && $out != *PROVISIONED* && ! -s $d/.env ]] \
+    || { printf '    sortie : %s\n    .env : %s\n' "$out" "$(cat "$d/.env" 2>/dev/null)"; return 1; }
+}
+t "relais interactif : apostrophe refusée avant toute écriture" relay_prompt_atomic
 # shellcheck disable=SC2016
 t "cert_expiry port fermé : indisponible, rc=0" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; MAIL_HOSTNAME=localhost cert_expiry test 1; echo rc=$?' 2>&1)" "$(printf 'Certificat test : indisponible\nrc=0')"
 
