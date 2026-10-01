@@ -155,6 +155,14 @@ describe('session et onglets', () => {
     expect(auth.isAuthenticated()).toBe(false);
   });
 
+  it('un renouvellement dans un autre onglet garde celui-ci connecté', async () => {
+    const s = fakeServer({ '/auth/token': () => token() });
+    const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage({ [REFRESH_KEY]: 'RT' }), ...timers() });
+    await auth.getAccessToken();
+    auth.onStorage(REFRESH_KEY, 'new-token');
+    expect(auth.isAuthenticated()).toBe(true);
+  });
+
   it('logout efface le refresh token', async () => {
     const storage = memoryStorage({ [REFRESH_KEY]: 'RT' });
     const auth = createAuth({ origin: ORIGIN, fetch: fakeServer({}).fetch, storage, ...timers() });

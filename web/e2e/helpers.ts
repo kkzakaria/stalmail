@@ -43,5 +43,5 @@ export function sendMail(to: string, subject: string) {
     's = smtplib.SMTP_SSL("127.0.0.1", 465, timeout=10, context=c)',
     's.user = os.environ["E2E_ALICE_EMAIL"]; s.password = os.environ["E2E_ALICE_PASSWORD"]; s.auth("PLAIN", s.auth_plain)',
     's.send_message(m); s.quit()',
-  ].join('\n'), to, subject]);
+  ].join('\n'), to, subject], { stdio: 'pipe' });
 }

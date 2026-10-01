@@ -11,9 +11,10 @@ test('un mail reçu apparaît sans rechargement', async ({ page }) => {
 });
 
 test('après un redémarrage de Stalwart, le push reprend et rattrape', async ({ page }) => {
+  test.setTimeout(180_000); // restart bloquant (≤ 60 s) + reprise SMTP (≤ 60 s) + push (≤ 60 s)
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
   await expectInbox(page);
-  execFileSync('docker', ['compose', '-p', env('COMPOSE_PROJECT_NAME'), 'restart', 'stalwart'], { cwd: env('E2E_INSTALL_DIR') });
+  execFileSync('docker', ['compose', '-p', env('COMPOSE_PROJECT_NAME'), 'restart', 'stalwart'], { cwd: env('E2E_INSTALL_DIR'), timeout: 60_000 });
   const subject = `après redémarrage ${Date.now()}`;
   await expect.poll(() => { try { sendMail(env('E2E_ALICE_EMAIL'), subject); return true; } catch { return false; } }, { timeout: 60_000 }).toBe(true);
   await expect(page.getByRole('list', { name: 'Messages' }).getByText(subject)).toBeVisible({ timeout: 60_000 });
