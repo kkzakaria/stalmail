@@ -116,6 +116,22 @@ t "resolve_ptr sans PTR : rc=0, vide" eq "$(ROOT=$ROOT bash -c 'set -euo pipefai
 t "resolve_a inconnu : rc=0, vide" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; x=$(resolve_a nonexistent.invalid); echo "rc=0 [$x]"' 2>&1)" "rc=0 []"
 t "next_stalwart_minor : v0.16.24 → 0.17" eq "$(next_stalwart_minor v0.16.24)" "0.17"
 t "refus de saut : nomme la version intermédiaire" eq "$(upgrade_refusal_msg v0.16.24 v0.18.0)" "Stalwart v0.16.24 → v0.18.0 saute plus d'une version mineure : installez d'abord une version de stalmail livrée avec Stalwart 0.17"
+# restore_backup appelé dans un contexte « || » (errexit désactivé) doit tout de même signaler l'échec de docker
+restore_fails_visibly() {
+  local d out
+  d=$(mktemp -d -p "$WORKDIR")
+  echo vol >"$d/volumes.txt"; tar czf "$d/volumes.tar.gz" -C "$d" volumes.txt; echo "X='1'" >"$d/env"
+  tar czf "$d/good.tar.gz" -C "$d" volumes.tar.gz env
+  out=$(
+    docker() { return 1; }
+    compose() { return 0; }
+    ENV_FILE=$d/target.env
+    restore_backup "$d/good.tar.gz" 2>&1 || echo CAUGHT
+    [[ ! -e $ENV_FILE ]] || echo ENV_OVERWRITTEN
+  )
+  [[ $out == *CAUGHT* && $out != *ENV_OVERWRITTEN* ]] || { printf '    sortie : %s\n' "$out"; return 1; }
+}
+t "restore_backup : échec de docker propagé sous « || » (env intact)" restore_fails_visibly
 # shellcheck disable=SC2016
 t "cert_expiry port fermé : indisponible, rc=0" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; MAIL_HOSTNAME=localhost cert_expiry test 1; echo rc=$?' 2>&1)" "$(printf 'Certificat test : indisponible\nrc=0')"
 

@@ -474,9 +474,9 @@ ALPINE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13
 
 do_backup() {
   local ts dir out
-  ts=$(date -u +%Y%m%dT%H%M%SZ)
-  mkdir -p backups
-  dir=$(mktemp -d -p "$WORKDIR") # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
+  ts=$(date -u +%Y%m%dT%H%M%SZ) || die "date indisponible"
+  mkdir -p backups || die "création de backups/ impossible"
+  dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
   out="backups/$ts.tar.gz"
   info "Sauvegarde : arrêt de Stalwart…" >&2
   compose stop stalwart >/dev/null || die "impossible d'arrêter Stalwart : sauvegarde annulée"
@@ -485,27 +485,27 @@ do_backup() {
     compose start stalwart >/dev/null
     die "sauvegarde des volumes impossible"
   fi
-  compose start stalwart >/dev/null
+  compose start stalwart >/dev/null || die "Stalwart ne redémarre pas après la sauvegarde"
   wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
   if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
     rm -f "$out.part"
     die "écriture de l'archive de sauvegarde impossible (espace disque ?)"
   fi
-  chmod 600 "$out"
+  chmod 600 "$out" || die "chmod de l'archive impossible"
   info "Sauvegarde : $out" >&2
   printf '%s\n' "$out"
 }
 
 restore_backup() {
   local archive=$1 dir
-  dir=$(mktemp -d -p "$WORKDIR")
+  dir=$(mktemp -d -p "$WORKDIR") || return 1
   { tar xzf "$archive" -C "$dir" && gzip -t "$dir/volumes.tar.gz" && tar tzf "$dir/volumes.tar.gz" >/dev/null && [[ -s $dir/env ]]; } 2>/dev/null \
     || die "sauvegarde $archive illisible : volumes non modifiés"
   compose stop stalwart >/dev/null 2>&1 || true
   docker run --rm -i -v "${PROJECT}_stalwart-etc:/v/etc" -v "${PROJECT}_stalwart-data:/v/data" "$ALPINE" \
-    sh -c 'find /v/etc /v/data -mindepth 1 -delete && tar xzf - -C /v' <"$dir/volumes.tar.gz"
-  cp "$dir/env" "$ENV_FILE"
-  chmod 600 "$ENV_FILE"
+    sh -c 'find /v/etc /v/data -mindepth 1 -delete && tar xzf - -C /v' <"$dir/volumes.tar.gz" \
+    || { warn "restauration des volumes impossible"; return 1; }
+  { cp "$dir/env" "$ENV_FILE" && chmod 600 "$ENV_FILE"; } || { warn "restauration de .env impossible"; return 1; }
 }
 
 health_check() {
