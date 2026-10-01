@@ -12,6 +12,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 ### Corrigé
 - `install.sh backup` : sûr face à Ctrl-C (Stalwart redémarre), noms d'archive uniques.
 - `install.sh upgrade` : le retour arrière rétablit la branche d'origine ; une `STALMAIL_VERSION` exportée est ignorée ; l'image précédente est supprimée après une mise à jour réussie.
+- Administration Stalwart : la connexion ne renvoie plus vers la page de connexion du webmail (`STALWART_PUBLIC_URL` sur le port de l'admin).
 - Relais SMTP mis à jour en place ; `install.sh status` ne demande plus rien ; consigne de re-bootstrap si les volumes ont été effacés ; `docker compose` reçoit `--env-file`.
 
 ### Migration
