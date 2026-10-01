@@ -470,6 +470,8 @@ public_ip() { curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; 
 resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $1 }'; }
 resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
 
+is_tty() { [[ -t 0 ]]; }
+
 deliverability() {
   local mode=${1:-interactive} ip port25 ptr="" k
   ip=${PUBLIC_IP:-$(public_ip)}
@@ -478,7 +480,7 @@ deliverability() {
   info ""
   info "Diagnostic de délivrabilité :"
   deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
-  if [[ $port25 == closed && -z $RELAY_HOST && $mode == interactive && -t 0 ]]; then
+  if [[ $port25 == closed && -z $RELAY_HOST && $mode == interactive ]] && is_tty; then
     read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
     [[ -n $RELAY_HOST ]] || return 0
     read -r -p "Port du relais [587] : " RELAY_PORT

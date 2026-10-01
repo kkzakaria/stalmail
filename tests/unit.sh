@@ -224,7 +224,8 @@ t "make_netrc : espace refusé" bash -c 'source ./install.sh; set +e; out=$( mak
 t "stalwart_api : erreur tronquée à 300 caractères" bash -c '
   source ./install.sh; set +e
   long=$(printf "x%.0s" {1..2000})
-  curl() { printf "{\"methodResponses\":[[\"error\",{\"description\":\"%s\"},\"c\"]]}\n200" "$long"; }
+  API_URL=http://x
+  curl() { cat >/dev/null; printf "{\"methodResponses\":[[\"error\",{\"description\":\"%s\"},\"c\"]]}\n200" "$long"; }
   API_AUTH=a:b; out=$(echo "[]" | stalwart_api 2>&1 >/dev/null)
   (( ${#out} < 400 ))'
 
@@ -244,12 +245,28 @@ t "relais : notCreated → stratégie mx, échec signalé" bash -c '
   [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
 
 # shellcheck disable=SC2016
-t "deliverability batch : jamais de saisie" bash -c '
+t "deliverability : batch ne lit rien, interactive lit" bash -c '
   source ./install.sh; set +e
   probe_port25() { echo closed; }; public_ip() { echo 1.2.3.4; }; resolve_a() { :; }; resolve_ptr() { :; }
+  deliverability_report() { :; }; is_tty() { return 0; }
   MAIL_HOSTNAME=mail.a.fr RELAY_HOST=
-  read() { echo "read appelé" >&2; return 1; }
-  ! deliverability batch 2>&1 | grep -q "read appelé"'
+  n=0; read() { n=$((n+1)); return 1; }
+  deliverability batch >/dev/null 2>&1; b=$n
+  deliverability >/dev/null 2>&1; (( b == 0 && n >= 1 ))'
+
+# shellcheck disable=SC2016
+t "relais : notUpdated → die, jamais relay" bash -c '
+  source ./install.sh; set +e
+  RELAY_HOST=smtp.a.fr RELAY_PORT=587 RELAY_USER=u RELAY_PASS=p
+  log=$(mktemp)
+  set_outbound() { echo "outbound $1" >>"$log"; }
+  stalwart_api() { local req; req=$(cat)
+    case $req in
+      *MtaRoute/get*) echo "{\"methodResponses\":[[\"x:MtaRoute/get\",{\"list\":[{\"id\":\"r1\",\"name\":\"relay\"}]},\"g\"]]}" ;;
+      *MtaRoute/set*) echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"updated\":null,\"notUpdated\":{\"r1\":{\"type\":\"invalidProperties\"}}},\"u\"]]}" ;;
+    esac; }
+  ( provision_relay ) >/dev/null 2>&1; rc=$?
+  [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
 
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
