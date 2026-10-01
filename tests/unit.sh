@@ -203,5 +203,17 @@ t "INT pendant la sauvegarde : Stalwart redémarré" bash -c '
   ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
   grep -q "compose start stalwart" "$calls"'
 
+# shellcheck disable=SC2016
+# Ctrl-C pendant le redémarrage lui-même : le trap reste armé, un 2e démarrage est lancé
+t "INT pendant compose start : Stalwart redémarré de nouveau" bash -c '
+  source ./install.sh; set +e
+  STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp); flag=$(mktemp -u)
+  compose() { echo "compose $*" >>"$calls"; if [[ $1 == start && ! -e $flag ]]; then : >"$flag"; kill -INT "$BASHPID"; sleep 1; fi; }
+  docker() { :; }
+  wait_http() { :; }
+  ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
+  [[ $(grep -c "compose start stalwart" "$calls") == 2 ]]'
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

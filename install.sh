@@ -507,12 +507,12 @@ do_backup() {
   trap 'compose start stalwart >/dev/null 2>&1; exit 130' INT TERM
   if ! docker run --rm -v "${PROJECT}_stalwart-etc:/v/etc:ro" -v "${PROJECT}_stalwart-data:/v/data:ro" "$ALPINE" \
       tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
-    trap - INT TERM
     compose start stalwart >/dev/null
+    trap - INT TERM
     die "sauvegarde des volumes impossible"
   fi
+  compose start stalwart >/dev/null || { trap - INT TERM; die "Stalwart ne redémarre pas après la sauvegarde"; }
   trap - INT TERM
-  compose start stalwart >/dev/null || die "Stalwart ne redémarre pas après la sauvegarde"
   wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
   if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
     rm -f "$out.part"
