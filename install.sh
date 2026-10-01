@@ -8,6 +8,9 @@ umask 077
 PROJECT=${COMPOSE_PROJECT_NAME:-stalmail}
 ENV_FILE=${ENV_FILE:-.env}
 TMPFILES=()
+# Répertoire de travail privé, créé dans le shell principal : son rm -rf final couvre aussi les fichiers créés dans des sous-shells.
+WORKDIR=$(mktemp -d)
+TMPFILES+=("$WORKDIR")
 cleanup_tmp() { if ((${#TMPFILES[@]})); then rm -rf "${TMPFILES[@]}"; fi; }
 trap cleanup_tmp EXIT
 
@@ -222,7 +225,7 @@ wait_http() {
 
 make_netrc() {
   local f
-  f=$(mktemp); TMPFILES+=("$f")
+  f=$(mktemp -p "$WORKDIR")
   printf 'machine 127.0.0.1 login %s password %s\n' "${1%%:*}" "${1#*:}" >"$f"
   printf '%s\n' "$f"
 }

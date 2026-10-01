@@ -4,10 +4,11 @@
 # Détruit le projet compose « stalmail-e2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TMPDIR=$(mktemp -d); export TMPDIR # privé : permet de vérifier qu'aucun fichier d'identifiants ne survit
 W=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=stalmail-e2e
 export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
-cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; rm -rf "$W"; }
+cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; rm -rf "$W" "$TMPDIR"; }
 trap cleanup EXIT
 
 cp -a "$ROOT/." "$W/"
@@ -29,6 +30,7 @@ t ".env en 0600" test "$(stat -c %a .env)" = 600
 t "admin de secours vidé dans .env" test -z "$(envv STALWART_RECOVERY_ADMIN)"
 t "admin permanent enregistré" test -n "$(envv STALWART_ADMIN)"
 t "réponse de bootstrap supprimée" test ! -e .bootstrap-response.json
+t "aucun netrc d'identifiants laissé dans TMPDIR" bash -c '! grep -rl --exclude-dir="$(basename "$1")" "machine 127.0.0.1" "$2"' _ "$W" "$TMPDIR"
 t "secret admin affiché une fois" test "$(grep -c '^Administrateur Stalwart' out-install.txt)" = 1
 t "compte alice avec alias abuse, postmaster" test "$(
   echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"],["x:Account/get",{"#ids":{"resultOf":"q","name":"x:Account/query","path":"/ids"},"properties":["aliases"]},"g"]]' \
