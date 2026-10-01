@@ -67,6 +67,7 @@ export function startPush(deps: PushDeps) {
       const ctl = controller;
       try {
         const url = deps.url().replace('{types}', 'Email,Mailbox').replace('{closeafter}', 'no').replace('{ping}', '30');
+        if (!url) throw new Error('push: URL de session absente'); // pas de requête : backoff
         arm(silence); // armé avant authed : une connexion à moitié ouverte est aussi coupée
         const res = await deps.authed(url, { headers: { Accept: 'text/event-stream' }, signal: ctl.signal });
         if (!res.ok || !res.body) throw new Error(`push HTTP ${res.status}`);

@@ -34,6 +34,7 @@ export type Client = ReturnType<typeof createClient>;
 export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccessToken' | 'handleUnauthorized'>; fetch?: typeof fetch }) {
   const http = deps.fetch ?? fetch.bind(globalThis);
   let session: JmapSession | null = null;
+  let gen = 0; // reset() invalide un chargement de session en cours
 
   async function authed(url: string, init: RequestInit = {}): Promise<Response> {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -49,10 +50,11 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
   }
 
   async function loadSession(): Promise<JmapSession> {
+    const g = gen;
     const res = await authed(`${deps.origin}/.well-known/jmap`);
     if (!res.ok) throw new JmapError('session', `session HTTP ${res.status}`);
     const s = await res.json();
-    session = {
+    const loaded: JmapSession = {
       apiUrl: localize(s.apiUrl, deps.origin),
       eventSourceUrl: localize(s.eventSourceUrl, deps.origin),
       downloadUrl: localize(s.downloadUrl, deps.origin),
@@ -60,7 +62,8 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       accountId: s.primaryAccounts['urn:ietf:params:jmap:mail'],
       username: s.username,
     };
-    return session;
+    if (g === gen) session = loaded;
+    return loaded;
   }
 
   async function request(calls: Invocation[]): Promise<Invocation[]> {
@@ -77,5 +80,10 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
     return (await res.json()).methodResponses;
   }
 
-  return { loadSession, request, authed, session: () => session };
+  return { loadSession, request, authed, session: () => session,
+    reset() {
+      gen++;
+      session = null;
+    },
+  };
 }

@@ -1,5 +1,5 @@
 // Vue provisoire (écart validé n° 5) : remplacée au plan 4 par le portage du design.
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Client } from '../jmap/client';
 import { startPush } from '../jmap/push';
 import { useStore, type Store } from '../jmap/store';
@@ -7,10 +7,21 @@ import { t } from '../strings';
 
 export function Inbox({ store, client, onLogout }: { store: Store; client: Client; onLogout: () => void }) {
   const s = useStore(store);
+  const loadRef = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
-    void store.load();
-    const push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
-    return () => push.stop();
+    let push: { stop: () => void } | undefined;
+    let cancelled = false;
+    // Push seulement une fois la session chargée (sinon l'URL est vide) ; « Réessayer » relance aussi le push.
+    loadRef.current = () =>
+      store.load().then(() => {
+        if (push || cancelled || !client.session()) return;
+        push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
+      });
+    void loadRef.current();
+    return () => {
+      cancelled = true;
+      push?.stop();
+    };
   }, [store, client]);
   const unread = s.mailboxes.find((m) => m.role === 'inbox')?.unreadEmails ?? 0;
   return (
@@ -20,11 +31,11 @@ export function Inbox({ store, client, onLogout }: { store: Store; client: Clien
         <button type="button" className="btn-soft" onClick={onLogout}>{t.inbox.logout}</button>
       </header>
       <p aria-live="polite">{s.status === 'ready' ? t.inbox.unread(unread) : s.status === 'error' ? t.inbox.error : t.inbox.loading}</p>
-      {s.status === 'error' && <button type="button" className="btn-soft" onClick={() => void store.load()}>{t.inbox.retry}</button>}
+      {s.status === 'error' && <button type="button" className="btn-soft" onClick={() => void loadRef.current()}>{t.inbox.retry}</button>}
       {s.status === 'ready' && s.inbox.length === 0 && <p>{t.inbox.empty}</p>}
       <ul aria-label={t.inbox.list}>
         {s.inbox.map((e) => (
-          <li key={e.id} style={{ fontWeight: e.keywords.$seen ? 400 : 600 }}>
+          <li key={e.id} style={{ fontWeight: e.keywords?.$seen ? 400 : 600 }}>
             {e.subject || t.inbox.noSubject} — {e.from?.[0]?.name ?? e.from?.[0]?.email ?? ''}
           </li>
         ))}

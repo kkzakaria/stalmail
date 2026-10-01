@@ -140,4 +140,20 @@ describe('store', () => {
     await s.sync();
     expect(c.log).toEqual(['Mailbox/changes', 'Email/changes']);
   });
+
+  it('reset() revient à idle, vide les données et oublie les états', async () => {
+    const c = fakeClient({
+      'Mailbox/get': () => ({ list: MAILBOXES, state: 'M1' }),
+      'Email/query': () => ({ ids: ['e1'] }),
+      'Email/get': () => ({ list: [email('e1')], state: 'E1' }),
+    });
+    const s = createStore(c);
+    await s.load();
+    s.reset();
+    expect(s.getState()).toEqual({ status: 'idle', mailboxes: [], inbox: [], error: undefined });
+    c.log.length = 0;
+    await s.sync(); // états oubliés : sync repart d'un load complet
+    expect(c.log).toContain('Mailbox/get');
+    expect(s.getState().inbox).toEqual([email('e1')]);
+  });
 });

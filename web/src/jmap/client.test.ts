@@ -84,4 +84,14 @@ describe('result', () => {
     expect(result<{ list: number[] }>(r, 'g').list).toEqual([1]);
     expect(() => result(r, 'c')).toThrow(expect.objectContaining({ type: 'cannotCalculateChanges' }));
   });
+
+  it('reset() oublie la session : la requête suivante la recharge', async () => {
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : json({ methodResponses: [] })));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T', 'T']), fetch: s.fetch });
+    await c.request([]);
+    c.reset();
+    expect(c.session()).toBeNull();
+    await c.request([]);
+    expect(s.seen.filter((x) => x.url.endsWith('/.well-known/jmap'))).toHaveLength(2);
+  });
 });

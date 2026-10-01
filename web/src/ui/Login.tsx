@@ -18,7 +18,7 @@ export function Login({ auth }: { auth: Pick<Auth, 'login'> }) {
   const mfa = useRef<((code: string) => Promise<LoginResult>) | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  useEffect(() => input.current?.focus(), [step]);
+  useEffect(() => input.current?.focus(), [step, busy]);
 
   function handle(r: LoginResult, wrongMessage: string) {
     switch (r.kind) {
@@ -111,7 +111,7 @@ export function Login({ auth }: { auth: Pick<Auth, 'login'> }) {
             )}
             {step !== 'email' && (
               <div className="aa-pane" key={step}>
-                <button type="button" className="aa-chip" onClick={back} disabled={busy} aria-label={t.login.back}>
+                <button type="button" className="aa-chip" onClick={back} disabled={busy} aria-label={t.login.editEmail}>
                   <Icon name="chevLeft" size={15} />
                   <span>{email}</span>
                 </button>

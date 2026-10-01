@@ -12,6 +12,7 @@ export const t = {
     totp: 'Code de vérification',
     next: 'Suivant',
     back: 'Retour',
+    editEmail: 'Modifier l’adresse',
     signIn: 'Se connecter',
     verify: 'Vérifier',
     signingIn: 'Connexion…',

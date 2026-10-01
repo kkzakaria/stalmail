@@ -170,4 +170,25 @@ describe('startPush', () => {
     expect(first!.aborted).toBe(true); // pas de connexion laissée ouverte après un échec
     push.stop();
   });
+
+describe('startPush URL vide', () => {
+  it('ne fait aucune requête et attend avec backoff', async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    const push = startPush({
+      url: () => '',
+      authed: async () => (calls++, new Response('x')),
+      onChange: () => {},
+      sleep: async (ms) => {
+        delays.push(ms);
+        if (delays.length >= 3) push.stop();
+      },
+    });
+    await tick();
+    await tick();
+    expect(calls).toBe(0);
+    expect(delays.length).toBeGreaterThanOrEqual(3);
+    expect(delays[2]).toBeGreaterThan(delays[0]);
+  });
+});
 });

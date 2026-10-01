@@ -12,5 +12,6 @@ const store = createStore(client);
 window.addEventListener('storage', (e) => auth.onStorage(e.key, e.newValue));
 
 // Session existante : on renouvelle avant le premier rendu (pas d'écran de connexion fugace).
-if (auth.hasStoredSession()) await auth.getAccessToken();
+// Borné à 3 s : si le serveur ne répond pas, on rend quand même (auth.subscribe re-rendra à la fin du renouvellement).
+if (auth.hasStoredSession()) await Promise.race([auth.getAccessToken(), new Promise((r) => setTimeout(r, 3000))]);
 createRoot(document.getElementById('root')!).render(<App auth={auth} client={client} store={store} />);

@@ -27,6 +27,7 @@ export function createStore(client: Pick<Client, 'request'>) {
   const listeners = new Set<() => void>();
   let syncing: Promise<void> | null = null;
   let again = false;
+  let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
   const set = (patch: Partial<StoreState>) => {
     state = { ...state, ...patch };
     listeners.forEach((l) => l());
@@ -54,20 +55,24 @@ export function createStore(client: Pick<Client, 'request'>) {
   }
 
   async function load() {
+    const g = gen;
     set({ status: 'loading', error: undefined });
     try {
       const mb = await loadMailboxes();
       const em = await loadInbox(mb.list);
+      if (g !== gen) return;
       states.Mailbox = mb.state;
       states.Email = em.state;
       set({ status: 'ready', mailboxes: mb.list, inbox: em.list });
     } catch (e) {
+      if (g !== gen) return;
       set({ status: 'error', error: e instanceof Error ? e.message : String(e) });
     }
   }
 
   async function syncOnce() {
     if (!states.Mailbox || !states.Email) return load();
+    const g = gen;
     try {
       const r = await client.request([
         ['Mailbox/changes', { sinceState: states.Mailbox, maxChanges: 500 }, 'mc'],
@@ -90,12 +95,14 @@ export function createStore(client: Pick<Client, 'request'>) {
         inbox = em.list;
         next.Email = em.state;
       }
+      if (g !== gen) return;
       // États avancés seulement une fois les rechargements réussis : sinon le prochain sync rejoue la différence.
       states.Mailbox = next.Mailbox;
       states.Email = next.Email;
       if (mailboxChanged || emailChanged) set({ mailboxes, inbox });
       if (mc.hasMoreChanges || ec.hasMoreChanges) again = true;
     } catch (e) {
+      if (g !== gen) return;
       if (e instanceof JmapError && e.type === 'cannotCalculateChanges') return load();
       // Erreur transitoire (réseau, 5xx) : état conservé, le prochain événement push réessaie.
     }
@@ -125,6 +132,12 @@ export function createStore(client: Pick<Client, 'request'>) {
     },
     load,
     sync,
+    reset() {
+      gen++;
+      delete states.Mailbox;
+      delete states.Email;
+      set({ status: 'idle', mailboxes: [], inbox: [], error: undefined });
+    },
   };
 }
 
