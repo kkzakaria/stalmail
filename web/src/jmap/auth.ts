@@ -72,7 +72,7 @@ export function createAuth(deps: AuthDeps) {
         body: new URLSearchParams({ client_id: CLIENT_ID, ...params }),
       });
     } catch {
-      return 'error';
+      return gen !== generation ? 'stale' : 'error';
     }
     const body = await res.json().catch(() => ({}));
     if (gen !== generation) return 'stale';

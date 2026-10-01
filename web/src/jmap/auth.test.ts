@@ -262,4 +262,30 @@ describe('correctifs de revue', () => {
     expect((await auth.login('a', 'b')).kind).toBe('error');
     expect(s.calls).toHaveLength(1);
   });
+
+  it('logout pendant un renouvellement qui échoue (réseau) ne laisse aucun timer', async () => {
+    const tm = timers();
+    const storage = memoryStorage({ [REFRESH_KEY]: 'RT' });
+    let fail!: () => void;
+    const f = (() => new Promise((_, rej) => (fail = () => rej(new TypeError('network'))))) as unknown as typeof fetch;
+    const auth = createAuth({ origin: ORIGIN, fetch: f, storage, ...tm });
+    const p = auth.getAccessToken();
+    auth.logout();
+    fail();
+    expect(await p).toBeNull();
+    expect(tm.live()).toEqual([]);
+  });
+
+  it('un mauvais code TOTP peut être corrigé avec le même submit', async () => {
+    const s = fakeServer({
+      '/api/auth': (b) => (b.mfaToken === undefined ? { json: { type: 'mfaRequired' } } : b.mfaToken === '123456' ? { json: { type: 'authenticated', client_code: 'C' } } : { json: { type: 'failure' } }),
+      '/auth/token': () => token({ refresh_token: 'R' }),
+    });
+    const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage(), ...timers() });
+    const r = await auth.login('a', 'pw');
+    if (r.kind !== 'mfa') throw new Error('mfa attendu');
+    expect(await r.submit('000000')).toEqual({ kind: 'invalid' });
+    expect(await r.submit('123456')).toEqual({ kind: 'ok' });
+    expect(s.calls[2].body).toMatchObject({ accountSecret: 'pw' });
+  });
 });
