@@ -205,7 +205,7 @@ check_deps() {
 check_ports_disk() {
   local p free
   if [[ -z $(compose ps -q 2>/dev/null) ]] && command -v ss >/dev/null; then
-    for p in 25 465 993 4190 80 "$WEBMAIL_PORT" "$ADMIN_PORT"; do
+    for p in 25 465 993 4190 80 "$WEBMAIL_PORT" "$ADMIN_PORT" "$STALWART_API_PORT"; do
       if ss -Hltn "sport = :$p" | grep -q .; then die "le port $p est déjà utilisé sur cette machine"; fi
     done
   fi
@@ -238,7 +238,9 @@ configure_env() {
   set_default RELAY_USER ""
   set_default RELAY_PASS ""
   set_default STALWART_ADMIN ""
-  if [[ -z $(env_get STALWART_ADMIN) ]]; then set_default STALWART_RECOVERY_ADMIN "admin:$(gen_secret)"; fi
+  if [[ -z $(env_get STALWART_ADMIN) && -z $(env_get STALWART_RECOVERY_ADMIN) ]]; then
+    env_set STALWART_RECOVERY_ADMIN "admin:$(gen_secret)"
+  fi
   chmod 600 "$ENV_FILE"
 }
 
@@ -254,6 +256,7 @@ wait_http() {
 
 make_netrc() {
   local f
+  [[ $1 != *[[:space:]]* ]] || die "identifiant d'API invalide : il contient un espace (format netrc)"
   f=$(mktemp -p "$WORKDIR")
   printf 'machine 127.0.0.1 login %s password %s\n' "${1%%:*}" "${1#*:}" >"$f"
   printf '%s\n' "$f"
@@ -269,7 +272,7 @@ stalwart_api() {
   resp=${resp%$'\n'*}
   [[ $code == 200 ]] || { warn "API Stalwart : HTTP $code"; return 1; }
   if jq -e 'any(.methodResponses[]; .[0] == "error")' <<<"$resp" >/dev/null; then
-    warn "API Stalwart : $resp"; return 1
+    warn "API Stalwart : ${resp:0:300}"; return 1
   fi
   printf '%s\n' "$resp"
 }
@@ -307,6 +310,8 @@ bootstrap_stalwart() {
   if [[ -s $BOOTSTRAP_RESPONSE ]]; then
     info "Reprise d'un bootstrap interrompu…"
   elif [[ -n $STALWART_ADMIN ]]; then
+    [[ $(auth_status "$STALWART_ADMIN") != 401 ]] \
+      || die "Stalwart ne reconnaît pas l'administrateur enregistré dans .env : les volumes de Stalwart ont-ils été effacés ? Pour réinitialiser : videz STALWART_ADMIN dans .env et relancez ./install.sh (README, « Récupération »)."
     return 0
   else
     info "Initialisation de Stalwart…"
@@ -404,25 +409,38 @@ set_outbound() {
 provision_relay() {
   local route_id body resp
   [[ -z $RELAY_HOST ]] || check_relay_port "$RELAY_PORT"
-  # Mail sortant : retour direct (mx) avant de toucher à la route, puis relais seulement une fois créée.
-  set_outbound "'mx'"
   resp=$(jq -cn '[["x:MtaRoute/get", {ids: null, properties: ["name"]}, "g"]]' | stalwart_api) \
     || die "interrogation impossible : MtaRoute"
   route_id=$(jq -r '[.methodResponses[0][1].list[] | select(.name == "relay") | .id][0] // empty' <<<"$resp")
+  if [[ -z $RELAY_HOST ]]; then
+    # Plus de relais : retour direct (mx) avant de supprimer la route.
+    set_outbound "'mx'" || die "stratégie sortante : changement impossible"
+    if [[ -n $route_id ]]; then
+      jq -cn --arg i "$route_id" '[["x:MtaRoute/set", {destroy: [$i]}, "d"]]' | stalwart_api >/dev/null \
+        || die "suppression du relais impossible"
+    fi
+    return 0
+  fi
+  body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{address: env.H, port: (env.P | tonumber),
+      implicitTls: (env.P == "465")}
+    + (if env.U == "" then {authUsername: null, authSecret: {"@type": "None"}}
+       else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
   if [[ -n $route_id ]]; then
-    jq -cn --arg i "$route_id" '[["x:MtaRoute/set", {destroy: [$i]}, "d"]]' | stalwart_api >/dev/null
-  fi
-  if [[ -n $RELAY_HOST ]]; then
-    body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{"@type": "Relay", name: "relay",
-        address: env.H, port: (env.P | tonumber), protocol: "smtp", implicitTls: (env.P == "465"), allowInvalidCerts: false}
-      + (if env.U == "" then {authSecret: {"@type": "None"}}
-         else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
-    resp=$(printf '%s' "$body" | jq -c '[["x:MtaRoute/set", {create: {r: .}}, "c"]]' | stalwart_api)
+    # Mise à jour en place : la stratégie ne bouge que si elle n'était pas déjà « relay ».
+    resp=$(printf '%s' "$body" | jq -c --arg i "$route_id" '[["x:MtaRoute/set", {update: {($i): .}}, "u"]]' | stalwart_api) \
+      || die "mise à jour du relais impossible"
+    jq -e --arg i "$route_id" '.methodResponses[0][1].updated | type == "object" and has($i)' <<<"$resp" >/dev/null \
+      || die "mise à jour du relais impossible : $(jq -c '.methodResponses[0][1].notUpdated // .' <<<"$resp" | cut -c1-300)"
+  else
+    set_outbound "'mx'" || die "stratégie sortante : changement impossible"
+    body=$(jq -c '. + {"@type": "Relay", name: "relay", protocol: "smtp", allowInvalidCerts: false}' <<<"$body")
+    resp=$(printf '%s' "$body" | jq -c '[["x:MtaRoute/set", {create: {r: .}}, "c"]]' | stalwart_api) \
+      || die "création du relais impossible"
     [[ -n $(jq -r '.methodResponses[0][1].created.r.id // empty' <<<"$resp") ]] \
-      || die "création du relais impossible : $(jq -c '.methodResponses[0][1].notCreated // .' <<<"$resp")"
-    set_outbound "'relay'"
-    info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
+      || die "création du relais impossible : $(jq -c '.methodResponses[0][1].notCreated // .' <<<"$resp" | cut -c1-300)"
   fi
+  set_outbound "'relay'" || die "stratégie sortante : changement impossible"
+  info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
 }
 
 print_dns() {
@@ -453,14 +471,14 @@ resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { pri
 resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
 
 deliverability() {
-  local ip port25 ptr="" k
+  local mode=${1:-interactive} ip port25 ptr="" k
   ip=${PUBLIC_IP:-$(public_ip)}
   port25=$(probe_port25)
   [[ -z $ip ]] || ptr=$(resolve_ptr "$ip")
   info ""
   info "Diagnostic de délivrabilité :"
   deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
-  if [[ $port25 == closed && -z $RELAY_HOST && -t 0 ]]; then
+  if [[ $port25 == closed && -z $RELAY_HOST && $mode == interactive && -t 0 ]]; then
     read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
     [[ -n $RELAY_HOST ]] || return 0
     read -r -p "Port du relais [587] : " RELAY_PORT
@@ -489,7 +507,7 @@ cmd_status() {
   df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
   cert_expiry "du webmail" "$WEBMAIL_PORT"
   cert_expiry "de Stalwart (admin, IMAP, SMTP)" "$ADMIN_PORT"
-  if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
+  if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
 }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------

@@ -53,6 +53,8 @@ Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expun
 3. Connectez-vous à `https://<nom d'hôte>:8443/admin` avec ce compte et réinitialisez le mot de passe de `admin@<domaine>` ; reportez-le dans `.env` au format `STALWART_ADMIN='admin@<domaine>:<mot de passe>'`.
 4. Videz `STALWART_RECOVERY_ADMIN` et refaites l'étape 2.
 
+**Volumes de Stalwart effacés** (`docker compose down -v`) alors que `.env` est encore rempli : `./install.sh` s'arrête en indiquant que Stalwart ne reconnaît plus l'administrateur. Videz `STALWART_ADMIN` dans `.env` et relancez `./install.sh` : un nouveau bootstrap est effectué (les anciennes données sont perdues ; restaurez une sauvegarde si besoin).
+
 ## Données personnelles (RGPD)
 
 Vous êtes responsable du traitement des données de votre serveur. stalmail-web ne charge aucune ressource externe et n'envoie aucune télémétrie.

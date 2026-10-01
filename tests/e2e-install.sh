@@ -63,6 +63,16 @@ t "reprise annoncée" grep -q "Reprise d'un bootstrap interrompu" out-resume.txt
 t "admin permanent accepté après reprise" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
 t "réponse de bootstrap supprimée après reprise" test ! -e .bootstrap-response.json
 
+# Volumes effacés, .env encore rempli : message clair au lieu d'une erreur obscure
+docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1
+if ./install.sh >out-wiped.txt 2>&1; then rc=0; else rc=$?; fi
+t "volumes effacés : échec explicite" test "$rc" != 0
+t "volumes effacés : message de récupération" grep -q "les volumes de Stalwart ont-ils été effacés" out-wiped.txt
+# Récupération documentée : vider STALWART_ADMIN → nouveau bootstrap
+bash -c 'source ./install.sh; env_set STALWART_ADMIN ""; env_set STALWART_RECOVERY_ADMIN ""'
+run out-rebootstrap.txt ./install.sh
+t "re-bootstrap : admin permanent accepté" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
+
 # --- Relais SMTP (FINDINGS : x:MtaRoute Relay + x:MtaOutboundStrategy.route.else) ---
 strategy_else() { echo '[["x:MtaOutboundStrategy/get",{"ids":["singleton"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].route.else'; }
 relay_routes() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name"]},"g"]]' | api | jq -r '[.methodResponses[0][1].list[] | select(.name == "relay")] | length'; }
@@ -70,8 +80,12 @@ run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t
 t "relais : route créée" test "$(relay_routes)" = 1
 t "relais : stratégie sortante → relay" test "$(strategy_else)" = "'relay'"
 t "relais : mot de passe conservé littéralement" test "$(envv RELAY_PASS)" = 's3cr$t #1'
-run out-relay2.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
-t "relais : pas de doublon au 2e passage" test "$(relay_routes)" = 1
+relay_route() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","address","port"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")]'; }
+id1=$(relay_route | jq -r '.[0].id')
+run out-relay2.txt env RELAY_HOST=smtp2.relay.test RELAY_PORT=465 RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
+t "relais : une seule route après changement" test "$(relay_route | jq length)" = 1
+t "relais : mise à jour en place (même id)" test "$(relay_route | jq -r '.[0].id')" = "$id1"
+t "relais : nouvelle adresse et port" test "$(relay_route | jq -r '.[0] | "\(.address):\(.port)"')" = "smtp2.relay.test:465"
 bash -c 'source ./install.sh; env_set RELAY_HOST ""; env_set RELAY_USER ""; env_set RELAY_PASS ""'
 run out-norelay.txt ./install.sh
 t "sans relais : stratégie sortante → mx" test "$(strategy_else)" = "'mx'"
@@ -85,6 +99,7 @@ run out-status.txt ./install.sh status
 t "status : conteneurs listés" grep -q "stalwart" out-status.txt
 t "status : espace disque" grep -q "Espace disque libre" out-status.txt
 t "status : certificat du webmail" grep -qE "Certificat du webmail : .+ GMT" out-status.txt
+t "status : ne pose aucune question (stdin fermé)" bash -c './install.sh status </dev/null >/dev/null 2>&1'
 
 # --- backup ---
 run out-backup.txt ./install.sh backup
