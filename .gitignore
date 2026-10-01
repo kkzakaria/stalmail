@@ -6,3 +6,5 @@ backups/
 spikes/.env
 spikes/out/
 spikes/acme/ca-bundle.crt
+.bootstrap-response.json
+.env.*

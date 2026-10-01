@@ -1,0 +1,66 @@
+# stalmail — Stalwart (serveur mail) + stalmail-web (Caddy : webmail et proxy JMAP).
+# Les valeurs viennent de .env (généré par install.sh).
+name: stalmail
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  stalwart:
+    image: stalwartlabs/stalwart:v0.16.24@sha256:ec011be228596e37e65f41aab17deed573859614430472f7eeb42178c50d87b7
+    restart: unless-stopped
+    environment:
+      # Vide hors bootstrap : l'admin de secours est alors désactivé (spec §4.5.5).
+      STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN:-}
+    ports:
+      - "25:25"
+      - "465:465"
+      - "993:993"
+      - "4190:4190"
+      - "${ADMIN_PORT:-8443}:443"
+      # API d'administration pour install.sh : boucle locale uniquement.
+      - "127.0.0.1:${STALWART_API_PORT:-18080}:8080"
+    volumes:
+      - stalwart-etc:/etc/stalwart
+      - stalwart-data:/var/lib/stalwart
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/.well-known/jmap >/dev/null 2>&1 || curl -fsS -o /dev/null http://localhost:8080/.well-known/jmap || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    logging: *logging
+
+  stalmail-web:
+    build: .
+    image: stalmail-web:${STALMAIL_VERSION:?STALMAIL_VERSION manquant dans .env}
+    restart: unless-stopped
+    depends_on:
+      stalwart:
+        condition: service_healthy
+    environment:
+      MAIL_HOSTNAME: ${MAIL_HOSTNAME:?MAIL_HOSTNAME manquant dans .env}
+      WEBMAIL_PORT: ${WEBMAIL_PORT:-443}
+      TLS_MODE: ${TLS_MODE:-auto}
+      ACME_EMAIL: ${ADMIN_EMAIL:?ADMIN_EMAIL manquant dans .env}
+      ACME_DIRECTORY: ${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
+    ports:
+      - "80:80"
+      - "${WEBMAIL_PORT:-443}:${WEBMAIL_PORT:-443}"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    logging: *logging
+
+volumes:
+  stalwart-etc:
+  stalwart-data:
+  caddy-data:
+  caddy-config:

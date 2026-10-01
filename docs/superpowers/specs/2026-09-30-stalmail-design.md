@@ -1,6 +1,6 @@
 # Stalmail — spécification de conception (V1)
 
-Date : 2026-09-30 · Statut : en revue (rév. 3, après spikes — voir `spikes/FINDINGS.md`)
+Date : 2026-09-30 · Statut : en revue (rév. 4, après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
 
 ## 1. Objectif
 
@@ -49,11 +49,15 @@ stalmail/
 ├── web/                 # SPA Vite + React + TypeScript
 ├── design/              # prototype de référence
 ├── scripts/seed.ts      # injection de N mails via Email/import
+├── site/                # page provisoire servie par Caddy jusqu'à web/ (plan 3)
+├── tests/               # unit.sh, stack.sh, e2e-install.sh (§8.4)
+├── spikes/              # spikes de validation (FINDINGS.md)
 ├── Dockerfile           # build web/ → image caddy:2 + dist/ + Caddyfile
 ├── Caddyfile
 ├── docker-compose.yml
 ├── compose.dev.yml      # Stalwart seul, pour `vite dev`
 ├── install.sh
+├── VERSION              # version du produit (source de STALMAIL_VERSION)
 ├── README.md
 └── CHANGELOG.md
 ```
@@ -64,10 +68,11 @@ stalmail/
 
 | Service | Image | Ports publics |
 |---|---|---|
-| `stalwart` | `stalwartlabs/stalwart:v0.16.24@sha256:ec011be2…` (tag **et** digest, FINDINGS §1) | 25, 465, 587, 993, 4190 (standards) ; `ADMIN_PORT` → listener HTTPS natif de Stalwart |
-| `stalmail-web` | `ghcr.io/<org>/stalmail-web:<STALMAIL_VERSION>` | 80, `WEBMAIL_PORT` |
+| `stalwart` | `stalwartlabs/stalwart:v0.16.24@sha256:ec011be2…` (tag **et** digest, FINDINGS §1) | 25, 465, 993, 4190 ; `ADMIN_PORT` → listener HTTPS natif de Stalwart. Pas de 587 : la soumission passe par 465 (TLS implicite) |
+| `stalmail-web` | `ghcr.io/<org>/stalmail-web:<STALMAIL_VERSION>` ; construit localement (`build: .`) jusqu'à la publication GHCR (plan 4) | 80, `WEBMAIL_PORT` |
 
 - Le listener HTTP interne de Stalwart (`stalwart:8080`) n'est jamais publié : il ne sert qu'à Caddy.
+  L'API d'administration est publiée sur `127.0.0.1:${STALWART_API_PORT:-18080}` (loopback) pour `install.sh`.
 - L'administration est servie **directement par Stalwart** sur son listener HTTPS natif (`/admin`),
   publié sur `ADMIN_PORT`, avec le certificat de Stalwart (§4.4). Caddy ne la proxifie pas : elle
   peut être fermée au pare-feu ou réservée à un VPN indépendamment du webmail.
@@ -82,8 +87,12 @@ STALMAIL_VERSION=0.1.0
 MAIL_HOSTNAME=mail.exemple.fr   # hôte du serveur : A, PTR, certificats, URL du webmail
 MAIL_DOMAIN=exemple.fr          # domaine des adresses : MX, SPF, DKIM, DMARC
 ADMIN_EMAIL=moi@exemple.fr      # premier utilisateur
+ADMIN_EMAIL_PASSWORD=           # généré par install.sh (affiché une seule fois)
 WEBMAIL_PORT=443
 ADMIN_PORT=8443
+STALWART_API_PORT=18080         # API d'administration, sur 127.0.0.1 uniquement
+TLS_MODE=auto                   # `internal` si MAIL_HOSTNAME=localhost (dev, CI)
+ACME_DIRECTORY=https://acme-v02.api.letsencrypt.org/directory
 # Relais SMTP sortant (optionnel, proposé si le port 25 sortant est fermé)
 RELAY_HOST=
 RELAY_PORT=587
@@ -93,9 +102,11 @@ STALWART_ADMIN=admin@<MAIL_DOMAIN>:<généré par Stalwart au bootstrap>
 STALWART_RECOVERY_ADMIN=        # temporaire : rempli par install.sh pour le bootstrap, puis vidé (§4.5.5)
 ```
 
+- Valeurs écrites entre apostrophes (littérales pour Compose) ; l'apostrophe est refusée dans une valeur.
+  `.env` est en `0600`.
 - Défaut de `MAIL_DOMAIN` à l'installation : `MAIL_HOSTNAME` sans son premier label.
 - Le port 80 reste ouvert (challenges ACME HTTP-01 de Caddy et de Stalwart, redirection HTTPS).
-- Les ports mail restent standards : le 25 est imposé par la livraison MX.
+- Le 25 est imposé par la livraison MX ; le 587 n'est pas publié (465 suffit pour la soumission).
 
 ### 4.3 Routage Caddy (hôte `MAIL_HOSTNAME`)
 
@@ -139,7 +150,7 @@ côtés.
 ### 4.5 `install.sh`
 
 Commandes : `install.sh` (installation), `install.sh status`, `install.sh backup`,
-`install.sh upgrade [version]` (§10).
+`install.sh upgrade <version>` (§10).
 
 Installation (idempotente, relançable ; mode non interactif via variables d'environnement) :
 
@@ -184,8 +195,11 @@ Installation (idempotente, relançable ; mode non interactif via variables d'env
      - `x:OAuthClient` `{clientId:"stalmail-web", redirectUris:{<origine normalisée>:true}, contacts:{}}`
        — origine `https://MAIL_HOSTNAME` sans `:443`, sinon `https://MAIL_HOSTNAME:WEBMAIL_PORT` ;
      - ACME (§4.4) : `x:AcmeProvider` Let's Encrypt en `Http01` + `certificateManagement` du domaine ;
-     - si `RELAY_HOST` : `x:MtaRoute` `{"@type":"Relay", address, port, authUsername,
-       authSecret:{"@type":"Value",…}}` — *rattachement à la stratégie sortante à établir au plan 2*.
+     - relais : `x:MtaRoute` `{"@type":"Relay", name:"relay", address, port, authUsername,
+       authSecret:{"@type":"Value",…}}` (sans identifiant : `authSecret:{"@type":"None"}`), rattaché par
+       `x:MtaOutboundStrategy.route.else = "'relay'"`. Séquence : stratégie remise à `'mx'` d'abord, route
+       existante détruite puis recréée, stratégie basculée sur `'relay'` **seulement après** une création
+       réussie (jamais de mail sortant orphelin). Sans `RELAY_HOST` : `'mx'`. `RELAY_PORT` doit être numérique.
    - Purge Corbeille/Indésirables : rien à faire, `x:DataRetention.expungeTrashAfter` vaut 30 jours par
      défaut (mentionné dans le README).
 6. Affiche les enregistrements DNS extraits de `dnsZoneFile` (`x:Domain/get`). Format **zone BIND**
@@ -428,13 +442,15 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
 ## 9. CI (GitHub Actions)
 
 1. Chaque push : lint, typecheck, Vitest.
-2. PR et `main` : compose + Playwright + `install.sh`.
+2. PR et `main` : compose + Playwright ; job `install` (`.github/workflows/install.yml`) : ShellCheck,
+   `tests/unit.sh`, `tests/stack.sh`, `tests/e2e-install.sh`.
 3. Tag `v*` : build et push `ghcr.io/<org>/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`).
 
 ## 10. Versionnage, sauvegardes et mises à jour
 
 **Versionnage**
 
+- Installation par `git clone` (README) ; `VERSION` porte la version du produit.
 - **SemVer** unique pour le produit, tag git `vX.Y.Z`.
 - Chaque release fige la version de Stalwart testée dans son `docker-compose.yml`.
 - `0.x` tant que la V1 n'est pas éprouvée en production ; `1.0.0` ensuite.
@@ -446,23 +462,31 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
 
 **Sauvegardes : `install.sh backup`**
 
-- Arrêt de Stalwart (`docker compose stop stalwart`, coupure de quelques secondes) → archive du
-  volume de données + `.env` dans `backups/<horodatage>.tar.gz` → redémarrage. Une copie à chaud de
+- Arrêt de Stalwart (`docker compose stop stalwart`, coupure de quelques secondes) → archive des
+  volumes de données **et de configuration** + `.env` dans `backups/<horodatage>.tar.gz` (`0600`) →
+  redémarrage. Écriture atomique (`.part` puis renommage) : jamais d'archive partielle. Une copie à chaud de
   RocksDB n'est pas garantie cohérente.
 - L'externalisation (restic, rclone…) est documentée dans le README, hors périmètre du script.
 
 **Mise à jour : `install.sh upgrade [version]`**
 
-1. Affiche les notes de migration du `CHANGELOG.md` entre la version installée et la cible ; demande
+0. `install.sh` s'exécute depuis une copie temporaire (le `git checkout` réécrit le script). Se fait sur une
+   installation par `git clone`.
+1. Contrôle de santé de l'installation actuelle (celui de l'étape 5) : en cas d'échec, refus avant toute
+   modification (sinon un défaut préexistant déclencherait un rollback destructeur). Affiche les notes de migration du `CHANGELOG.md` entre la version installée et la cible ; demande
    confirmation.
 2. **Refuse** si la cible fait sauter plus d'une version mineure de Stalwart (les montées de Stalwart
-   peuvent comporter des étapes manuelles et des migrations de données) : indique la version
-   intermédiaire à installer d'abord.
-3. `install.sh backup`.
-4. Met à jour `STALMAIL_VERSION` → `docker compose pull` → `up -d`.
+   peuvent comporter des étapes manuelles et des migrations de données) : le message nomme la
+   prochaine mineure autorisée (version de stalmail à installer d'abord).
+3. `git checkout v<version>` → `docker compose pull` + `build` (le webmail est construit localement, §4.1, et étiqueté avec la version cible : l'image de la version installée reste intacte).
+   Échec → retour au commit précédent, volumes et `.env` non touchés (aucune sauvegarde prise).
+4. `install.sh backup` (après pull/build : le courrier reçu pendant la mise à jour et perdu en cas de
+   rollback se limite au redémarrage) → met à jour `STALMAIL_VERSION` → `up -d`.
 5. Contrôle de santé : healthchecks OK + login OAuth réussi.
-6. Échec → arrêt, **restauration de la sauvegarde de l'étape 3** et retour à la version précédente
-   (le rollback d'image seul ne suffit pas après une migration de données).
+6. Échec → arrêt, retour au commit précédent, **restauration de la sauvegarde de l'étape 4** et
+   contrôle de santé (le rollback d'image seul ne suffit pas après une migration de données). L'archive
+   est **validée avant toute restauration** : si elle est illisible, les volumes ne sont pas touchés et
+   l'intervention manuelle est signalée.
 
 **Git et changelog** : `main` toujours publiable, branches + PR, CI verte obligatoire, Conventional
 Commits, `CHANGELOG.md` manuel avec une section « Migration » par release (release-please si le
@@ -488,7 +512,7 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 | Couleurs d'étiquettes | Pas de `color` sur `Mailbox` → hash(nom) + surcharge locale (§6) |
 | Push | `fetch` + Bearer + `ReadableStream` : validé, ping ≥ 30 s (§6) |
 | Épinglés / favoris | `hasKeyword` / `notKeyword` + `collapseThreads` en un lot : validé (§6) |
+| Relais sortant | `x:MtaRoute` Relay + `x:MtaOutboundStrategy.route.else` (§4.5.5) : validé par e2e |
 | Réponse `/api/auth` | Champ `client_code` (et non `clientCode`) (§5.3) |
 
-Restent à vérifier au plan 2 : rattachement d'un
-`x:MtaRoute` Relay à la stratégie sortante, renouvellement ACME en staging Let's Encrypt.
+Restent à vérifier : renouvellement ACME en staging Let's Encrypt.

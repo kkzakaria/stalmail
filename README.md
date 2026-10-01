@@ -1,0 +1,58 @@
+# stalmail
+
+Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, IMAP, JMAP, administration) et le webmail stalmail-web, derrière Caddy (HTTPS automatique).
+
+## Prérequis
+
+- Un serveur Linux avec une IP publique fixe, Docker et Docker Compose v2, `curl`, `jq`, `openssl`.
+- Un nom de domaine, et un nom d'hôte pour le serveur (ex. `mail.exemple.fr`) dont l'enregistrement A pointe vers le serveur.
+- Ports ouverts : 25, 80, 443, 465, 993, 4190 et 8443 (administration, à réserver à votre IP ou à un VPN).
+- Le reverse DNS (PTR) de l'IP réglé sur le nom d'hôte, chez votre hébergeur.
+- Le port 25 **sortant** ouvert. Beaucoup d'hébergeurs (OVH, Hetzner, Scaleway…) et tous les FAI résidentiels le bloquent : `install.sh` le détecte et propose un relais SMTP.
+
+## Installation
+
+```bash
+git clone https://github.com/kkzakaria/stalmail.git && cd stalmail && ./install.sh
+```
+
+Le script demande le nom d'hôte, le domaine et l'adresse du premier utilisateur, démarre les services, configure Stalwart, puis affiche :
+
+- l'administrateur Stalwart et le mot de passe du premier utilisateur (**une seule fois** ; ils restent dans `.env`, lisible par vous seul) ;
+- les enregistrements DNS à créer (MX, SPF, DKIM, DMARC, A) ;
+- un diagnostic de délivrabilité.
+
+Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et éventuellement `RELAY_HOST`, `RELAY_PORT`, `RELAY_USER`, `RELAY_PASS`).
+
+`./install.sh` peut être relancé sans risque : il ne recrée rien qui existe déjà.
+
+## Exploitation
+
+| Commande | Effet |
+|---|---|
+| `./install.sh status` | État des services, espace disque, expiration des certificats, délivrabilité |
+| `./install.sh backup` | Arrêt de Stalwart quelques secondes, archive `backups/<date>.tar.gz` (données, configuration, `.env`) |
+| `./install.sh upgrade <version>` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec |
+
+`upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`.
+
+### Sauvegardes hors du serveur
+
+`backups/` reste sur le serveur : copiez les archives ailleurs, par exemple avec [restic](https://restic.net) ou [rclone](https://rclone.org). Elles contiennent `.env` (secrets) : chiffrez la destination.
+
+### Corbeille et Indésirables
+
+Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expungeTrashAfter`, réglable dans l'administration).
+
+## Récupération
+
+**Mot de passe administrateur perdu, ou installation interrompue pendant l'initialisation de Stalwart :**
+
+1. Dans `.env`, renseignez `STALWART_RECOVERY_ADMIN='admin:<un mot de passe>'`.
+2. `docker compose up -d --force-recreate stalwart`
+3. Connectez-vous à `https://<nom d'hôte>:8443/admin` avec ce compte et réinitialisez le mot de passe de `admin@<domaine>` ; reportez-le dans `.env` au format `STALWART_ADMIN='admin@<domaine>:<mot de passe>'`.
+4. Videz `STALWART_RECOVERY_ADMIN` et refaites l'étape 2.
+
+## Données personnelles (RGPD)
+
+Vous êtes responsable du traitement des données de votre serveur. stalmail-web ne charge aucune ressource externe et n'envoie aucune télémétrie.

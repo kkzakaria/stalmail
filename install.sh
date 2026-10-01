@@ -1,0 +1,616 @@
+#!/usr/bin/env bash
+# stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
+# Usage : ./install.sh [install|status|backup|upgrade <version>]
+# shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
+set -euo pipefail
+umask 077
+
+PROJECT=${COMPOSE_PROJECT_NAME:-stalmail}
+ENV_FILE=${ENV_FILE:-.env}
+TMPFILES=()
+# Répertoire de travail privé, créé dans le shell principal : son rm -rf final couvre aussi les fichiers créés dans des sous-shells.
+WORKDIR=$(mktemp -d)
+TMPFILES+=("$WORKDIR")
+cleanup_tmp() { if ((${#TMPFILES[@]})); then rm -rf "${TMPFILES[@]}"; fi; }
+trap cleanup_tmp EXIT
+
+die() { printf 'Erreur : %s\n' "$*" >&2; exit 1; }
+warn() { printf 'Attention : %s\n' "$*" >&2; }
+info() { printf '%s\n' "$*"; }
+
+# ---------- Fonctions pures (tests/unit.sh) ----------
+
+derive_domain() {
+  local host=$1
+  if [[ $host == *.*.* ]]; then printf '%s\n' "${host#*.}"; else printf '%s\n' "$host"; fi
+}
+
+validate_admin_email() {
+  local email=${1,,} domain=${2,,}
+  if [[ ! $email =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]]; then echo "adresse invalide : $1"; return 1; fi
+  if [[ ${email#*@} != "$domain" ]]; then echo "ADMIN_EMAIL doit être sur le domaine $2 (reçu : $1)"; return 1; fi
+  if [[ ${email%@*} == admin ]]; then
+    echo "la partie locale « admin » est réservée à l'administrateur Stalwart"; return 1
+  fi
+}
+
+webmail_origin() {
+  if [[ $2 == 443 ]]; then printf 'https://%s\n' "$1"; else printf 'https://%s:%s\n' "$1" "$2"; fi
+}
+
+env_get() {
+  local key=$1 file=${2:-$ENV_FILE} line
+  [[ -f $file ]] || return 0
+  line=$(grep -E "^${key}=" "$file" | tail -n 1) || true
+  line=${line#*=}
+  if [[ $line == \'*\' ]]; then line=${line:1:-1}; fi
+  printf '%s\n' "$line"
+}
+
+# Écriture atomique ; valeur entre apostrophes (littérale pour Docker Compose).
+env_check() { [[ $2 != *"'"* ]] || die "valeur de $1 invalide : l'apostrophe n'est pas autorisée"; }
+
+env_set() {
+  local key=$1 val=$2 file=${3:-$ENV_FILE} tmp
+  env_check "$key" "$val"
+  tmp=$(mktemp "${file}.XXXXXX")
+  if [[ -f $file ]]; then
+    K=$key V="'$val'" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
+      index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+      { print }
+      END { if (!done) print k "=" v }' "$file" >"$tmp"
+  else
+    printf "%s='%s'\n" "$key" "$val" >"$tmp"
+  fi
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$file"
+}
+
+# Zone BIND (dnsZoneFile de Stalwart) → MX, SPF, DKIM, DMARC ; recolle les TXT multi-lignes.
+filter_dns_zone() {
+  awk '
+    function emit(r,   name, type, v) {
+      gsub(/[()]/, " ", r); gsub(/[ \t]+/, " ", r); sub(/^ /, "", r)
+      split(r, f, " "); name = f[1]; type = f[3]
+      sub(/^[^ ]+ IN [^ ]+ /, "", r)
+      if (type == "TXT") {
+        v = ""
+        while (match(r, /"[^"]*"/)) { v = v substr(r, RSTART + 1, RLENGTH - 2); r = substr(r, RSTART + RLENGTH) }
+        if (v ~ /^v=(spf1|DKIM1|DMARC1)/) printf "%-42s TXT  \"%s\"\n", name, v
+      } else if (type == "MX") {
+        sub(/ +$/, "", r); printf "%-42s MX   %s\n", name, r
+      }
+    }
+    inparen { buf = buf " " $0; if ($0 ~ /\)/) { inparen = 0; emit(buf) }; next }
+    /\(/ && !/\)/ { inparen = 1; buf = $0; next }
+    NF { emit($0) }'
+}
+
+stalwart_version_in() { grep -oE 'stalwartlabs/stalwart:v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 | cut -d: -f2; }
+
+minor_of() { local v=${1#v}; printf '%s\n' "${v%.*}"; }
+
+next_stalwart_minor() { local m; m=$(minor_of "$1"); printf '%s.%s\n' "${m%.*}" "$((${m#*.} + 1))"; }
+
+upgrade_refusal_msg() {
+  printf "Stalwart %s → %s saute plus d'une version mineure : installez d'abord une version de stalmail livrée avec Stalwart %s\n" \
+    "$1" "$2" "$(next_stalwart_minor "$1")"
+}
+
+stalwart_upgrade_allowed() {
+  local cur tgt
+  cur=$(minor_of "$1"); tgt=$(minor_of "$2")
+  [[ ${cur%.*} == "${tgt%.*}" ]] && ((${tgt#*.} >= ${cur#*.} && ${tgt#*.} - ${cur#*.} <= 1))
+}
+
+changelog_between() {
+  awk -v from="$2" -v to="$3" '
+    function vcmp(a, b,   x, y, i) {
+      split(a, x, "."); split(b, y, ".")
+      for (i = 1; i <= 3; i++) { if (x[i] + 0 < y[i] + 0) return -1; if (x[i] + 0 > y[i] + 0) return 1 }
+      return 0
+    }
+    /^## \[/ { v = $2; gsub(/[][]/, "", v); show = (v != "Unreleased" && vcmp(v, from) > 0 && vcmp(v, to) <= 0) }
+    show' "$1"
+}
+
+deliverability_report() {
+  local port25=$1 public_ip=$2 a_ip=$3 ptr=$4 host=$5
+  if [[ $port25 == ok ]]; then
+    info "✓ Port 25 sortant ouvert"
+  else
+    warn "Port 25 sortant bloqué : votre hébergeur ou votre FAI empêche l'envoi direct. Configurez un relais SMTP (RELAY_HOST, RELAY_PORT, RELAY_USER, RELAY_PASS) puis relancez ./install.sh."
+  fi
+  if [[ -n $a_ip && $a_ip == "$public_ip" ]]; then
+    info "✓ $host pointe vers $public_ip"
+  else
+    warn "L'enregistrement A de $host (${a_ip:-absent}) ne correspond pas à l'IP publique ${public_ip:-inconnue} (propagation DNS en cours ?)."
+  fi
+  if [[ ${ptr%.} == "$host" ]]; then
+    info "✓ Reverse DNS (PTR) de $public_ip = $host"
+  else
+    warn "Le reverse DNS (PTR) de ${public_ip:-"l'IP publique"} est « ${ptr:-absent} » au lieu de $host : configurez-le chez votre hébergeur, sinon Gmail et Outlook rejetteront vos mails."
+  fi
+}
+
+# ---------- Environnement et Docker ----------
+
+ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PASSWORD WEBMAIL_PORT ADMIN_PORT
+  STALWART_API_PORT TLS_MODE ACME_DIRECTORY RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS
+  STALWART_ADMIN STALWART_RECOVERY_ADMIN)
+BOOTSTRAP_RESPONSE=.bootstrap-response.json
+
+compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" "$@"; }
+
+load_env() {
+  local k
+  for k in "${ENV_KEYS[@]}"; do printf -v "$k" '%s' "$(env_get "$k")"; done
+  API_URL="http://127.0.0.1:${STALWART_API_PORT:-18080}"
+}
+
+gen_secret() { openssl rand -hex 16; }
+
+# ask VAR "question" [défaut] : environnement, puis .env, puis question (ou défaut en non interactif).
+ask() {
+  local var=$1 question=$2 def=${3:-} val
+  val=${!var:-$(env_get "$var")}
+  if [[ -z $val ]]; then
+    if [[ -t 0 ]]; then read -r -p "$question${def:+ [$def]} : " val; fi
+    val=${val:-$def}
+  fi
+  [[ -n $val ]] || die "$var est requis (en mode non interactif, exportez $var)"
+  printf -v "$var" '%s' "$val"
+}
+
+# N'écrit la clé que si elle est absente de .env ; la variable d'environnement du même nom a priorité.
+set_default() {
+  local key=$1 val=$2
+  if ! grep -qE "^${key}=" "$ENV_FILE" 2>/dev/null; then env_set "$key" "${!key:-$val}"; fi
+}
+
+confirm() {
+  [[ ${STALMAIL_ASSUME_YES:-} == 1 ]] && return 0
+  [[ -t 0 ]] || die "confirmation requise (STALMAIL_ASSUME_YES=1 en mode non interactif)"
+  local r
+  read -r -p "$1 [o/N] " r
+  [[ $r == [oOyY]* ]] || die "annulé"
+}
+
+check_deps() {
+  local c
+  for c in docker curl jq openssl awk; do
+    command -v "$c" >/dev/null || die "commande manquante : $c (Debian/Ubuntu : sudo apt install $c)"
+  done
+  docker compose version >/dev/null 2>&1 || die "Docker Compose v2 est requis (commande « docker compose »)"
+}
+
+check_ports_disk() {
+  local p free
+  if [[ -z $(compose ps -q 2>/dev/null) ]] && command -v ss >/dev/null; then
+    for p in 25 465 993 4190 80 "$WEBMAIL_PORT" "$ADMIN_PORT"; do
+      if ss -Hltn "sport = :$p" | grep -q .; then die "le port $p est déjà utilisé sur cette machine"; fi
+    done
+  fi
+  free=$(df -Pk . | awk 'NR == 2 { print $4 }')
+  ((free > 2 * 1024 * 1024)) || warn "moins de 2 Go d'espace disque libre"
+}
+
+configure_env() {
+  local k err
+  ask MAIL_HOSTNAME "Nom d'hôte du serveur mail (ex. mail.exemple.fr)"
+  ask MAIL_DOMAIN "Domaine des adresses e-mail" "$(derive_domain "$MAIL_HOSTNAME")"
+  ask ADMIN_EMAIL "Adresse du premier utilisateur" "moi@$MAIL_DOMAIN"
+  err=$(validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN") || die "$err"
+  for k in MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL; do env_set "$k" "${!k}"; done
+  set_default STALMAIL_VERSION "$(cat VERSION)"
+  set_default WEBMAIL_PORT 443
+  set_default ADMIN_PORT 8443
+  set_default STALWART_API_PORT 18080
+  if [[ $MAIL_HOSTNAME == localhost ]]; then set_default TLS_MODE internal; else set_default TLS_MODE auto; fi
+  set_default ACME_DIRECTORY https://acme-v02.api.letsencrypt.org/directory
+  set_default ADMIN_EMAIL_PASSWORD "$(gen_secret)"
+  # Relais : une variable d'environnement non vide remplace la valeur de .env (ajout ou changement de relais).
+  [[ -z ${RELAY_PORT:-} ]] || check_relay_port "$RELAY_PORT"
+  for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do env_check "$k" "${!k:-}"; done
+  for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do
+    if [[ -n ${!k:-} ]]; then env_set "$k" "${!k}"; fi
+  done
+  set_default RELAY_HOST ""
+  set_default RELAY_PORT 587
+  set_default RELAY_USER ""
+  set_default RELAY_PASS ""
+  set_default STALWART_ADMIN ""
+  if [[ -z $(env_get STALWART_ADMIN) ]]; then set_default STALWART_RECOVERY_ADMIN "admin:$(gen_secret)"; fi
+  chmod 600 "$ENV_FILE"
+}
+
+wait_http() {
+  for _ in $(seq 60); do
+    if curl -s -o /dev/null "$1"; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+# ---------- API Stalwart (secrets jamais en argument de processus) ----------
+
+make_netrc() {
+  local f
+  f=$(mktemp -p "$WORKDIR")
+  printf 'machine 127.0.0.1 login %s password %s\n' "${1%%:*}" "${1#*:}" >"$f"
+  printf '%s\n' "$f"
+}
+
+stalwart_api() {
+  local netrc resp code
+  netrc=$(make_netrc "${API_AUTH:?API_AUTH non défini}")
+  resp=$(jq -c '{using: ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], methodCalls: .}' \
+    | curl -sS --netrc-file "$netrc" -H 'Content-Type: application/json' --data @- \
+      -w '\n%{http_code}' "$API_URL/jmap/") || return 1
+  code=${resp##*$'\n'}
+  resp=${resp%$'\n'*}
+  [[ $code == 200 ]] || { warn "API Stalwart : HTTP $code"; return 1; }
+  if jq -e 'any(.methodResponses[]; .[0] == "error")' <<<"$resp" >/dev/null; then
+    warn "API Stalwart : $resp"; return 1
+  fi
+  printf '%s\n' "$resp"
+}
+
+auth_status() {
+  curl -s -o /dev/null -w '%{http_code}' --netrc-file "$(make_netrc "$1")" "$API_URL/jmap/session"
+}
+
+# ---------- Bootstrap (spec §4.5.5, ordre imposé) ----------
+
+bootstrap_request() {
+  API_AUTH=$STALWART_RECOVERY_ADMIN
+  : >"$BOOTSTRAP_RESPONSE" # umask 077 : 0600, créé avant l'appel
+  HOST=$MAIL_HOSTNAME DOM=$MAIL_DOMAIN jq -cn '[["x:Bootstrap/set",
+      {update: {singleton: {serverHostname: env.HOST, defaultDomain: env.DOM, requestTlsCertificate: false}}}, "b"]]' \
+    | stalwart_api >"$BOOTSTRAP_RESPONSE"
+}
+
+bootstrap_finalize() {
+  local admin old=$STALWART_RECOVERY_ADMIN
+  admin=$(jq -re '.methodResponses[0][1].updated.singleton | select(.username and .secret)
+      | "\(.username):\(.secret)"' "$BOOTSTRAP_RESPONSE") || die "réponse de bootstrap illisible : $BOOTSTRAP_RESPONSE"
+  env_set STALWART_ADMIN "$admin"
+  env_set STALWART_RECOVERY_ADMIN ""
+  compose up -d --force-recreate --wait stalwart >/dev/null
+  for _ in $(seq 30); do [[ $(auth_status "$admin") == 200 ]] && break; sleep 2; done
+  [[ $(auth_status "$admin") == 200 ]] || die "l'administrateur permanent n'est pas accepté par Stalwart"
+  if [[ -n $old && $(auth_status "$old") != 401 ]]; then die "l'administrateur de secours est toujours actif"; fi
+  rm -f "$BOOTSTRAP_RESPONSE"
+  info "Administrateur Stalwart : ${admin%%:*}"
+  info "Mot de passe (affiché une seule fois, conservé dans .env) : ${admin#*:}"
+}
+
+bootstrap_stalwart() {
+  if [[ -s $BOOTSTRAP_RESPONSE ]]; then
+    info "Reprise d'un bootstrap interrompu…"
+  elif [[ -n $STALWART_ADMIN ]]; then
+    return 0
+  else
+    info "Initialisation de Stalwart…"
+    bootstrap_request || die "le bootstrap de Stalwart a échoué"
+  fi
+  bootstrap_finalize
+}
+
+# ---------- Provisionnement idempotent ----------
+
+# ensure OBJET FILTRE_JSON < objet_à_créer.json → id (message « OBJET : existe|créé » sur stderr)
+ensure() {
+  local obj=$1 filter=$2 create id resp
+  create=$(cat)
+  resp=$(jq -cn --argjson f "$filter" --arg m "x:$obj/query" '[[$m, {filter: $f}, "q"]]' | stalwart_api) \
+    || die "interrogation impossible : $obj"
+  id=$(jq -r '.methodResponses[0][1].ids[0] // empty' <<<"$resp")
+  if [[ -n $id ]]; then info "  $obj : existe" >&2; printf '%s\n' "$id"; return 0; fi
+  id=$(printf '%s' "$create" | jq -c --arg m "x:$obj/set" '[[$m, {create: {n: .}}, "s"]]' | stalwart_api \
+    | jq -r '.methodResponses[0][1].created.n.id // empty')
+  [[ -n $id ]] || die "création impossible : $obj"
+  info "  $obj : créé" >&2
+  printf '%s\n' "$id"
+}
+
+provision_acme() {
+  local domain_id=$1 pid mode resp
+  resp=$(jq -cn '[["x:AcmeProvider/get", {ids: null}, "g"]]' | stalwart_api) || die "interrogation impossible : AcmeProvider"
+  pid=$(jq -r --arg d "$ACME_DIRECTORY" '[.methodResponses[0][1].list[] | select(.directory == $d) | .id][0] // empty' <<<"$resp")
+  if [[ -z $pid ]]; then
+    pid=$(jq -cn --arg d "$ACME_DIRECTORY" --arg c "mailto:$ADMIN_EMAIL" \
+      '[["x:AcmeProvider/set", {create: {a: {directory: $d, challengeType: "Http01", contact: {($c): true}}}}, "s"]]' \
+      | stalwart_api | jq -r '.methodResponses[0][1].created.a.id // empty')
+    [[ -n $pid ]] || die "création impossible : AcmeProvider"
+    info "  AcmeProvider : créé" >&2
+  else
+    info "  AcmeProvider : existe" >&2
+  fi
+  mode=$(jq -cn --arg i "$domain_id" '[["x:Domain/get", {ids: [$i], properties: ["certificateManagement"]}, "g"]]' \
+    | stalwart_api | jq -r '.methodResponses[0][1].list[0].certificateManagement["@type"]')
+  if [[ $mode != Automatic ]]; then
+    jq -cn --arg i "$domain_id" --arg p "$pid" --arg h "$MAIL_HOSTNAME" '[["x:Domain/set", {update: {($i):
+        {certificateManagement: {"@type": "Automatic", acmeProviderId: $p, subjectAlternativeNames: {($h): true}}}}}, "s"]]' \
+      | stalwart_api >/dev/null
+    info "  Certificat de Stalwart : demandé à Let's Encrypt" >&2
+  fi
+}
+
+provision() {
+  local domain_id local_part=${ADMIN_EMAIL%@*} existed
+  API_AUTH=$STALWART_ADMIN
+  info "Configuration de Stalwart :"
+  domain_id=$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}' | ensure Domain "$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}')")
+  existed=$(jq -cn --arg n "$local_part" '[["x:Account/query", {filter: {name: $n}}, "q"]]' | stalwart_api \
+    | jq -r '.methodResponses[0][1].ids | length')
+  PASS=$ADMIN_EMAIL_PASSWORD jq -cn --arg n "$local_part" --arg d "$domain_id" '{"@type": "User", name: $n, domainId: $d,
+      credentials: {"0": {"@type": "Password", secret: env.PASS}},
+      aliases: {"0": {name: "postmaster", domainId: $d}, "1": {name: "abuse", domainId: $d}}}' \
+    | ensure Account "$(jq -cn --arg n "$local_part" '{name: $n}')" >/dev/null
+  [[ $existed == 0 ]] && USER_CREATED=1
+  jq -cn --arg o "$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")" \
+      '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}}' \
+    | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
+  if [[ $TLS_MODE != internal ]]; then provision_acme "$domain_id"; fi
+  provision_relay
+}
+
+oauth_login_ok() {
+  local verifier challenge redirect code
+  verifier=$(openssl rand -hex 32)
+  challenge=$(printf '%s' "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  redirect=$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")
+  code=$(EMAIL=$ADMIN_EMAIL PASS=$ADMIN_EMAIL_PASSWORD R=$redirect C=$challenge jq -cn '{type: "authCode",
+      accountName: env.EMAIL, accountSecret: env.PASS, clientId: "stalmail-web", redirectUri: env.R,
+      codeChallenge: env.C, codeChallengeMethod: "S256"}' \
+    | curl -sS -H 'Content-Type: application/json' --data @- "$API_URL/api/auth" | jq -r '.client_code // empty')
+  [[ -n $code ]] || return 1
+  [[ $(C=$code V=$verifier R=$redirect jq -rn '"grant_type=authorization_code&client_id=stalmail-web"
+        + "&code=\(env.C | @uri)&code_verifier=\(env.V)&redirect_uri=\(env.R | @uri)"' \
+      | curl -s -o /dev/null -w '%{http_code}' --data @- "$API_URL/auth/token") == 200 ]]
+}
+
+check_relay_port() { [[ $1 =~ ^[0-9]+$ ]] || die "port du relais invalide : « $1 » (nombre attendu)"; }
+
+set_outbound() {
+  local route
+  route=$(jq -cn '[["x:MtaOutboundStrategy/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
+    | jq -c '.methodResponses[0][1].list[0].route')
+  if [[ $(jq -r '.else' <<<"$route") != "$1" ]]; then
+    jq -c --arg t "$1" '.else = $t | [["x:MtaOutboundStrategy/set", {update: {singleton: {route: .}}}, "u"]]' \
+      <<<"$route" | stalwart_api >/dev/null
+  fi
+}
+
+provision_relay() {
+  local route_id body resp
+  [[ -z $RELAY_HOST ]] || check_relay_port "$RELAY_PORT"
+  # Mail sortant : retour direct (mx) avant de toucher à la route, puis relais seulement une fois créée.
+  set_outbound "'mx'"
+  resp=$(jq -cn '[["x:MtaRoute/get", {ids: null, properties: ["name"]}, "g"]]' | stalwart_api) \
+    || die "interrogation impossible : MtaRoute"
+  route_id=$(jq -r '[.methodResponses[0][1].list[] | select(.name == "relay") | .id][0] // empty' <<<"$resp")
+  if [[ -n $route_id ]]; then
+    jq -cn --arg i "$route_id" '[["x:MtaRoute/set", {destroy: [$i]}, "d"]]' | stalwart_api >/dev/null
+  fi
+  if [[ -n $RELAY_HOST ]]; then
+    body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{"@type": "Relay", name: "relay",
+        address: env.H, port: (env.P | tonumber), protocol: "smtp", implicitTls: (env.P == "465"), allowInvalidCerts: false}
+      + (if env.U == "" then {authSecret: {"@type": "None"}}
+         else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
+    resp=$(printf '%s' "$body" | jq -c '[["x:MtaRoute/set", {create: {r: .}}, "c"]]' | stalwart_api)
+    [[ -n $(jq -r '.methodResponses[0][1].created.r.id // empty' <<<"$resp") ]] \
+      || die "création du relais impossible : $(jq -c '.methodResponses[0][1].notCreated // .' <<<"$resp")"
+    set_outbound "'relay'"
+    info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
+  fi
+}
+
+print_dns() {
+  local ip=127.0.0.1
+  [[ $MAIL_HOSTNAME == localhost ]] || ip=${PUBLIC_IP:-$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)}
+  info ""
+  info "Enregistrements DNS à créer chez votre fournisseur de domaine :"
+  jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
+    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone
+  printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
+}
+
+print_summary() {
+  info ""
+  info "Webmail : $(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")"
+  info "Administration Stalwart : https://$MAIL_HOSTNAME:$ADMIN_PORT/admin"
+  if [[ ${USER_CREATED:-0} == 1 ]]; then
+    info "Premier utilisateur : $ADMIN_EMAIL"
+    info "Mot de passe (affiché une seule fois, conservé dans .env) : $ADMIN_EMAIL_PASSWORD"
+  fi
+}
+
+probe_port25() {
+  if timeout 5 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null; then echo ok; else echo closed; fi
+}
+public_ip() { curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; }
+resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $1 }'; }
+resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
+
+deliverability() {
+  local ip port25 ptr="" k
+  ip=${PUBLIC_IP:-$(public_ip)}
+  port25=$(probe_port25)
+  [[ -z $ip ]] || ptr=$(resolve_ptr "$ip")
+  info ""
+  info "Diagnostic de délivrabilité :"
+  deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
+  if [[ $port25 == closed && -z $RELAY_HOST && -t 0 ]]; then
+    read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
+    [[ -n $RELAY_HOST ]] || return 0
+    read -r -p "Port du relais [587] : " RELAY_PORT
+    RELAY_PORT=${RELAY_PORT:-587}
+    check_relay_port "$RELAY_PORT"
+    read -r -p "Identifiant du relais : " RELAY_USER
+    read -r -s -p "Mot de passe du relais : " RELAY_PASS
+    echo
+    for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do env_check "$k" "${!k}"; done # tout valider avant d'écrire
+    for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do env_set "$k" "${!k}"; done
+    API_AUTH=$STALWART_ADMIN provision_relay
+  fi
+}
+
+cert_expiry() {
+  local end
+  end=$(openssl s_client -connect "127.0.0.1:$2" -servername "$MAIL_HOSTNAME" </dev/null 2>/dev/null \
+    | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2) || true
+  info "Certificat $1 : ${end:-indisponible}"
+}
+
+cmd_status() {
+  load_env
+  compose ps || warn "impossible de lister les conteneurs (la pile est-elle démarrée ?)"
+  info ""
+  df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
+  cert_expiry "du webmail" "$WEBMAIL_PORT"
+  cert_expiry "de Stalwart (admin, IMAP, SMTP)" "$ADMIN_PORT"
+  if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
+}
+
+# ---------- Sauvegarde, restauration, mise à jour ----------
+
+ALPINE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+
+do_backup() {
+  local ts dir out
+  ts=$(date -u +%Y%m%dT%H%M%SZ) || die "date indisponible"
+  mkdir -p backups || die "création de backups/ impossible"
+  dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
+  out="backups/$ts.tar.gz"
+  info "Sauvegarde : arrêt de Stalwart…" >&2
+  compose stop stalwart >/dev/null || die "impossible d'arrêter Stalwart : sauvegarde annulée"
+  if ! docker run --rm -v "${PROJECT}_stalwart-etc:/v/etc:ro" -v "${PROJECT}_stalwart-data:/v/data:ro" "$ALPINE" \
+      tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
+    compose start stalwart >/dev/null
+    die "sauvegarde des volumes impossible"
+  fi
+  compose start stalwart >/dev/null || die "Stalwart ne redémarre pas après la sauvegarde"
+  wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
+  if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
+    rm -f "$out.part"
+    die "écriture de l'archive de sauvegarde impossible (espace disque ?)"
+  fi
+  chmod 600 "$out" || die "chmod de l'archive impossible"
+  info "Sauvegarde : $out" >&2
+  printf '%s\n' "$out"
+}
+
+restore_backup() {
+  local archive=$1 dir
+  dir=$(mktemp -d -p "$WORKDIR") || return 1
+  { tar xzf "$archive" -C "$dir" && gzip -t "$dir/volumes.tar.gz" && tar tzf "$dir/volumes.tar.gz" >/dev/null && [[ -s $dir/env ]]; } 2>/dev/null \
+    || die "sauvegarde $archive illisible : volumes non modifiés"
+  compose stop stalwart >/dev/null 2>&1 || { warn "impossible d'arrêter Stalwart : volumes non modifiés"; return 1; }
+  docker run --rm -i -v "${PROJECT}_stalwart-etc:/v/etc" -v "${PROJECT}_stalwart-data:/v/data" "$ALPINE" \
+    sh -c 'find /v/etc /v/data -mindepth 1 -delete && tar xzf - -C /v' <"$dir/volumes.tar.gz" \
+    || { warn "restauration des volumes impossible"; return 1; }
+  { cp "$dir/env" "$ENV_FILE" && chmod 600 "$ENV_FILE"; } || { warn "restauration de .env impossible"; return 1; }
+}
+
+health_check() {
+  load_env
+  wait_http "$API_URL/.well-known/jmap" || { warn "santé : Stalwart ne répond pas"; return 1; }
+  [[ $(auth_status "$STALWART_ADMIN") == 200 ]] || { warn "santé : administrateur refusé"; return 1; }
+  oauth_login_ok || { warn "santé : connexion OAuth impossible"; return 1; }
+  [[ $(curl -sk -o /dev/null -w '%{http_code}' --resolve "$MAIL_HOSTNAME:$WEBMAIL_PORT:127.0.0.1" \
+    "https://$MAIL_HOSTNAME:$WEBMAIL_PORT/") == 200 ]] || { warn "santé : webmail injoignable"; return 1; }
+}
+
+cmd_backup() {
+  load_env
+  do_backup >/dev/null
+}
+
+cmd_upgrade() {
+  local target=${1:-} self cur ref prev archive manual
+  [[ -n $target ]] || die "usage : $0 upgrade <version>"
+  # git checkout réécrit ce script : on s'exécute depuis une copie.
+  if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
+    self=$(mktemp)
+    cp "$STALMAIL_DIR/install.sh" "$self"
+    rm -rf "$WORKDIR" # exec ne déclenche pas le trap EXIT
+    STALMAIL_SELF_COPY=$self STALMAIL_DIR=$STALMAIL_DIR exec bash "$self" upgrade "$target"
+  fi
+  TMPFILES+=("$STALMAIL_SELF_COPY")
+  load_env
+  cur=$STALMAIL_VERSION
+  git rev-parse --git-dir >/dev/null 2>&1 || die "la mise à jour nécessite une installation par « git clone »"
+  prev=$(git rev-parse HEAD)
+  if [[ $target == "$cur" ]]; then
+    ref=HEAD
+  else
+    git fetch --tags --quiet 2>/dev/null || warn "git fetch impossible : utilisation des versions locales"
+    ref="v$target"
+    git rev-parse -q --verify "refs/tags/$ref" >/dev/null || die "version inconnue : $target"
+  fi
+  stalwart_upgrade_allowed "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)" \
+    || die "$(upgrade_refusal_msg "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)")"
+  info "Notes de migration $cur → $target :"
+  git show "$ref:CHANGELOG.md" | changelog_between /dev/stdin "$cur" "$target"
+  health_check || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
+  confirm "Poursuivre la mise à jour ?"
+  # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
+  [[ $ref == HEAD ]] || git checkout -q "$ref"
+  # Image du webmail étiquetée avec la version cible (l'environnement prime sur .env) : celle de $cur reste intacte.
+  if ! { compose pull -q stalwart && STALMAIL_VERSION=$target compose build -q; }; then
+    git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    die "téléchargement ou construction des images impossible : mise à jour annulée, rien n'a été modifié"
+  fi
+  # .env et volumes encore d'avant la mise à jour : la sauvegarde les capture tels quels.
+  archive=$(do_backup) || {
+    git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    die "sauvegarde impossible : mise à jour annulée"
+  }
+  env_set STALMAIL_VERSION "$target"
+  if compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
+    info "Mise à jour vers $target terminée (sauvegarde : $archive)"
+  else
+    warn "échec de la mise à jour : restauration de $archive"
+    manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
+    compose down >/dev/null 2>&1 || true
+    git checkout -q "$prev" || die "$manual"
+    restore_backup "$archive" || die "$manual"
+    compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
+    health_check || die "$manual"
+    die "mise à jour annulée, version $cur restaurée"
+  fi
+}
+
+cmd_install() {
+  check_deps
+  configure_env
+  load_env
+  check_ports_disk
+  info "Construction et démarrage des conteneurs…"
+  compose up -d --build --wait >/dev/null
+  wait_http "$API_URL/.well-known/jmap" || die "Stalwart ne répond pas sur $API_URL"
+  bootstrap_stalwart
+  load_env
+  provision
+  print_dns
+  if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
+  print_summary
+}
+
+# ---------- Point d'entrée ----------
+
+main() {
+  STALMAIL_DIR=${STALMAIL_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
+  cd "$STALMAIL_DIR"
+  case ${1:-install} in
+    install) cmd_install ;;
+    status) cmd_status ;;
+    backup) cmd_backup ;;
+    upgrade) shift; cmd_upgrade "$@" ;;
+    *) die "usage : $0 [install|status|backup|upgrade <version>]" ;;
+  esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

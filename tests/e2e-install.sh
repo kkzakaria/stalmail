@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Test de bout en bout d'install.sh en mode localhost, dans une copie du dépôt.
+# shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
+# Détruit le projet compose « stalmail-e2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TMPDIR=$(mktemp -d); export TMPDIR # privé : permet de vérifier qu'aucun fichier d'identifiants ne survit
+W=$(mktemp -d)
+export COMPOSE_PROJECT_NAME=stalmail-e2e
+export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
+cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:0.1.1 stalmail-web:0.1.2 stalmail-web:0.1.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR"; }
+trap cleanup EXIT
+
+cp -a "$ROOT/." "$W/"
+cd "$W"
+rm -rf .env .bootstrap-response.json backups
+git add -A
+git -c user.name=e2e -c user.email=e2e@example.test commit -qm "e2e : instantané" --allow-empty
+docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1 || true
+
+PASS=0 FAIL=0
+t() { local name=$1; shift; if "$@"; then echo "ok - $name"; PASS=$((PASS + 1)); else echo "not ok - $name"; FAIL=$((FAIL + 1)); fi; }
+envv() { bash -c 'source ./install.sh; env_get "$1"' _ "$1"; }
+api() { bash -c 'source ./install.sh; load_env; API_AUTH=$STALWART_ADMIN stalwart_api'; }
+run() { local log=$1; shift; if ! "$@" >"$log" 2>&1; then echo "--- $log"; cat "$log"; return 1; fi; }
+
+# --- Installation initiale ---
+run out-install.txt ./install.sh
+t ".env en 0600" test "$(stat -c %a .env)" = 600
+t "admin de secours vidé dans .env" test -z "$(envv STALWART_RECOVERY_ADMIN)"
+t "admin permanent enregistré" test -n "$(envv STALWART_ADMIN)"
+t "réponse de bootstrap supprimée" test ! -e .bootstrap-response.json
+t "aucun netrc d'identifiants laissé dans TMPDIR" bash -c '! grep -rl --exclude-dir="$(basename "$1")" "machine 127.0.0.1" "$2"' _ "$W" "$TMPDIR"
+t "secret admin affiché une fois" test "$(grep -c '^Administrateur Stalwart' out-install.txt)" = 1
+t "compte alice avec alias abuse, postmaster" test "$(
+  echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"],["x:Account/get",{"#ids":{"resultOf":"q","name":"x:Account/query","path":"/ids"},"properties":["aliases"]},"g"]]' \
+    | api | jq -r '[.methodResponses[1][1].list[0].aliases[].name] | sort | join(",")')" = "abuse,postmaster"
+t "client OAuth stalmail-web (origine https://localhost)" test "$(
+  echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
+    | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
+t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
+t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 6
+t "webmail servi avec CSP" bash -c 'curl -sk -D - -o /dev/null https://localhost/ | grep -qi "^content-security-policy:"'
+t "admin Stalwart sur 8443" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:8443/admin); [[ $c =~ ^(200|30[0-9])$ ]]'
+
+# --- Idempotence (Review Focus) ---
+run out-rerun.txt ./install.sh
+t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
+t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
+
+# --- Reprise d'un bootstrap interrompu (Review Focus) ---
+docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1
+bash -c 'source ./install.sh; env_set STALWART_ADMIN ""; env_set STALWART_RECOVERY_ADMIN "admin:$(gen_secret)"'
+docker compose -p "$COMPOSE_PROJECT_NAME" up -d --wait >/dev/null 2>&1
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; bootstrap_request'
+t "réponse de bootstrap persistée en 0600" test "$(stat -c %a .bootstrap-response.json)" = 600
+run out-resume.txt ./install.sh
+t "reprise annoncée" grep -q "Reprise d'un bootstrap interrompu" out-resume.txt
+t "admin permanent accepté après reprise" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
+t "réponse de bootstrap supprimée après reprise" test ! -e .bootstrap-response.json
+
+# --- Relais SMTP (FINDINGS : x:MtaRoute Relay + x:MtaOutboundStrategy.route.else) ---
+strategy_else() { echo '[["x:MtaOutboundStrategy/get",{"ids":["singleton"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].route.else'; }
+relay_routes() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name"]},"g"]]' | api | jq -r '[.methodResponses[0][1].list[] | select(.name == "relay")] | length'; }
+run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
+t "relais : route créée" test "$(relay_routes)" = 1
+t "relais : stratégie sortante → relay" test "$(strategy_else)" = "'relay'"
+t "relais : mot de passe conservé littéralement" test "$(envv RELAY_PASS)" = 's3cr$t #1'
+run out-relay2.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
+t "relais : pas de doublon au 2e passage" test "$(relay_routes)" = 1
+bash -c 'source ./install.sh; env_set RELAY_HOST ""; env_set RELAY_USER ""; env_set RELAY_PASS ""'
+run out-norelay.txt ./install.sh
+t "sans relais : stratégie sortante → mx" test "$(strategy_else)" = "'mx'"
+t "sans relais : route supprimée" test "$(relay_routes)" = 0
+run out-badport.txt env RELAY_HOST=smtp.relay.test RELAY_PORT=abc ./install.sh && bad=0 || bad=1
+t "relais : port invalide refusé" bash -c '[[ $1 == 1 ]] && grep -q "port du relais invalide" out-badport.txt' _ "$bad"
+t "relais : jamais 'relay' sans route" bash -c '[[ $1 != "'"'"'relay'"'"'" || $2 -ge 1 ]]' _ "$(strategy_else)" "$(relay_routes)"
+
+# --- status ---
+run out-status.txt ./install.sh status
+t "status : conteneurs listés" grep -q "stalwart" out-status.txt
+t "status : espace disque" grep -q "Espace disque libre" out-status.txt
+t "status : certificat du webmail" grep -qE "Certificat du webmail : .+ GMT" out-status.txt
+
+# --- backup ---
+run out-backup.txt ./install.sh backup
+archive=$(find backups -maxdepth 1 -name '*.tar.gz' | sort | tail -n 1)
+t "backup : archive créée" test -f "$archive"
+t "backup : archive en 0600" test "$(stat -c %a "$archive")" = 600
+t "backup : contient volumes et .env" test "$(tar tzf "$archive" | sort | tr '\n' ' ')" = "env volumes.tar.gz "
+t "backup : volumes etc et data" bash -c 'tar xzf "$1" -O volumes.tar.gz | tar tz | grep -qE "^(\./)?etc/" && tar xzf "$1" -O volumes.tar.gz | tar tz | grep -qE "^(\./)?data/"' _ "$archive"
+t "backup : Stalwart redémarré" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
+t "backup : aucun répertoire temporaire résiduel" bash -c '[[ -z $(find backups -mindepth 1 ! -name "*.tar.gz") ]]'
+
+# --- upgrade vers la même version (spec §8.4) ---
+cur=$(cat VERSION)
+run out-upgrade.txt ./install.sh upgrade "$cur"
+t "upgrade même version : terminé" grep -q "Mise à jour vers $cur terminée" out-upgrade.txt
+t "upgrade même version : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+
+# --- upgrade refusé si l'installation actuelle échoue au contrôle de santé (pas de rollback destructeur) ---
+nb_archives() { find backups -maxdepth 1 -name '*.tar.gz' | wc -l; }
+good_pass=$(envv ADMIN_EMAIL_PASSWORD)
+before=$(nb_archives)
+bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD faux-mot-de-passe'
+if ./install.sh upgrade "$cur" >out-preflight.txt 2>&1; then rc=0; else rc=$?; fi
+bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD "$1"' _ "$good_pass"
+t "pré-contrôle : upgrade refusé" test "$rc" != 0
+t "pré-contrôle : message explicite" grep -q "l'installation actuelle ne passe pas le contrôle de santé" out-preflight.txt
+t "pré-contrôle : aucune sauvegarde créée" test "$(nb_archives)" = "$before"
+t "pré-contrôle : pile toujours saine" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+
+# make_tag VERSION [expressions sed sur docker-compose.yml] : commit + tag v<VERSION> depuis HEAD, puis retour à HEAD
+make_tag() {
+  local v=$1 head; shift
+  head=$(git rev-parse HEAD)
+  echo "$v" >VERSION
+  sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [$v] - 2026-10-02\n### Migration\n- Test e2e./" CHANGELOG.md
+  if (($#)); then sed -i -E "$@" docker-compose.yml; fi
+  git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : $v"
+  git tag "v$v"
+  git checkout -q "$head"
+}
+webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalmail-web)"; }
+
+# --- upgrade réel réussi (version différente : l'image du webmail porte la version cible) ---
+make_tag 0.1.1
+before=$(nb_archives)
+if ./install.sh upgrade 0.1.1 >out-upgrade-ok.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-ok.txt; fi
+t "upgrade réel : réussi" test "$rc" = 0
+t "upgrade réel : annoncé" grep -q "Mise à jour vers 0.1.1 terminée" out-upgrade-ok.txt
+t "upgrade réel : STALMAIL_VERSION=0.1.1" test "$(envv STALMAIL_VERSION)" = 0.1.1
+t "upgrade réel : HEAD sur v0.1.1" test "$(git rev-parse HEAD)" = "$(git rev-parse 'v0.1.1^{commit}')"
+t "upgrade réel : webmail en stalmail-web:0.1.1" test "$(webmail_image)" = stalmail-web:0.1.1
+t "upgrade réel : sauvegarde créée" test "$(nb_archives)" -gt "$before"
+t "upgrade réel : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
+t "upgrade réel : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+cur=0.1.1
+
+# --- upgrade vers une image introuvable : échec au pull, avant toute sauvegarde ni modification ---
+prev=$(git rev-parse HEAD)
+before=$(nb_archives)
+make_tag 0.1.2 -e 's#(stalwartlabs/stalwart:v0\.16\.24)@sha256:[0-9a-f]{64}#\1@sha256:0000000000000000000000000000000000000000000000000000000000000000#'
+if ./install.sh upgrade 0.1.2 >out-rollback.txt 2>&1; then rc=0; else rc=$?; fi
+t "pull en échec : upgrade signalé en échec" test "$rc" != 0
+t "pull en échec : annoncé, rien modifié" grep -q "images impossible : mise à jour annulée" out-rollback.txt
+t "pull en échec : aucune sauvegarde créée" test "$(nb_archives)" = "$before"
+t "pull en échec : STALMAIL_VERSION inchangée" test "$(envv STALMAIL_VERSION)" = "$cur"
+t "pull en échec : commit d'origine" test "$(git rev-parse HEAD)" = "$prev"
+t "pull en échec : données intactes (compte alice)" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
+t "pull en échec : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+
+# --- échec après la sauvegarde (images valides, Stalwart jamais sain) → restauration complète ---
+prev=$(git rev-parse HEAD)
+before=$(nb_archives)
+make_tag 0.1.3 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
+if ./install.sh upgrade 0.1.3 >out-rollback2.txt 2>&1; then rc=0; else rc=$?; fi
+t "rollback : upgrade signalé en échec" test "$rc" != 0
+t "rollback : annonce de restauration" grep -q "version $cur restaurée" out-rollback2.txt
+t "rollback : STALMAIL_VERSION restaurée" test "$(envv STALMAIL_VERSION)" = "$cur"
+t "rollback : commit d'origine restauré" test "$(git rev-parse HEAD)" = "$prev"
+t "rollback : sauvegarde créée" test "$(nb_archives)" -gt "$before"
+t "rollback : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
+t "rollback : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+t "upgrade : saut de 2 mineures Stalwart refusé" bash -c 'source ./install.sh; ! stalwart_upgrade_allowed v0.16.24 v0.18.0'
+
+# --- restauration réelle (le rollback ci-dessus n'atteint pas les données) ---
+acct_count() { echo '[["x:Account/query",{"filter":{"name":"'"$1"'"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length'; }
+run out-backup2.txt ./install.sh backup
+archive=$(find backups -maxdepth 1 -name '*.tar.gz' | sort | tail -n 1)
+did=$(echo '[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
+echo '[["x:Account/set",{"create":{"b":{"@type":"User","name":"bob","domainId":"'"$did"'","credentials":{"0":{"@type":"Password","secret":"Bob-secret-123"}}}}},"s"]]' | api >/dev/null
+t "restauration : compte bob créé avant restauration" test "$(acct_count bob)" = 1
+t "restauration : restore_backup réussit" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; restore_backup "$1"; compose up -d --force-recreate --wait >/dev/null' _ "$archive"
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check' >/dev/null 2>&1 || true
+t "restauration : bob disparu" test "$(acct_count bob)" = 0
+t "restauration : alice conservée" test "$(acct_count alice)" = 1
+head -c 200 "$archive" >backups/corrompu.tar.gz
+t "restauration : archive corrompue refusée (illisible)" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; ! out=$(restore_backup backups/corrompu.tar.gz 2>&1) || exit 1; grep -q illisible <<<"$out"'
+t "restauration : volumes intacts après archive corrompue (alice)" test "$(acct_count alice)" = 1
+rm -f backups/corrompu.tar.gz
+
+echo "# $PASS ok, $FAIL échec(s)"
+((FAIL == 0))
