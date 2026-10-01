@@ -16,7 +16,8 @@ services:
       # Vide hors bootstrap : l'admin de secours est alors désactivé (spec §4.5.5).
       STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN:-}
       # URL publiée dans la découverte OAuth/JMAP : l'admin native (sinon le port est omis et sa
-      # connexion part vers le webmail). Le webmail n'en dépend pas : il appelle sa propre origine.
+      # connexion part vers le webmail). Le webmail n'utilise pas la découverte : /api/auth et
+      # /auth/token sont appelés sur sa propre origine, les URL de session JMAP sont réécrites.
       STALWART_PUBLIC_URL: https://${MAIL_HOSTNAME:?MAIL_HOSTNAME manquant dans .env}:${ADMIN_PORT:-8443}
     ports:
       - "25:25"
