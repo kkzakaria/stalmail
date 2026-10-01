@@ -36,6 +36,13 @@ describe('localize', () => {
 });
 
 describe('request', () => {
+  it('session sans compte mail : erreur explicite, rien en cache', async () => {
+    const s = server(() => json({ ...SESSION, primaryAccounts: {} }));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: s.fetch });
+    await expect(c.request([])).rejects.toMatchObject({ type: 'session' });
+    expect(c.session()).toBeNull();
+  });
+
   it('charge la session une fois, ajoute accountId et le Bearer', async () => {
     const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : json({ methodResponses: [['Mailbox/get', { list: [] }, 'm']] })));
     const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T']), fetch: s.fetch });

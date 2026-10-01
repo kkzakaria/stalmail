@@ -54,12 +54,14 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
     const res = await authed(`${deps.origin}/.well-known/jmap`);
     if (!res.ok) throw new JmapError('session', `session HTTP ${res.status}`);
     const s = await res.json();
+    const accountId = s.primaryAccounts?.['urn:ietf:params:jmap:mail'];
+    if (typeof accountId !== 'string') throw new JmapError('session', 'session sans compte mail');
     const loaded: JmapSession = {
       apiUrl: localize(s.apiUrl, deps.origin),
       eventSourceUrl: localize(s.eventSourceUrl, deps.origin),
       downloadUrl: localize(s.downloadUrl, deps.origin),
       uploadUrl: localize(s.uploadUrl, deps.origin),
-      accountId: s.primaryAccounts['urn:ietf:params:jmap:mail'],
+      accountId,
       username: s.username,
     };
     if (g === gen) session = loaded;

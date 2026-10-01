@@ -171,6 +171,22 @@ describe('startPush', () => {
     push.stop();
   });
 
+  it('une connexion acceptée puis fermée aussitôt ne remet pas le backoff à zéro', async () => {
+    const delays: number[] = [];
+    const push = startPush({
+      url: () => 'u',
+      authed: async () => new Response(''), // 200 puis fin immédiate, sans évènement
+      onChange: () => {},
+      sleep: async (ms) => {
+        delays.push(ms);
+        if (delays.length >= 3) push.stop();
+      },
+      random: () => 1,
+    });
+    for (let i = 0; i < 20; i++) await tick();
+    expect(delays).toEqual([1000, 2000, 4000]);
+  });
+
 describe('startPush URL vide', () => {
   it('ne fait aucune requête et attend avec backoff', async () => {
     const delays: number[] = [];

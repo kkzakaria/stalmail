@@ -73,8 +73,8 @@ export function startPush(deps: PushDeps) {
         if (!res.ok || !res.body) throw new Error(`push HTTP ${res.status}`);
         arm(silence);
         if (attempts > 0) deps.onChange(); // rattrapage : toute connexion après une tentative précédente
-        failures = 0;
         const feed = createSseParser((e) => {
+          failures = 0; // seul un évènement reçu prouve un flux sain (pas un 200 aussitôt fermé)
           if (e.event === 'ping') {
             let interval = DEFAULT_PING_MS;
             try {
