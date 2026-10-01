@@ -72,6 +72,9 @@ bash -c 'source ./install.sh; env_set RELAY_HOST ""; env_set RELAY_USER ""; env_
 run out-norelay.txt ./install.sh
 t "sans relais : stratégie sortante → mx" test "$(strategy_else)" = "'mx'"
 t "sans relais : route supprimée" test "$(relay_routes)" = 0
+run out-badport.txt env RELAY_HOST=smtp.relay.test RELAY_PORT=abc ./install.sh && bad=0 || bad=1
+t "relais : port invalide refusé" bash -c '[[ $1 == 1 ]] && grep -q "port du relais invalide" out-badport.txt' _ "$bad"
+t "relais : jamais 'relay' sans route" bash -c '[[ $1 != "'"'"'relay'"'"'" || $2 -ge 1 ]]' _ "$(strategy_else)" "$(relay_routes)"
 
 # --- status ---
 run out-status.txt ./install.sh status

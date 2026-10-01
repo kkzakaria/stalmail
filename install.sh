@@ -201,6 +201,7 @@ configure_env() {
   set_default ACME_DIRECTORY https://acme-v02.api.letsencrypt.org/directory
   set_default ADMIN_EMAIL_PASSWORD "$(gen_secret)"
   # Relais : une variable d'environnement non vide remplace la valeur de .env (ajout ou changement de relais).
+  [[ -z ${RELAY_PORT:-} ]] || check_relay_port "$RELAY_PORT"
   for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do
     if [[ -n ${!k:-} ]]; then env_set "$k" "${!k}"; fi
   done
@@ -359,8 +360,23 @@ oauth_login_ok() {
       | curl -s -o /dev/null -w '%{http_code}' --data @- "$API_URL/auth/token") == 200 ]]
 }
 
+check_relay_port() { [[ $1 =~ ^[0-9]+$ ]] || die "port du relais invalide : « $1 » (nombre attendu)"; }
+
+set_outbound() {
+  local route
+  route=$(jq -cn '[["x:MtaOutboundStrategy/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
+    | jq -c '.methodResponses[0][1].list[0].route')
+  if [[ $(jq -r '.else' <<<"$route") != "$1" ]]; then
+    jq -c --arg t "$1" '.else = $t | [["x:MtaOutboundStrategy/set", {update: {singleton: {route: .}}}, "u"]]' \
+      <<<"$route" | stalwart_api >/dev/null
+  fi
+}
+
 provision_relay() {
-  local route_id route body target
+  local route_id body resp
+  [[ -z $RELAY_HOST ]] || check_relay_port "$RELAY_PORT"
+  # Mail sortant : retour direct (mx) avant de toucher à la route, puis relais seulement une fois créée.
+  set_outbound "'mx'"
   route_id=$(jq -cn '[["x:MtaRoute/get", {ids: null, properties: ["name"]}, "g"]]' | stalwart_api \
     | jq -r '[.methodResponses[0][1].list[] | select(.name == "relay") | .id][0] // empty')
   if [[ -n $route_id ]]; then
@@ -371,17 +387,11 @@ provision_relay() {
         address: env.H, port: (env.P | tonumber), protocol: "smtp", implicitTls: (env.P == "465"), allowInvalidCerts: false}
       + (if env.U == "" then {authSecret: {"@type": "None"}}
          else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
-    printf '%s' "$body" | jq -c '[["x:MtaRoute/set", {create: {r: .}}, "c"]]' | stalwart_api >/dev/null
-    target="'relay'"
+    resp=$(printf '%s' "$body" | jq -c '[["x:MtaRoute/set", {create: {r: .}}, "c"]]' | stalwart_api)
+    [[ -n $(jq -r '.methodResponses[0][1].created.r.id // empty' <<<"$resp") ]] \
+      || die "création du relais impossible : $(jq -c '.methodResponses[0][1].notCreated // .' <<<"$resp")"
+    set_outbound "'relay'"
     info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
-  else
-    target="'mx'"
-  fi
-  route=$(jq -cn '[["x:MtaOutboundStrategy/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
-    | jq -c '.methodResponses[0][1].list[0].route')
-  if [[ $(jq -r '.else' <<<"$route") != "$target" ]]; then
-    jq -c --arg t "$target" '.else = $t | [["x:MtaOutboundStrategy/set", {update: {singleton: {route: .}}}, "u"]]' \
-      <<<"$route" | stalwart_api >/dev/null
   fi
 }
 
@@ -409,8 +419,8 @@ probe_port25() {
   if timeout 5 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null; then echo ok; else echo closed; fi
 }
 public_ip() { curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; }
-resolve_a() { getent ahostsv4 "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'; }
-resolve_ptr() { getent hosts "$1" 2>/dev/null | awk 'NR == 1 { print $2 }'; }
+resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $1 }'; }
+resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
 
 deliverability() {
   local ip port25 ptr="" k
@@ -425,6 +435,7 @@ deliverability() {
     [[ -n $RELAY_HOST ]] || return 0
     read -r -p "Port du relais [587] : " RELAY_PORT
     RELAY_PORT=${RELAY_PORT:-587}
+    check_relay_port "$RELAY_PORT"
     read -r -p "Identifiant du relais : " RELAY_USER
     read -r -s -p "Mot de passe du relais : " RELAY_PASS
     echo
@@ -436,13 +447,13 @@ deliverability() {
 cert_expiry() {
   local end
   end=$(openssl s_client -connect "127.0.0.1:$2" -servername "$MAIL_HOSTNAME" </dev/null 2>/dev/null \
-    | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+    | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2) || true
   info "Certificat $1 : ${end:-indisponible}"
 }
 
 cmd_status() {
   load_env
-  compose ps
+  compose ps || warn "impossible de lister les conteneurs (la pile est-elle démarrée ?)"
   info ""
   df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
   cert_expiry "du webmail" "$WEBMAIL_PORT"
