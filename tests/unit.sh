@@ -105,8 +105,9 @@ t "port 25 fermé signalé avec le relais" bash -c 'grep -q "Port 25 sortant blo
 t "A incohérent signalé" bash -c 'grep -q "5.6.7.8" <<<"$1"' _ "$out"
 # shellcheck disable=SC2016
 t "PTR absent signalé" bash -c 'grep -q "reverse DNS" <<<"$1"' _ "$out"
+out=$(deliverability_report closed "" "" "" mail.a.fr 2>&1)
 # shellcheck disable=SC2016
-t "message PTR contient l'IP publique correct" bash -c 'grep -F "l'"'"'IP publique" <<<"$1"' _ "$out"
+t "message PTR avec l'IP publique fallback" bash -c 'grep -F "PTR) de l" <<<"$1" | grep -F "IP publique est" >/dev/null && ! grep -E "l\\\\" <<<"$1"' _ "$out"
 
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
