@@ -215,6 +215,33 @@ t "INT pendant compose start : Stalwart redémarré de nouveau" bash -c '
   ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
   [[ $(grep -c "compose start stalwart" "$calls") == 2 ]]'
 
+# shellcheck disable=SC2016
+# Ctrl-C pendant l'arrêt gracieux de Stalwart : le trap est déjà armé, Stalwart est redémarré
+t "INT pendant compose stop : Stalwart redémarré" bash -c '
+  source ./install.sh; set +e
+  STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp)
+  compose() { echo "compose $*" >>"$calls"; if [[ $1 == stop ]]; then kill -INT "$BASHPID"; fi; }
+  docker() { :; }
+  wait_http() { :; }
+  ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
+  grep -q "compose start stalwart" "$calls"'
+
+# shellcheck disable=SC2016
+# Ctrl-C (tout le groupe de processus) pendant la sauvegarde d'une mise à jour : retour au commit précédent
+t "INT pendant la sauvegarde de upgrade : retour au commit précédent" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)" && : >docker-compose.yml
+  STALMAIL_DIR=$PWD STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp)
+  load_env() { STALMAIL_VERSION=1.0.0; }
+  git() { echo "git $*" >>"$calls"; case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
+  stalwart_upgrade_allowed() { :; }; changelog_between() { :; }
+  health_check() { :; }; confirm() { :; }; wait_http() { :; }
+  compose() { echo "compose $*" >>"$calls"; }
+  ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_upgrade 2.0.0 ) >/dev/null 2>&1
+  tail -n 1 "$calls" | grep -q "^git checkout -q main$"'
+
 # make_netrc refuse un identifiant contenant un espace (le format netrc le couperait)
 # shellcheck disable=SC2016
 t "make_netrc : espace refusé" bash -c 'source ./install.sh; set +e; out=$( make_netrc "admin@a.fr:mot de passe" 2>&1 ); [[ $out == *espace* ]]'

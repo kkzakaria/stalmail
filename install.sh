@@ -523,8 +523,9 @@ do_backup() {
   dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
   out=$(backup_path backups "$ts") || die "nom d'archive impossible"
   info "Sauvegarde : arrêt de Stalwart…" >&2
-  compose stop stalwart >/dev/null || die "impossible d'arrêter Stalwart : sauvegarde annulée"
+  # Armé avant l'arrêt (gracieux, plusieurs secondes) : compose start sur un conteneur actif ne fait rien.
   trap 'compose start stalwart >/dev/null 2>&1; exit 130' INT TERM
+  compose stop stalwart >/dev/null || { trap - INT TERM; die "impossible d'arrêter Stalwart : sauvegarde annulée"; }
   if ! docker run --rm -v "${PROJECT}_stalwart-etc:/v/etc:ro" -v "${PROJECT}_stalwart-data:/v/data:ro" "$ALPINE" \
       tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
     compose start stalwart >/dev/null
@@ -569,8 +570,21 @@ cmd_backup() {
   do_backup >/dev/null
 }
 
+# Variables de cmd_upgrade (portée dynamique) : aussi appelée par son trap INT/TERM.
+rollback_upgrade() {
+  local manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
+  trap - INT TERM
+  warn "échec de la mise à jour : restauration de $archive"
+  compose down >/dev/null 2>&1 || true
+  git checkout -q "$prev_ref" || die "$manual"
+  restore_backup "$archive" || die "$manual"
+  STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
+  health_check || die "$manual"
+  die "mise à jour annulée, version $cur restaurée"
+}
+
 cmd_upgrade() {
-  local target=${1:-} self cur ref prev prev_ref archive manual
+  local target=${1:-} self cur ref prev prev_ref archive
   [[ -n $target ]] || die "usage : $0 upgrade <version>"
   # git checkout réécrit ce script : on s'exécute depuis une copie.
   if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
@@ -601,29 +615,29 @@ cmd_upgrade() {
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
   [[ $ref == HEAD ]] || git checkout -q "$ref" 2>/dev/null \
     || die "impossible de passer à la version $target : le dépôt contient des modifications locales (git status)"
+  # Ctrl-C : bash quitte après une substitution de commande interrompue sans exécuter son « || » ; seul un trap ramène au commit précédent.
+  trap 'trap - INT TERM; git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    die "mise à jour interrompue : rien n'"'"'a été modifié"' INT TERM
   # Image du webmail étiquetée avec la version cible (l'environnement prime sur .env) : celle de $cur reste intacte.
   if ! { compose pull -q stalwart && STALMAIL_VERSION=$target compose build -q; }; then
+    trap - INT TERM
     git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "téléchargement ou construction des images impossible : mise à jour annulée, rien n'a été modifié"
   fi
   # .env et volumes encore d'avant la mise à jour : la sauvegarde les capture tels quels.
   archive=$(do_backup) || {
+    trap - INT TERM
     git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "sauvegarde impossible : mise à jour annulée"
   }
+  trap rollback_upgrade INT TERM
   env_set STALMAIL_VERSION "$target"
   if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
+    trap - INT TERM
     [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else
-    warn "échec de la mise à jour : restauration de $archive"
-    manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
-    compose down >/dev/null 2>&1 || true
-    git checkout -q "$prev_ref" || die "$manual"
-    restore_backup "$archive" || die "$manual"
-    STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
-    health_check || die "$manual"
-    die "mise à jour annulée, version $cur restaurée"
+    rollback_upgrade
   fi
 }
 

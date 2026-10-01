@@ -519,6 +519,9 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
    est **validée avant toute restauration** : si elle est illisible, les volumes ne sont pas touchés et
    l'intervention manuelle est signalée. Le rollback rétablit la branche d'origine ; après une mise à
    jour réussie, l'image précédente du webmail est supprimée.
+7. Interruption (Ctrl-C, SIGTERM) : avant la fin de la sauvegarde, retour au commit précédent (rien
+   n'a été modifié, Stalwart est redémarré s'il était arrêté pour la sauvegarde) ; après, même
+   restauration qu'un échec (étape 6).
 
 **Git et changelog** : `main` toujours publiable, branches + PR, CI verte obligatoire, Conventional
 Commits, `CHANGELOG.md` manuel avec une section « Migration » par release (release-please si le
