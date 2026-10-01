@@ -1,0 +1,34 @@
+// Vue provisoire (écart validé n° 5) : remplacée au plan 4 par le portage du design.
+import { useEffect } from 'react';
+import type { Client } from '../jmap/client';
+import { startPush } from '../jmap/push';
+import { useStore, type Store } from '../jmap/store';
+import { t } from '../strings';
+
+export function Inbox({ store, client, onLogout }: { store: Store; client: Client; onLogout: () => void }) {
+  const s = useStore(store);
+  useEffect(() => {
+    void store.load();
+    const push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
+    return () => push.stop();
+  }, [store, client]);
+  const unread = s.mailboxes.find((m) => m.role === 'inbox')?.unreadEmails ?? 0;
+  return (
+    <main style={{ padding: 24, maxWidth: 760, margin: '0 auto' }}>
+      <header style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <h1 style={{ flex: 1 }}>{t.inbox.title}</h1>
+        <button type="button" className="btn-soft" onClick={onLogout}>{t.inbox.logout}</button>
+      </header>
+      <p aria-live="polite">{s.status === 'ready' ? t.inbox.unread(unread) : s.status === 'error' ? t.inbox.error : t.inbox.loading}</p>
+      {s.status === 'error' && <button type="button" className="btn-soft" onClick={() => void store.load()}>{t.inbox.retry}</button>}
+      {s.status === 'ready' && s.inbox.length === 0 && <p>{t.inbox.empty}</p>}
+      <ul aria-label={t.inbox.list}>
+        {s.inbox.map((e) => (
+          <li key={e.id} style={{ fontWeight: e.keywords.$seen ? 400 : 600 }}>
+            {e.subject || t.inbox.noSubject} — {e.from?.[0]?.name ?? e.from?.[0]?.email ?? ''}
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
