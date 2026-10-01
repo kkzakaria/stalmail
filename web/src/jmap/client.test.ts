@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { createClient, JmapError, localize, result, type Invocation } from './client';
+
+const ORIGIN = 'https://mail.a.fr:8444';
+const SESSION = {
+  apiUrl: 'https://mail.a.fr/jmap/',
+  eventSourceUrl: 'https://mail.a.fr/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}',
+  downloadUrl: 'https://mail.a.fr/jmap/download/{accountId}/{blobId}/{name}?accept={type}',
+  uploadUrl: 'https://mail.a.fr/jmap/upload/{accountId}/',
+  primaryAccounts: { 'urn:ietf:params:jmap:mail': 'acc1' },
+  username: 'alice@a.fr',
+};
+function authStub(tokens: (string | null)[], refreshOk = true) {
+  let refreshes = 0;
+  return {
+    getAccessToken: async () => tokens.shift() ?? null,
+    handleUnauthorized: async () => (refreshes++, refreshOk),
+    refreshes: () => refreshes,
+  };
+}
+function server(handler: (url: string, init: RequestInit) => Response) {
+  const seen: { url: string; auth: string | null; body?: unknown }[] = [];
+  const fetch = (async (url: string, init: RequestInit = {}) => {
+    seen.push({ url, auth: new Headers(init.headers).get('Authorization'), body: init.body ? JSON.parse(String(init.body)) : undefined });
+    return handler(url, init);
+  }) as unknown as typeof globalThis.fetch;
+  return { fetch, seen };
+}
+const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
+
+describe('localize', () => {
+  it('garde chemin, gabarits et requête, et vise l’origine du webmail (avec son port)', () => {
+    expect(localize(SESSION.downloadUrl, ORIGIN)).toBe('https://mail.a.fr:8444/jmap/download/{accountId}/{blobId}/{name}?accept={type}');
+    expect(localize(SESSION.eventSourceUrl, ORIGIN)).toBe('https://mail.a.fr:8444/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}');
+  });
+});
+
+describe('request', () => {
+  it('charge la session une fois, ajoute accountId et le Bearer', async () => {
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : json({ methodResponses: [['Mailbox/get', { list: [] }, 'm']] })));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T']), fetch: s.fetch });
+    await c.request([['Mailbox/get', { ids: null }, 'm']]);
+    await c.request([['Mailbox/get', { ids: null }, 'm']]);
+    expect(s.seen.filter((x) => x.url.endsWith('/.well-known/jmap'))).toHaveLength(1);
+    const call = s.seen.find((x) => x.url === `${ORIGIN}/jmap/`)!;
+    expect(call.auth).toBe('Bearer T');
+    expect((call.body as { methodCalls: Invocation[] }).methodCalls[0][1]).toEqual({ accountId: 'acc1', ids: null });
+    expect(c.session()!.username).toBe('alice@a.fr');
+  });
+
+  it('sur 401 : un renouvellement puis rejeu avec le nouveau token', async () => {
+    let first = true;
+    const s = server((url) => {
+      if (url.endsWith('/.well-known/jmap')) return json(SESSION);
+      if (first) { first = false; return json({}, 401); }
+      return json({ methodResponses: [] });
+    });
+    const auth = authStub(['T1', 'T1', 'T2']);
+    const c = createClient({ origin: ORIGIN, auth, fetch: s.fetch });
+    await c.request([]);
+    expect(auth.refreshes()).toBe(1);
+    expect(s.seen.at(-1)!.auth).toBe('Bearer T2');
+  });
+
+  it('401 persistant : une seule tentative de renouvellement puis JmapError unauthenticated', async () => {
+    const s = server(() => json({}, 401));
+    const auth = authStub(['T', 'T', 'T', 'T']);
+    const c = createClient({ origin: ORIGIN, auth, fetch: s.fetch });
+    await expect(c.loadSession()).rejects.toMatchObject({ type: 'unauthenticated' });
+    expect(auth.refreshes()).toBe(1);
+  });
+
+  it('pas de token : JmapError unauthenticated sans appel réseau', async () => {
+    const s = server(() => json({}));
+    const c = createClient({ origin: ORIGIN, auth: authStub([null]), fetch: s.fetch });
+    await expect(c.loadSession()).rejects.toBeInstanceOf(JmapError);
+    expect(s.seen).toHaveLength(0);
+  });
+});
+
+describe('result', () => {
+  it('renvoie les arguments de la réponse ou lève l’erreur JMAP', () => {
+    const r: Invocation[] = [['Email/get', { list: [1] }, 'g'], ['error', { type: 'cannotCalculateChanges' }, 'c']];
+    expect(result<{ list: number[] }>(r, 'g').list).toEqual([1]);
+    expect(() => result(r, 'c')).toThrow(expect.objectContaining({ type: 'cannotCalculateChanges' }));
+  });
+});
