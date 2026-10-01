@@ -341,6 +341,7 @@ provision() {
       '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}}' \
     | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
   if [[ $TLS_MODE != internal ]]; then provision_acme "$domain_id"; fi
+  provision_relay
 }
 
 oauth_login_ok() {
@@ -356,6 +357,32 @@ oauth_login_ok() {
   [[ $(C=$code V=$verifier R=$redirect jq -rn '"grant_type=authorization_code&client_id=stalmail-web"
         + "&code=\(env.C | @uri)&code_verifier=\(env.V)&redirect_uri=\(env.R | @uri)"' \
       | curl -s -o /dev/null -w '%{http_code}' --data @- "$API_URL/auth/token") == 200 ]]
+}
+
+provision_relay() {
+  local route_id route body target
+  route_id=$(jq -cn '[["x:MtaRoute/get", {ids: null, properties: ["name"]}, "g"]]' | stalwart_api \
+    | jq -r '[.methodResponses[0][1].list[] | select(.name == "relay") | .id][0] // empty')
+  if [[ -n $route_id ]]; then
+    jq -cn --arg i "$route_id" '[["x:MtaRoute/set", {destroy: [$i]}, "d"]]' | stalwart_api >/dev/null
+  fi
+  if [[ -n $RELAY_HOST ]]; then
+    body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{"@type": "Relay", name: "relay",
+        address: env.H, port: (env.P | tonumber), protocol: "smtp", implicitTls: (env.P == "465"), allowInvalidCerts: false}
+      + (if env.U == "" then {authSecret: {"@type": "None"}}
+         else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
+    printf '%s' "$body" | jq -c '[["x:MtaRoute/set", {create: {r: .}}, "c"]]' | stalwart_api >/dev/null
+    target="'relay'"
+    info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
+  else
+    target="'mx'"
+  fi
+  route=$(jq -cn '[["x:MtaOutboundStrategy/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
+    | jq -c '.methodResponses[0][1].list[0].route')
+  if [[ $(jq -r '.else' <<<"$route") != "$target" ]]; then
+    jq -c --arg t "$target" '.else = $t | [["x:MtaOutboundStrategy/set", {update: {singleton: {route: .}}}, "u"]]' \
+      <<<"$route" | stalwart_api >/dev/null
+  fi
 }
 
 print_dns() {
@@ -378,6 +405,51 @@ print_summary() {
   fi
 }
 
+probe_port25() {
+  if timeout 5 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null; then echo ok; else echo closed; fi
+}
+public_ip() { curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; }
+resolve_a() { getent ahostsv4 "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'; }
+resolve_ptr() { getent hosts "$1" 2>/dev/null | awk 'NR == 1 { print $2 }'; }
+
+deliverability() {
+  local ip port25 ptr="" k
+  ip=${PUBLIC_IP:-$(public_ip)}
+  port25=$(probe_port25)
+  [[ -z $ip ]] || ptr=$(resolve_ptr "$ip")
+  info ""
+  info "Diagnostic de délivrabilité :"
+  deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
+  if [[ $port25 == closed && -z $RELAY_HOST && -t 0 ]]; then
+    read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
+    [[ -n $RELAY_HOST ]] || return 0
+    read -r -p "Port du relais [587] : " RELAY_PORT
+    RELAY_PORT=${RELAY_PORT:-587}
+    read -r -p "Identifiant du relais : " RELAY_USER
+    read -r -s -p "Mot de passe du relais : " RELAY_PASS
+    echo
+    for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do env_set "$k" "${!k}"; done
+    API_AUTH=$STALWART_ADMIN provision_relay
+  fi
+}
+
+cert_expiry() {
+  local end
+  end=$(openssl s_client -connect "127.0.0.1:$2" -servername "$MAIL_HOSTNAME" </dev/null 2>/dev/null \
+    | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+  info "Certificat $1 : ${end:-indisponible}"
+}
+
+cmd_status() {
+  load_env
+  compose ps
+  info ""
+  df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
+  cert_expiry "du webmail" "$WEBMAIL_PORT"
+  cert_expiry "de Stalwart (admin, IMAP, SMTP)" "$ADMIN_PORT"
+  if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
+}
+
 cmd_install() {
   check_deps
   configure_env
@@ -390,6 +462,7 @@ cmd_install() {
   load_env
   provision
   print_dns
+  if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
   print_summary
 }
 
@@ -400,6 +473,7 @@ main() {
   cd "$STALMAIL_DIR"
   case ${1:-install} in
     install) cmd_install ;;
+    status) cmd_status ;;
     *) die "usage : $0 [install|status|backup|upgrade <version>]" ;;
   esac
 }
