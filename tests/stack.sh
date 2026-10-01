@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016  # les $1/$c des bash -c sont volontairement évalués par le sous-shell
+# Test de la pile compose sans install.sh : routage Caddy, en-têtes, redirections, port non standard.
+# Détruit le projet compose « stalmail-stack ».
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+P=stalmail-stack
+ENVF=$(mktemp)
+cat >"$ENVF" <<'ENV'
+STALMAIL_VERSION='0.0.0-stack'
+MAIL_HOSTNAME='localhost'
+WEBMAIL_PORT='8444'
+ADMIN_PORT='8445'
+STALWART_API_PORT='18081'
+TLS_MODE='internal'
+ADMIN_EMAIL='alice@example.test'
+ACME_DIRECTORY='https://acme-staging-v02.api.letsencrypt.org/directory'
+STALWART_RECOVERY_ADMIN='admin:stack-test'
+ENV
+dc() { docker compose -p "$P" --env-file "$ENVF" "$@"; }
+cleanup() { dc down -v --remove-orphans >/dev/null 2>&1 || true; rm -f "$ENVF"; }
+trap cleanup EXIT
+
+PASS=0 FAIL=0
+t() { local name=$1; shift; if "$@"; then echo "ok - $name"; PASS=$((PASS + 1)); else echo "not ok - $name"; FAIL=$((FAIL + 1)); fi; }
+hdr() { curl -sk -D - -o /dev/null "$1" | tr -d '\r'; }
+
+dc config --quiet
+dc up -d --build --wait >/dev/null
+
+t "SPA : / en 200" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/)" = 200
+t "SPA : route profonde servie par index.html" \
+  bash -c 'curl -sk https://localhost:8444/mail/inbox | grep -q "stalmail"'
+t "CSP stricte" bash -c 'grep -qi "^content-security-policy: default-src .self.; script-src .self.;" <<<"$1"' _ "$(hdr https://localhost:8444/)"
+t "Referrer-Policy no-referrer" bash -c 'grep -qi "^referrer-policy: no-referrer" <<<"$1"' _ "$(hdr https://localhost:8444/)"
+t "index.html en no-cache (route profonde)" bash -c 'grep -qi "^cache-control: no-cache" <<<"$1"' _ "$(hdr https://localhost:8444/mail/inbox)"
+t "assets en immutable" bash -c 'grep -qi "^cache-control: public, max-age=31536000, immutable" <<<"$1"' _ "$(hdr https://localhost:8444/assets/app.css)"
+t "/.well-known/jmap relayé à Stalwart (307 vers /jmap/session)" \
+  bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/jmap)"
+t "/api/auth relayé à Stalwart (pas le fallback SPA)" \
+  bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{}" https://localhost:8444/api/auth); [[ $c != 200 ]]'
+t "HTTP → HTTPS avec le port 8444" \
+  test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/boite?x=1)" = "308 https://localhost:8444/boite?x=1"
+t "challenge ACME relayé à Stalwart (pas de redirection)" \
+  bash -c 'c=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/.well-known/acme-challenge/test); [[ $c != 308 ]]'
+t "API Stalwart sur 127.0.0.1:18081 seulement" \
+  bash -c 'docker port '"$P"'-stalwart-1 8080/tcp | grep -qx "127.0.0.1:18081"'
+t "port 8080 de Stalwart non publié publiquement" \
+  bash -c '! docker port '"$P"'-stalwart-1 8080/tcp | grep -q "0.0.0.0"'
+
+echo "# $PASS ok, $FAIL échec(s)"
+((FAIL == 0))
