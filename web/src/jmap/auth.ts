@@ -4,6 +4,7 @@
 export const CLIENT_ID = 'stalmail-web';
 export const REFRESH_KEY = 'stalmail.refresh';
 const RETRY_MS = 30_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export type LoginResult =
   | { kind: 'ok' }
@@ -42,6 +43,7 @@ export function createAuth(deps: AuthDeps) {
   let access: { token: string; expiresAt: number } | null = null;
   let timer: unknown = null;
   let refreshing: Promise<boolean> | null = null;
+  let generation = 0; // incrémentée par clearSession : une réponse d'une génération révolue est ignorée
   const listeners = new Set<() => void>();
   const emit = () => listeners.forEach((l) => l());
 
@@ -50,15 +52,18 @@ export function createAuth(deps: AuthDeps) {
     timer = setTimer(() => void refresh(), Math.max(0, ms));
   }
 
-  function clearSession() {
+  function clearSession(onlyIfToken?: string) {
+    generation++;
     if (timer !== null) clearTimer(timer);
     timer = null;
     access = null;
-    storage.removeItem(REFRESH_KEY);
+    // après un refus, ne pas effacer un token qu'un autre onglet vient d'écrire
+    if (onlyIfToken === undefined || storage.getItem(REFRESH_KEY) === onlyIfToken) storage.removeItem(REFRESH_KEY);
     emit();
   }
 
-  async function tokenRequest(params: Record<string, string>): Promise<'ok' | 'denied' | 'error'> {
+  async function tokenRequest(params: Record<string, string>): Promise<'ok' | 'denied' | 'error' | 'stale'> {
+    const gen = generation;
     let res: Response;
     try {
       res = await http(`${deps.origin}/auth/token`, {
@@ -70,10 +75,13 @@ export function createAuth(deps: AuthDeps) {
       return 'error';
     }
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || typeof body.access_token !== 'string') return res.status >= 400 && res.status < 500 ? 'denied' : 'error';
-    access = { token: body.access_token, expiresAt: now() + body.expires_in * 1000 };
+    if (gen !== generation) return 'stale';
+    // seuls 400/401 sont un refus ; 429, 408, 404 (proxy en mise à jour)… sont transitoires
+    if (!res.ok || typeof body.access_token !== 'string') return res.status === 400 || res.status === 401 ? 'denied' : 'error';
+    const ttl = Number.isFinite(body.expires_in) && body.expires_in > 0 ? body.expires_in : 3600;
+    access = { token: body.access_token, expiresAt: now() + ttl * 1000 };
     if (typeof body.refresh_token === 'string') storage.setItem(REFRESH_KEY, body.refresh_token);
-    schedule((body.expires_in - 60) * 1000);
+    schedule(Math.min(Math.max(ttl - 60, ttl / 2) * 1000, MAX_TIMER_MS));
     emit();
     return 'ok';
   }
@@ -86,7 +94,7 @@ export function createAuth(deps: AuthDeps) {
         return false;
       }
       const r = await tokenRequest({ grant_type: 'refresh_token', refresh_token: stored });
-      if (r === 'denied') clearSession();
+      if (r === 'denied') clearSession(stored);
       if (r === 'error') schedule(RETRY_MS);
       return r === 'ok';
     })().finally(() => {
@@ -97,14 +105,16 @@ export function createAuth(deps: AuthDeps) {
 
   async function login(email: string, password: string): Promise<LoginResult> {
     const { verifier, challenge } = await pkcePair();
+    let secret: string | null = password; // libéré dès que le code est obtenu (spec §5.5)
     const attempt = async (mfaToken?: string): Promise<LoginResult> => {
+      if (secret === null) return { kind: 'error', message: 'expired' };
       let res: Response;
       try {
         res = await http(`${deps.origin}/api/auth`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            type: 'authCode', accountName: email, accountSecret: password, mfaToken,
+            type: 'authCode', accountName: email, accountSecret: secret, mfaToken,
             clientId: CLIENT_ID, redirectUri, codeChallenge: challenge, codeChallengeMethod: 'S256',
           }),
         });
@@ -119,6 +129,8 @@ export function createAuth(deps: AuthDeps) {
         case 'failure':
           return { kind: 'invalid' };
         case 'authenticated': {
+          secret = null;
+          if (typeof body.client_code !== 'string') return { kind: 'error', message: 'client_code' };
           const r = await tokenRequest({ grant_type: 'authorization_code', code: body.client_code, code_verifier: verifier, redirect_uri: redirectUri });
           return r === 'ok' ? { kind: 'ok' } : { kind: 'error', message: r };
         }
@@ -133,13 +145,13 @@ export function createAuth(deps: AuthDeps) {
     login,
     async getAccessToken(): Promise<string | null> {
       if (access && access.expiresAt - now() > 30_000) return access.token;
-      return (await refresh()) ? access!.token : null;
+      return (await refresh()) ? (access?.token ?? null) : null;
     },
     handleUnauthorized(): Promise<boolean> {
-      access = null;
+      if (access) access.expiresAt = 0; // forcer le renouvellement sans se déconnecter si le réseau échoue
       return refresh();
     },
-    logout: clearSession,
+    logout: () => clearSession(),
     isAuthenticated: () => access !== null,
     hasStoredSession: () => storage.getItem(REFRESH_KEY) !== null,
     subscribe(listener: () => void) {
