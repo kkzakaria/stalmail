@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Tests des fonctions pures d'install.sh. Usage : bash tests/unit.sh
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck disable=SC1091  # source=../install.sh : source suivi sans -x
+source "$ROOT/install.sh"
+set +e
+
+PASS=0 FAIL=0
+t() {
+  local name=$1; shift
+  if "$@"; then echo "ok - $name"; PASS=$((PASS + 1)); else echo "not ok - $name"; FAIL=$((FAIL + 1)); fi
+}
+eq() { [[ $1 == "$2" ]] || { printf '    obtenu : %q\n    attendu : %q\n' "$1" "$2"; return 1; }; }
+
+# derive_domain
+t "derive_domain retire le premier label" eq "$(derive_domain mail.exemple.fr)" "exemple.fr"
+t "derive_domain garde un domaine à 2 labels" eq "$(derive_domain exemple.fr)" "exemple.fr"
+t "derive_domain garde localhost" eq "$(derive_domain localhost)" "localhost"
+
+# validate_admin_email
+t "email valide sur le domaine" validate_admin_email alice@exemple.fr exemple.fr
+t "email refusé hors domaine" eq "$(validate_admin_email alice@autre.fr exemple.fr; echo "rc=$?")" \
+  "ADMIN_EMAIL doit être sur le domaine exemple.fr (reçu : alice@autre.fr)
+rc=1"
+t "partie locale admin refusée" eq "$(validate_admin_email Admin@exemple.fr exemple.fr >/dev/null; echo $?)" "1"
+t "email mal formé refusé" eq "$(validate_admin_email pas-un-email exemple.fr >/dev/null; echo $?)" "1"
+
+# webmail_origin
+t "origine sans :443" eq "$(webmail_origin mail.a.fr 443)" "https://mail.a.fr"
+t "origine avec port non standard" eq "$(webmail_origin mail.a.fr 8444)" "https://mail.a.fr:8444"
+
+# env_set / env_get (Review Focus : caractères spéciaux)
+tmpd=$(mktemp -d); f="$tmpd/.env"
+# shellcheck disable=SC2016
+env_set RELAY_PASS 'p$a ss#1 "q"' "$f"
+env_set B x "$f"
+# shellcheck disable=SC2016
+env_set RELAY_PASS 'nouveau $HOME' "$f"
+# shellcheck disable=SC2016
+t "env_get restitue la valeur littérale" eq "$(env_get RELAY_PASS "$f")" 'nouveau $HOME'
+t "env_set remplace sans dupliquer" eq "$(grep -c '^RELAY_PASS=' "$f")" "1"
+t "env_set conserve les autres clés" eq "$(env_get B "$f")" "x"
+t "env_get d'une clé absente est vide" eq "$(env_get ABSENTE "$f")" ""
+t ".env en 0600" eq "$(stat -c %a "$f")" "600"
+t "apostrophe refusée" eq "$( (env_set X "l'eau" "$f") 2>&1; echo "rc=$?")" \
+  "Erreur : valeur de X invalide : l'apostrophe n'est pas autorisée
+rc=1"
+# shellcheck disable=SC2016
+t "Compose lit la valeur littéralement" eq \
+  "$(printf 'services:\n  t:\n    image: alpine\n    environment:\n      P: ${RELAY_PASS}\n' >"$tmpd/c.yml"
+     docker compose -f "$tmpd/c.yml" --env-file "$f" config --format json | jq -r '.services.t.environment.P')" \
+  'nouveau $HOME'
+rm -rf "$tmpd"
+
+# filter_dns_zone (fixture réelle du spike)
+zone=$(filter_dns_zone <"$ROOT/spikes/evidence/zone.txt")
+t "DNS : 6 enregistrements retenus" eq "$(wc -l <<<"$zone")" "6"
+t "DNS : MX" eq "$(awk '$2 == "MX" {print $3, $4}' <<<"$zone")" "10 mail.example.test."
+t "DNS : 2 SPF" eq "$(grep -c '"v=spf1' <<<"$zone")" "2"
+t "DNS : 2 DKIM" eq "$(grep -c '"v=DKIM1' <<<"$zone")" "2"
+t "DNS : DMARC" eq "$(grep -c '"v=DMARC1' <<<"$zone")" "1"
+# shellcheck disable=SC2016
+t "DNS : DKIM RSA recollé sur une ligne sans espace parasite" \
+  bash -c 'grep "k=rsa" <<<"$1" | grep -qE "p=[A-Za-z0-9+/=]{300,}\"$"' _ "$zone"
+t "DNS : ni SRV, ni MTA-STS, ni CNAME" eq "$(grep -cE ' (SRV|CNAME) |STSv1|TLSRPT' <<<"$zone")" "0"
+
+# versions
+t "version Stalwart lue dans un compose" eq \
+  "$(printf '    image: stalwartlabs/stalwart:v0.16.24@sha256:abc\n' | stalwart_version_in)" "v0.16.24"
+t "minor_of" eq "$(minor_of v0.16.24)" "0.16"
+t "upgrade Stalwart même mineure autorisé" stalwart_upgrade_allowed v0.16.24 v0.16.30
+t "upgrade Stalwart +1 mineure autorisé" stalwart_upgrade_allowed v0.16.24 v0.17.0
+t "upgrade Stalwart +2 mineures refusé" eq "$(stalwart_upgrade_allowed v0.16.24 v0.18.0; echo $?)" "1"
+t "retour arrière de mineure refusé" eq "$(stalwart_upgrade_allowed v0.16.24 v0.15.9; echo $?)" "1"
+
+cl=$(mktemp)
+cat >"$cl" <<'MD'
+# Changelog
+## [Unreleased]
+- en cours
+## [0.3.0] - 2026-12-01
+### Migration
+- trois
+## [0.2.0] - 2026-11-01
+### Migration
+- deux
+## [0.1.0] - 2026-10-01
+- un
+MD
+t "changelog_between exclut FROM, inclut TO" eq "$(changelog_between "$cl" 0.1.0 0.3.0 | grep -c '^## ')" "2"
+t "changelog_between ignore Unreleased" eq "$(changelog_between "$cl" 0.1.0 0.3.0 | grep -c Unreleased)" "0"
+t "changelog_between même version : vide" eq "$(changelog_between "$cl" 0.2.0 0.2.0)" ""
+rm -f "$cl"
+
+# deliverability_report
+out=$(deliverability_report ok 1.2.3.4 1.2.3.4 mail.a.fr. mail.a.fr 2>&1)
+t "délivrabilité OK : 3 coches" eq "$(grep -c '✓' <<<"$out")" "3"
+out=$(deliverability_report closed 1.2.3.4 5.6.7.8 "" mail.a.fr 2>&1)
+# shellcheck disable=SC2016
+t "port 25 fermé signalé avec le relais" bash -c 'grep -q "Port 25 sortant bloqué" <<<"$1" && grep -q RELAY_HOST <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "A incohérent signalé" bash -c 'grep -q "5.6.7.8" <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "PTR absent signalé" bash -c 'grep -q "reverse DNS" <<<"$1"' _ "$out"
+
+echo "# $PASS ok, $FAIL échec(s)"
+((FAIL == 0))
