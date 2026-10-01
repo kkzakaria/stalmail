@@ -44,6 +44,17 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 
 Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expungeTrashAfter`, réglable dans l'administration).
 
+## Développement
+
+```bash
+./scripts/dev-stalwart.sh              # Stalwart local (Docker) : comptes et client OAuth de dev
+cd web && npm install && npm run dev   # http://localhost:5173
+```
+
+Comptes de dev : `alice@example.test` / `alice-dev-password` ; `totp@example.test` / `totp-dev-password` avec 2FA (secret TOTP `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`). Réservés au dev.
+
+Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright contre une vraie installation en localhost, plusieurs minutes) ; `bash tests/unit.sh`, `bash tests/stack.sh`, `bash tests/e2e-install.sh` pour `install.sh` et la pile. Playwright demande les dépendances système de Chromium : `cd web && sudo npx playwright install-deps chromium`.
+
 ## Récupération
 
 **Mot de passe administrateur perdu, ou installation interrompue pendant l'initialisation de Stalwart :**
