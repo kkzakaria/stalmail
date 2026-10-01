@@ -573,7 +573,8 @@ cmd_backup() {
 # Variables de cmd_upgrade (portée dynamique) : aussi appelée par son trap INT/TERM.
 rollback_upgrade() {
   local manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
-  trap - INT TERM
+  # Interruptible (pas SIG_IGN, hérité par les enfants) mais toujours avec la consigne de récupération.
+  trap 'trap - INT TERM; die "$manual"' INT TERM
   warn "échec de la mise à jour : restauration de $archive"
   compose down >/dev/null 2>&1 || true
   git checkout -q "$prev_ref" || die "$manual"

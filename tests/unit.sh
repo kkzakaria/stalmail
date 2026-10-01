@@ -242,6 +242,16 @@ t "INT pendant la sauvegarde de upgrade : retour au commit précédent" bash -c 
   ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_upgrade 2.0.0 ) >/dev/null 2>&1
   tail -n 1 "$calls" | grep -q "^git checkout -q main$"'
 
+# Second Ctrl-C pendant le retour arrière : consigne d'intervention manuelle avec l'archive
+# shellcheck disable=SC2016
+t "INT pendant le retour arrière : consigne d'intervention manuelle" bash -c '
+  source ./install.sh; set +e
+  archive=backups/x.tar.gz prev_ref=main cur=1.0.0
+  compose() { :; }; git() { :; }
+  restore_backup() { kill -INT "$BASHPID"; sleep 1; }
+  out=$( ( rollback_upgrade ) 2>&1 )
+  [[ $out == *"intervention manuelle"* && $out == *backups/x.tar.gz* ]]'
+
 # make_netrc refuse un identifiant contenant un espace (le format netrc le couperait)
 # shellcheck disable=SC2016
 t "make_netrc : espace refusé" bash -c 'source ./install.sh; set +e; out=$( make_netrc "admin@a.fr:mot de passe" 2>&1 ); [[ $out == *espace* ]]'
