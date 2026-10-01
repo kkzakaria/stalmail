@@ -121,12 +121,285 @@ deliverability_report() {
   fi
 }
 
+# ---------- Environnement et Docker ----------
+
+ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PASSWORD WEBMAIL_PORT ADMIN_PORT
+  STALWART_API_PORT TLS_MODE ACME_DIRECTORY RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS
+  STALWART_ADMIN STALWART_RECOVERY_ADMIN)
+BOOTSTRAP_RESPONSE=.bootstrap-response.json
+
+compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" "$@"; }
+
+load_env() {
+  local k
+  for k in "${ENV_KEYS[@]}"; do printf -v "$k" '%s' "$(env_get "$k")"; done
+  API_URL="http://127.0.0.1:${STALWART_API_PORT:-18080}"
+}
+
+gen_secret() { openssl rand -hex 16; }
+
+# ask VAR "question" [défaut] : environnement, puis .env, puis question (ou défaut en non interactif).
+ask() {
+  local var=$1 question=$2 def=${3:-} val
+  val=${!var:-$(env_get "$var")}
+  if [[ -z $val ]]; then
+    if [[ -t 0 ]]; then read -r -p "$question${def:+ [$def]} : " val; fi
+    val=${val:-$def}
+  fi
+  [[ -n $val ]] || die "$var est requis (en mode non interactif, exportez $var)"
+  printf -v "$var" '%s' "$val"
+}
+
+# N'écrit la clé que si elle est absente de .env ; la variable d'environnement du même nom a priorité.
+set_default() {
+  local key=$1 val=$2
+  if ! grep -qE "^${key}=" "$ENV_FILE" 2>/dev/null; then env_set "$key" "${!key:-$val}"; fi
+}
+
+confirm() {
+  [[ ${STALMAIL_ASSUME_YES:-} == 1 ]] && return 0
+  [[ -t 0 ]] || die "confirmation requise (STALMAIL_ASSUME_YES=1 en mode non interactif)"
+  local r
+  read -r -p "$1 [o/N] " r
+  [[ $r == [oOyY]* ]] || die "annulé"
+}
+
+check_deps() {
+  local c
+  for c in docker curl jq openssl awk; do
+    command -v "$c" >/dev/null || die "commande manquante : $c (Debian/Ubuntu : sudo apt install $c)"
+  done
+  docker compose version >/dev/null 2>&1 || die "Docker Compose v2 est requis (commande « docker compose »)"
+}
+
+check_ports_disk() {
+  local p free
+  if [[ -z $(compose ps -q 2>/dev/null) ]] && command -v ss >/dev/null; then
+    for p in 25 465 993 4190 80 "$WEBMAIL_PORT" "$ADMIN_PORT"; do
+      if ss -Hltn "sport = :$p" | grep -q .; then die "le port $p est déjà utilisé sur cette machine"; fi
+    done
+  fi
+  free=$(df -Pk . | awk 'NR == 2 { print $4 }')
+  ((free > 2 * 1024 * 1024)) || warn "moins de 2 Go d'espace disque libre"
+}
+
+configure_env() {
+  local k err
+  ask MAIL_HOSTNAME "Nom d'hôte du serveur mail (ex. mail.exemple.fr)"
+  ask MAIL_DOMAIN "Domaine des adresses e-mail" "$(derive_domain "$MAIL_HOSTNAME")"
+  ask ADMIN_EMAIL "Adresse du premier utilisateur" "moi@$MAIL_DOMAIN"
+  err=$(validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN") || die "$err"
+  for k in MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL; do env_set "$k" "${!k}"; done
+  set_default STALMAIL_VERSION "$(cat VERSION)"
+  set_default WEBMAIL_PORT 443
+  set_default ADMIN_PORT 8443
+  set_default STALWART_API_PORT 18080
+  if [[ $MAIL_HOSTNAME == localhost ]]; then set_default TLS_MODE internal; else set_default TLS_MODE auto; fi
+  set_default ACME_DIRECTORY https://acme-v02.api.letsencrypt.org/directory
+  set_default ADMIN_EMAIL_PASSWORD "$(gen_secret)"
+  # Relais : une variable d'environnement non vide remplace la valeur de .env (ajout ou changement de relais).
+  for k in RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS; do
+    if [[ -n ${!k:-} ]]; then env_set "$k" "${!k}"; fi
+  done
+  set_default RELAY_HOST ""
+  set_default RELAY_PORT 587
+  set_default RELAY_USER ""
+  set_default RELAY_PASS ""
+  set_default STALWART_ADMIN ""
+  if [[ -z $(env_get STALWART_ADMIN) ]]; then set_default STALWART_RECOVERY_ADMIN "admin:$(gen_secret)"; fi
+  chmod 600 "$ENV_FILE"
+}
+
+wait_http() {
+  for _ in $(seq 60); do
+    if curl -s -o /dev/null "$1"; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+# ---------- API Stalwart (secrets jamais en argument de processus) ----------
+
+make_netrc() {
+  local f
+  f=$(mktemp); TMPFILES+=("$f")
+  printf 'machine 127.0.0.1 login %s password %s\n' "${1%%:*}" "${1#*:}" >"$f"
+  printf '%s\n' "$f"
+}
+
+stalwart_api() {
+  local netrc resp code
+  netrc=$(make_netrc "${API_AUTH:?API_AUTH non défini}")
+  resp=$(jq -c '{using: ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], methodCalls: .}' \
+    | curl -sS --netrc-file "$netrc" -H 'Content-Type: application/json' --data @- \
+      -w '\n%{http_code}' "$API_URL/jmap/") || return 1
+  code=${resp##*$'\n'}
+  resp=${resp%$'\n'*}
+  [[ $code == 200 ]] || { warn "API Stalwart : HTTP $code"; return 1; }
+  if jq -e 'any(.methodResponses[]; .[0] == "error")' <<<"$resp" >/dev/null; then
+    warn "API Stalwart : $resp"; return 1
+  fi
+  printf '%s\n' "$resp"
+}
+
+auth_status() {
+  curl -s -o /dev/null -w '%{http_code}' --netrc-file "$(make_netrc "$1")" "$API_URL/jmap/session"
+}
+
+# ---------- Bootstrap (spec §4.5.5, ordre imposé) ----------
+
+bootstrap_request() {
+  API_AUTH=$STALWART_RECOVERY_ADMIN
+  : >"$BOOTSTRAP_RESPONSE" # umask 077 : 0600, créé avant l'appel
+  HOST=$MAIL_HOSTNAME DOM=$MAIL_DOMAIN jq -cn '[["x:Bootstrap/set",
+      {update: {singleton: {serverHostname: env.HOST, defaultDomain: env.DOM, requestTlsCertificate: false}}}, "b"]]' \
+    | stalwart_api >"$BOOTSTRAP_RESPONSE"
+}
+
+bootstrap_finalize() {
+  local admin old=$STALWART_RECOVERY_ADMIN
+  admin=$(jq -re '.methodResponses[0][1].updated.singleton | select(.username and .secret)
+      | "\(.username):\(.secret)"' "$BOOTSTRAP_RESPONSE") || die "réponse de bootstrap illisible : $BOOTSTRAP_RESPONSE"
+  env_set STALWART_ADMIN "$admin"
+  env_set STALWART_RECOVERY_ADMIN ""
+  compose up -d --force-recreate --wait stalwart >/dev/null
+  for _ in $(seq 30); do [[ $(auth_status "$admin") == 200 ]] && break; sleep 2; done
+  [[ $(auth_status "$admin") == 200 ]] || die "l'administrateur permanent n'est pas accepté par Stalwart"
+  if [[ -n $old && $(auth_status "$old") != 401 ]]; then die "l'administrateur de secours est toujours actif"; fi
+  rm -f "$BOOTSTRAP_RESPONSE"
+  info "Administrateur Stalwart : ${admin%%:*}"
+  info "Mot de passe (affiché une seule fois, conservé dans .env) : ${admin#*:}"
+}
+
+bootstrap_stalwart() {
+  if [[ -s $BOOTSTRAP_RESPONSE ]]; then
+    info "Reprise d'un bootstrap interrompu…"
+  elif [[ -n $STALWART_ADMIN ]]; then
+    return 0
+  else
+    info "Initialisation de Stalwart…"
+    bootstrap_request || die "le bootstrap de Stalwart a échoué"
+  fi
+  bootstrap_finalize
+}
+
+# ---------- Provisionnement idempotent ----------
+
+# ensure OBJET FILTRE_JSON < objet_à_créer.json → id (message « OBJET : existe|créé » sur stderr)
+ensure() {
+  local obj=$1 filter=$2 create id
+  create=$(cat)
+  id=$(jq -cn --argjson f "$filter" --arg m "x:$obj/query" '[[$m, {filter: $f}, "q"]]' | stalwart_api \
+    | jq -r '.methodResponses[0][1].ids[0] // empty')
+  if [[ -n $id ]]; then info "  $obj : existe" >&2; printf '%s\n' "$id"; return 0; fi
+  id=$(printf '%s' "$create" | jq -c --arg m "x:$obj/set" '[[$m, {create: {n: .}}, "s"]]' | stalwart_api \
+    | jq -r '.methodResponses[0][1].created.n.id // empty')
+  [[ -n $id ]] || die "création impossible : $obj"
+  info "  $obj : créé" >&2
+  printf '%s\n' "$id"
+}
+
+provision_acme() {
+  local domain_id=$1 pid mode
+  pid=$(jq -cn '[["x:AcmeProvider/get", {ids: null}, "g"]]' | stalwart_api \
+    | jq -r --arg d "$ACME_DIRECTORY" '[.methodResponses[0][1].list[] | select(.directory == $d) | .id][0] // empty')
+  if [[ -z $pid ]]; then
+    pid=$(jq -cn --arg d "$ACME_DIRECTORY" --arg c "mailto:$ADMIN_EMAIL" \
+      '[["x:AcmeProvider/set", {create: {a: {directory: $d, challengeType: "Http01", contact: {($c): true}}}}, "s"]]' \
+      | stalwart_api | jq -r '.methodResponses[0][1].created.a.id // empty')
+    [[ -n $pid ]] || die "création impossible : AcmeProvider"
+    info "  AcmeProvider : créé" >&2
+  else
+    info "  AcmeProvider : existe" >&2
+  fi
+  mode=$(jq -cn --arg i "$domain_id" '[["x:Domain/get", {ids: [$i], properties: ["certificateManagement"]}, "g"]]' \
+    | stalwart_api | jq -r '.methodResponses[0][1].list[0].certificateManagement["@type"]')
+  if [[ $mode != Automatic ]]; then
+    jq -cn --arg i "$domain_id" --arg p "$pid" --arg h "$MAIL_HOSTNAME" '[["x:Domain/set", {update: {($i):
+        {certificateManagement: {"@type": "Automatic", acmeProviderId: $p, subjectAlternativeNames: {($h): true}}}}}, "s"]]' \
+      | stalwart_api >/dev/null
+    info "  Certificat de Stalwart : demandé à Let's Encrypt" >&2
+  fi
+}
+
+provision() {
+  local domain_id local_part=${ADMIN_EMAIL%@*} existed
+  API_AUTH=$STALWART_ADMIN
+  info "Configuration de Stalwart :"
+  domain_id=$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}' | ensure Domain "$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}')")
+  existed=$(jq -cn --arg n "$local_part" '[["x:Account/query", {filter: {name: $n}}, "q"]]' | stalwart_api \
+    | jq -r '.methodResponses[0][1].ids | length')
+  PASS=$ADMIN_EMAIL_PASSWORD jq -cn --arg n "$local_part" --arg d "$domain_id" '{"@type": "User", name: $n, domainId: $d,
+      credentials: {"0": {"@type": "Password", secret: env.PASS}},
+      aliases: {"0": {name: "postmaster", domainId: $d}, "1": {name: "abuse", domainId: $d}}}' \
+    | ensure Account "$(jq -cn --arg n "$local_part" '{name: $n}')" >/dev/null
+  [[ $existed == 0 ]] && USER_CREATED=1
+  jq -cn --arg o "$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")" \
+      '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}}' \
+    | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
+  if [[ $TLS_MODE != internal ]]; then provision_acme "$domain_id"; fi
+}
+
+oauth_login_ok() {
+  local verifier challenge redirect code
+  verifier=$(openssl rand -hex 32)
+  challenge=$(printf '%s' "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  redirect=$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")
+  code=$(EMAIL=$ADMIN_EMAIL PASS=$ADMIN_EMAIL_PASSWORD R=$redirect C=$challenge jq -cn '{type: "authCode",
+      accountName: env.EMAIL, accountSecret: env.PASS, clientId: "stalmail-web", redirectUri: env.R,
+      codeChallenge: env.C, codeChallengeMethod: "S256"}' \
+    | curl -sS -H 'Content-Type: application/json' --data @- "$API_URL/api/auth" | jq -r '.client_code // empty')
+  [[ -n $code ]] || return 1
+  [[ $(C=$code V=$verifier R=$redirect jq -rn '"grant_type=authorization_code&client_id=stalmail-web"
+        + "&code=\(env.C | @uri)&code_verifier=\(env.V)&redirect_uri=\(env.R | @uri)"' \
+      | curl -s -o /dev/null -w '%{http_code}' --data @- "$API_URL/auth/token") == 200 ]]
+}
+
+print_dns() {
+  local zone ip=127.0.0.1
+  [[ $MAIL_HOSTNAME == localhost ]] || ip=${PUBLIC_IP:-$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)}
+  info ""
+  info "Enregistrements DNS à créer chez votre fournisseur de domaine :"
+  zone=$(jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
+    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone)
+  printf '%s\n' "$zone"
+  # Stalwart n'émet le SPF de l'hôte que s'il est dans la zone du domaine : on le complète sinon.
+  grep -q "^$MAIL_HOSTNAME\. .*v=spf1" <<<"$zone" || printf '%-42s TXT  "v=spf1 a -all"\n' "$MAIL_HOSTNAME."
+  printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
+}
+
+print_summary() {
+  info ""
+  info "Webmail : $(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")"
+  info "Administration Stalwart : https://$MAIL_HOSTNAME:$ADMIN_PORT/admin"
+  if [[ ${USER_CREATED:-0} == 1 ]]; then
+    info "Premier utilisateur : $ADMIN_EMAIL"
+    info "Mot de passe (affiché une seule fois, conservé dans .env) : $ADMIN_EMAIL_PASSWORD"
+  fi
+}
+
+cmd_install() {
+  check_deps
+  configure_env
+  load_env
+  check_ports_disk
+  info "Construction et démarrage des conteneurs…"
+  compose up -d --build --wait >/dev/null
+  wait_http "$API_URL/.well-known/jmap" || die "Stalwart ne répond pas sur $API_URL"
+  bootstrap_stalwart
+  load_env
+  provision
+  print_dns
+  print_summary
+}
+
 # ---------- Point d'entrée ----------
 
 main() {
   STALMAIL_DIR=${STALMAIL_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
   cd "$STALMAIL_DIR"
   case ${1:-install} in
+    install) cmd_install ;;
     *) die "usage : $0 [install|status|backup|upgrade <version>]" ;;
   esac
 }

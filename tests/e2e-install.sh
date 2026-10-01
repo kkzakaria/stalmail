@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Test de bout en bout d'install.sh en mode localhost, dans une copie du dépôt.
+# shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
+# Détruit le projet compose « stalmail-e2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+W=$(mktemp -d)
+export COMPOSE_PROJECT_NAME=stalmail-e2e
+export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
+cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; rm -rf "$W"; }
+trap cleanup EXIT
+
+cp -a "$ROOT/." "$W/"
+cd "$W"
+rm -rf .env .bootstrap-response.json backups
+git add -A
+git -c user.name=e2e -c user.email=e2e@example.test commit -qm "e2e : instantané" --allow-empty
+docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1 || true
+
+PASS=0 FAIL=0
+t() { local name=$1; shift; if "$@"; then echo "ok - $name"; PASS=$((PASS + 1)); else echo "not ok - $name"; FAIL=$((FAIL + 1)); fi; }
+envv() { bash -c 'source ./install.sh; env_get "$1"' _ "$1"; }
+api() { bash -c 'source ./install.sh; load_env; API_AUTH=$STALWART_ADMIN stalwart_api'; }
+run() { local log=$1; shift; if ! "$@" >"$log" 2>&1; then echo "--- $log"; cat "$log"; return 1; fi; }
+
+# --- Installation initiale ---
+run out-install.txt ./install.sh
+t ".env en 0600" test "$(stat -c %a .env)" = 600
+t "admin de secours vidé dans .env" test -z "$(envv STALWART_RECOVERY_ADMIN)"
+t "admin permanent enregistré" test -n "$(envv STALWART_ADMIN)"
+t "réponse de bootstrap supprimée" test ! -e .bootstrap-response.json
+t "secret admin affiché une fois" test "$(grep -c '^Administrateur Stalwart' out-install.txt)" = 1
+t "compte alice avec alias abuse, postmaster" test "$(
+  echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"],["x:Account/get",{"#ids":{"resultOf":"q","name":"x:Account/query","path":"/ids"},"properties":["aliases"]},"g"]]' \
+    | api | jq -r '[.methodResponses[1][1].list[0].aliases[].name] | sort | join(",")')" = "abuse,postmaster"
+t "client OAuth stalmail-web (origine https://localhost)" test "$(
+  echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
+    | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
+t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
+t "DNS : 6 enregistrements + A" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 7
+t "webmail servi avec CSP" bash -c 'curl -sk -D - -o /dev/null https://localhost/ | grep -qi "^content-security-policy:"'
+t "admin Stalwart sur 8443" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:8443/admin); [[ $c =~ ^(200|30[0-9])$ ]]'
+
+# --- Idempotence (Review Focus) ---
+run out-rerun.txt ./install.sh
+t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
+t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
+
+# --- Reprise d'un bootstrap interrompu (Review Focus) ---
+docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1
+bash -c 'source ./install.sh; env_set STALWART_ADMIN ""; env_set STALWART_RECOVERY_ADMIN "admin:$(gen_secret)"'
+docker compose -p "$COMPOSE_PROJECT_NAME" up -d --wait >/dev/null 2>&1
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; bootstrap_request'
+t "réponse de bootstrap persistée en 0600" test "$(stat -c %a .bootstrap-response.json)" = 600
+run out-resume.txt ./install.sh
+t "reprise annoncée" grep -q "Reprise d'un bootstrap interrompu" out-resume.txt
+t "admin permanent accepté après reprise" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
+t "réponse de bootstrap supprimée après reprise" test ! -e .bootstrap-response.json
+
+echo "# $PASS ok, $FAIL échec(s)"
+((FAIL == 0))
