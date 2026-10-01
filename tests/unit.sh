@@ -172,5 +172,36 @@ t "relais interactif : apostrophe refusée avant toute écriture" relay_prompt_a
 # shellcheck disable=SC2016
 t "cert_expiry port fermé : indisponible, rc=0" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; MAIL_HOSTNAME=localhost cert_expiry test 1; echo rc=$?' 2>&1)" "$(printf 'Certificat test : indisponible\nrc=0')"
 
+# backup_path : deux sauvegardes dans la même seconde ne s'écrasent pas
+bd=$(mktemp -d)
+p1=$(backup_path "$bd" 20261001T120000Z); : >"$p1"
+p2=$(backup_path "$bd" 20261001T120000Z); : >"$p2.part"
+p3=$(backup_path "$bd" 20261001T120000Z)
+t "backup_path : nom de base" eq "$p1" "$bd/20261001T120000Z.tar.gz"
+t "backup_path : suffixe si l'archive existe" eq "$p2" "$bd/20261001T120000Z-2.tar.gz"
+t "backup_path : suffixe si un .part existe" eq "$p3" "$bd/20261001T120000Z-3.tar.gz"
+rm -rf "$bd"
+
+# Refus d'un retour arrière de version mineure de Stalwart
+t "refus : retour à une mineure antérieure" eq "$(upgrade_refusal_msg v0.16.24 v0.15.9)" \
+  "retour de Stalwart v0.16.24 à v0.15.9 non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)"
+
+# shellcheck disable=SC2016
+# STALMAIL_VERSION exportée par l'opérateur : ignorée
+t "STALMAIL_VERSION de l'environnement ignorée" \
+  bash -c 'export STALMAIL_VERSION=9.9.9; source ./install.sh; [[ -z ${STALMAIL_VERSION:-} ]]'
+
+# shellcheck disable=SC2016
+# Ctrl-C pendant la copie des volumes : Stalwart est redémarré (docker factice : SIGINT au sous-shell puis retour tardif)
+t "INT pendant la sauvegarde : Stalwart redémarré" bash -c '
+  source ./install.sh; set +e
+  STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp)
+  compose() { echo "compose $*" >>"$calls"; }
+  docker() { kill -INT "$BASHPID"; sleep 1; }
+  wait_http() { :; }
+  ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
+  grep -q "compose start stalwart" "$calls"'
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

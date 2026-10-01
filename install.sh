@@ -4,6 +4,7 @@
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
+unset STALMAIL_VERSION # seul .env fait foi (une variable exportée fausserait le tag d'image)
 
 PROJECT=${COMPOSE_PROJECT_NAME:-stalmail}
 ENV_FILE=${ENV_FILE:-.env}
@@ -92,7 +93,24 @@ minor_of() { local v=${1#v}; printf '%s\n' "${v%.*}"; }
 
 next_stalwart_minor() { local m; m=$(minor_of "$1"); printf '%s.%s\n' "${m%.*}" "$((${m#*.} + 1))"; }
 
+# backup_path DIR TS → premier nom d'archive libre (ni l'archive ni son .part n'existent).
+backup_path() {
+  local dir=$1 ts=$2 n=1 out
+  out="$dir/$ts.tar.gz"
+  while [[ -e $out || -e $out.part ]]; do
+    n=$((n + 1))
+    out="$dir/$ts-$n.tar.gz"
+  done
+  printf '%s\n' "$out"
+}
+
 upgrade_refusal_msg() {
+  local c t
+  c=$(minor_of "$1"); t=$(minor_of "$2")
+  if [[ ${c%.*} == "${t%.*}" ]] && ((${t#*.} < ${c#*.})); then
+    printf 'retour de Stalwart %s à %s non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)\n' "$1" "$2"
+    return
+  fi
   printf "Stalwart %s → %s saute plus d'une version mineure : installez d'abord une version de stalmail livrée avec Stalwart %s\n" \
     "$1" "$2" "$(next_stalwart_minor "$1")"
 }
@@ -140,7 +158,7 @@ ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PAS
   STALWART_ADMIN STALWART_RECOVERY_ADMIN)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
 
-compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" "$@"; }
+compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" --env-file "$ENV_FILE" "$@"; }
 
 load_env() {
   local k
@@ -483,14 +501,17 @@ do_backup() {
   ts=$(date -u +%Y%m%dT%H%M%SZ) || die "date indisponible"
   mkdir -p backups || die "création de backups/ impossible"
   dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
-  out="backups/$ts.tar.gz"
+  out=$(backup_path backups "$ts") || die "nom d'archive impossible"
   info "Sauvegarde : arrêt de Stalwart…" >&2
   compose stop stalwart >/dev/null || die "impossible d'arrêter Stalwart : sauvegarde annulée"
+  trap 'compose start stalwart >/dev/null 2>&1; exit 130' INT TERM
   if ! docker run --rm -v "${PROJECT}_stalwart-etc:/v/etc:ro" -v "${PROJECT}_stalwart-data:/v/data:ro" "$ALPINE" \
       tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
+    trap - INT TERM
     compose start stalwart >/dev/null
     die "sauvegarde des volumes impossible"
   fi
+  trap - INT TERM
   compose start stalwart >/dev/null || die "Stalwart ne redémarre pas après la sauvegarde"
   wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
   if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
@@ -529,7 +550,7 @@ cmd_backup() {
 }
 
 cmd_upgrade() {
-  local target=${1:-} self cur ref prev archive manual
+  local target=${1:-} self cur ref prev prev_ref archive manual
   [[ -n $target ]] || die "usage : $0 upgrade <version>"
   # git checkout réécrit ce script : on s'exécute depuis une copie.
   if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
@@ -543,6 +564,7 @@ cmd_upgrade() {
   cur=$STALMAIL_VERSION
   git rev-parse --git-dir >/dev/null 2>&1 || die "la mise à jour nécessite une installation par « git clone »"
   prev=$(git rev-parse HEAD)
+  prev_ref=$(git symbolic-ref -q --short HEAD || printf '%s' "$prev")
   if [[ $target == "$cur" ]]; then
     ref=HEAD
   else
@@ -553,31 +575,33 @@ cmd_upgrade() {
   stalwart_upgrade_allowed "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)" \
     || die "$(upgrade_refusal_msg "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)")"
   info "Notes de migration $cur → $target :"
-  git show "$ref:CHANGELOG.md" | changelog_between /dev/stdin "$cur" "$target"
+  git show "$ref:CHANGELOG.md" 2>/dev/null | changelog_between /dev/stdin "$cur" "$target" || info "(pas de notes de migration)"
   health_check || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   confirm "Poursuivre la mise à jour ?"
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
-  [[ $ref == HEAD ]] || git checkout -q "$ref"
+  [[ $ref == HEAD ]] || git checkout -q "$ref" 2>/dev/null \
+    || die "impossible de passer à la version $target : le dépôt contient des modifications locales (git status)"
   # Image du webmail étiquetée avec la version cible (l'environnement prime sur .env) : celle de $cur reste intacte.
   if ! { compose pull -q stalwart && STALMAIL_VERSION=$target compose build -q; }; then
-    git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "téléchargement ou construction des images impossible : mise à jour annulée, rien n'a été modifié"
   fi
   # .env et volumes encore d'avant la mise à jour : la sauvegarde les capture tels quels.
   archive=$(do_backup) || {
-    git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "sauvegarde impossible : mise à jour annulée"
   }
   env_set STALMAIL_VERSION "$target"
-  if compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
+  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
+    [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else
     warn "échec de la mise à jour : restauration de $archive"
     manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
     compose down >/dev/null 2>&1 || true
-    git checkout -q "$prev" || die "$manual"
+    git checkout -q "$prev_ref" || die "$manual"
     restore_backup "$archive" || die "$manual"
-    compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
+    STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
     health_check || die "$manual"
     die "mise à jour annulée, version $cur restaurée"
   fi
