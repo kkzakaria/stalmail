@@ -461,6 +461,100 @@ cmd_status() {
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
 }
 
+# ---------- Sauvegarde, restauration, mise à jour ----------
+
+ALPINE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+
+do_backup() {
+  local ts dir out
+  ts=$(date -u +%Y%m%dT%H%M%SZ)
+  mkdir -p backups
+  dir=$(mktemp -d -p "$WORKDIR") # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
+  out="backups/$ts.tar.gz"
+  info "Sauvegarde : arrêt de Stalwart…" >&2
+  compose stop stalwart >/dev/null
+  if ! docker run --rm -v "${PROJECT}_stalwart-etc:/v/etc:ro" -v "${PROJECT}_stalwart-data:/v/data:ro" "$ALPINE" \
+      tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
+    compose start stalwart >/dev/null
+    die "sauvegarde des volumes impossible"
+  fi
+  compose start stalwart >/dev/null
+  wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
+  cp "$ENV_FILE" "$dir/env"
+  (umask 077; tar czf "$out" -C "$dir" volumes.tar.gz env)
+  chmod 600 "$out"
+  info "Sauvegarde : $out" >&2
+  printf '%s\n' "$out"
+}
+
+restore_backup() {
+  local archive=$1 dir
+  dir=$(mktemp -d -p "$WORKDIR")
+  tar xzf "$archive" -C "$dir"
+  compose stop stalwart >/dev/null 2>&1 || true
+  docker run --rm -i -v "${PROJECT}_stalwart-etc:/v/etc" -v "${PROJECT}_stalwart-data:/v/data" "$ALPINE" \
+    sh -c 'find /v/etc /v/data -mindepth 1 -delete && tar xzf - -C /v' <"$dir/volumes.tar.gz"
+  cp "$dir/env" "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+}
+
+health_check() {
+  load_env
+  wait_http "$API_URL/.well-known/jmap" || { warn "santé : Stalwart ne répond pas"; return 1; }
+  [[ $(auth_status "$STALWART_ADMIN") == 200 ]] || { warn "santé : administrateur refusé"; return 1; }
+  oauth_login_ok || { warn "santé : connexion OAuth impossible"; return 1; }
+  [[ $(curl -sk -o /dev/null -w '%{http_code}' --resolve "$MAIL_HOSTNAME:$WEBMAIL_PORT:127.0.0.1" \
+    "https://$MAIL_HOSTNAME:$WEBMAIL_PORT/") == 200 ]] || { warn "santé : webmail injoignable"; return 1; }
+}
+
+cmd_backup() {
+  load_env
+  do_backup >/dev/null
+}
+
+cmd_upgrade() {
+  local target=${1:-} self cur ref prev archive
+  [[ -n $target ]] || die "usage : $0 upgrade <version>"
+  # git checkout réécrit ce script : on s'exécute depuis une copie.
+  if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
+    self=$(mktemp)
+    cp "$STALMAIL_DIR/install.sh" "$self"
+    rm -rf "$WORKDIR" # exec ne déclenche pas le trap EXIT
+    STALMAIL_SELF_COPY=$self STALMAIL_DIR=$STALMAIL_DIR exec bash "$self" upgrade "$target"
+  fi
+  TMPFILES+=("$STALMAIL_SELF_COPY")
+  load_env
+  cur=$STALMAIL_VERSION
+  git rev-parse --git-dir >/dev/null 2>&1 || die "la mise à jour nécessite une installation par « git clone »"
+  prev=$(git rev-parse HEAD)
+  if [[ $target == "$cur" ]]; then
+    ref=HEAD
+  else
+    git fetch --tags --quiet 2>/dev/null || warn "git fetch impossible : utilisation des versions locales"
+    ref="v$target"
+    git rev-parse -q --verify "refs/tags/$ref" >/dev/null || die "version inconnue : $target"
+  fi
+  stalwart_upgrade_allowed "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)" \
+    || die "cette version fait sauter plus d'une version mineure de Stalwart : installez d'abord une version intermédiaire"
+  info "Notes de migration $cur → $target :"
+  git show "$ref:CHANGELOG.md" | changelog_between /dev/stdin "$cur" "$target"
+  confirm "Poursuivre la mise à jour ?"
+  archive=$(do_backup)
+  [[ $ref == HEAD ]] || git checkout -q "$ref"
+  env_set STALMAIL_VERSION "$target"
+  if compose pull -q stalwart && compose up -d --build --force-recreate --wait >/dev/null && health_check; then
+    info "Mise à jour vers $target terminée (sauvegarde : $archive)"
+  else
+    warn "échec de la mise à jour : restauration de $archive"
+    compose down >/dev/null 2>&1 || true
+    git checkout -q "$prev"
+    restore_backup "$archive"
+    compose up -d --build --force-recreate --wait >/dev/null
+    health_check || die "la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
+    die "mise à jour annulée, version $cur restaurée"
+  fi
+}
+
 cmd_install() {
   check_deps
   configure_env
@@ -485,6 +579,8 @@ main() {
   case ${1:-install} in
     install) cmd_install ;;
     status) cmd_status ;;
+    backup) cmd_backup ;;
+    upgrade) shift; cmd_upgrade "$@" ;;
     *) die "usage : $0 [install|status|backup|upgrade <version>]" ;;
   esac
 }

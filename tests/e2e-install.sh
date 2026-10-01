@@ -82,5 +82,38 @@ t "status : conteneurs listés" grep -q "stalwart" out-status.txt
 t "status : espace disque" grep -q "Espace disque libre" out-status.txt
 t "status : certificat du webmail" grep -qE "Certificat du webmail : .+ GMT" out-status.txt
 
+# --- backup ---
+run out-backup.txt ./install.sh backup
+archive=$(find backups -maxdepth 1 -name '*.tar.gz' | sort | tail -n 1)
+t "backup : archive créée" test -f "$archive"
+t "backup : archive en 0600" test "$(stat -c %a "$archive")" = 600
+t "backup : contient volumes et .env" test "$(tar tzf "$archive" | sort | tr '\n' ' ')" = "env volumes.tar.gz "
+t "backup : volumes etc et data" bash -c 'tar xzf "$1" -O volumes.tar.gz | tar tz | grep -qE "^(\./)?etc/" && tar xzf "$1" -O volumes.tar.gz | tar tz | grep -qE "^(\./)?data/"' _ "$archive"
+t "backup : Stalwart redémarré" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
+t "backup : aucun répertoire temporaire résiduel" bash -c '[[ -z $(find backups -mindepth 1 ! -name "*.tar.gz") ]]'
+
+# --- upgrade vers la même version (spec §8.4) ---
+cur=$(cat VERSION)
+run out-upgrade.txt ./install.sh upgrade "$cur"
+t "upgrade même version : terminé" grep -q "Mise à jour vers $cur terminée" out-upgrade.txt
+t "upgrade même version : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+
+# --- upgrade en échec → rollback (Review Focus) ---
+prev=$(git rev-parse HEAD)
+echo 0.1.1 >VERSION
+sed -i 's/## \[Unreleased\]/## [Unreleased]\n\n## [0.1.1] - 2026-10-02\n### Migration\n- Test de rollback./' CHANGELOG.md
+sed -i -E 's#(stalwartlabs/stalwart:v0\.16\.24)@sha256:[0-9a-f]{64}#\1@sha256:0000000000000000000000000000000000000000000000000000000000000000#' docker-compose.yml
+git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : version cassée"
+git tag v0.1.1
+git checkout -q "$prev"
+if ./install.sh upgrade 0.1.1 >out-rollback.txt 2>&1; then rc=0; else rc=$?; fi
+t "rollback : upgrade signalé en échec" test "$rc" != 0
+t "rollback : annonce de restauration" grep -q "version $cur restaurée" out-rollback.txt
+t "rollback : version restaurée dans .env" test "$(envv STALMAIL_VERSION)" = "$cur"
+t "rollback : commit d'origine restauré" test "$(git rev-parse HEAD)" = "$prev"
+t "rollback : données intactes (compte alice)" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
+t "rollback : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+t "upgrade : saut de 2 mineures Stalwart refusé" bash -c 'source ./install.sh; ! stalwart_upgrade_allowed v0.16.24 v0.18.0'
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
