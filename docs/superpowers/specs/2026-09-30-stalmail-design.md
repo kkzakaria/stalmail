@@ -558,3 +558,8 @@ Restent à vérifier : renouvellement ACME en staging Let's Encrypt.
 Suivi produit (plan 4) : avec le filtre antispam par défaut de Stalwart, le courrier d'un expéditeur
 externe inconnu et anonyme arrive dans **Indésirables** ; l'UI doit rendre ce dossier visible (compteur,
 entrée de barre latérale), faute de quoi des mails légitimes paraîtraient perdus.
+
+Suivi UI (quand des panneaux `.aa-panel` reviennent sous la carte de connexion) : la pile carte + panneaux
+est centrée verticalement (`.aa-stack{margin:auto}`), donc déplier un panneau remonte la carte de la moitié
+de la hauteur ajoutée, et passer de l'étape e-mail (avec panneaux) à l'étape mot de passe (sans) la
+recentre. Vérifier le rendu à ce moment-là (animer, réserver la place ou garder les panneaux repliés).

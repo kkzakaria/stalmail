@@ -1342,7 +1342,7 @@ button { font-family: inherit; cursor: pointer; }
 .aa-back{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px 0 9px;border:none;background:none;border-radius:var(--r-sm);font:inherit;font-size:13.5px;font-weight:500;color:var(--ink-2);cursor:pointer}
 .aa-back:hover:not(:disabled){background:var(--hover);color:var(--ink)}
 .aa-body,.aa-body.scroll{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;display:flex;flex-direction:column;padding:clamp(4px,4vh,40px) 20px clamp(12px,3vh,32px)}
-.aa-stack{width:100%;max-width:440px;margin:0 auto;display:flex;flex-direction:column;gap:14px;min-height:0;max-height:100%}
+.aa-stack{width:100%;max-width:440px;margin:auto;display:flex;flex-direction:column;gap:14px;min-height:0;max-height:100%}
 .aa-stack>.aa-card{flex:none}
 .aa-panel{display:flex;flex-direction:column;min-height:0}
 .aa-stack>.aa-panel.open{flex:0 1 auto;min-height:124px}
