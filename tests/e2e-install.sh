@@ -98,8 +98,21 @@ run out-upgrade.txt ./install.sh upgrade "$cur"
 t "upgrade même version : terminé" grep -q "Mise à jour vers $cur terminée" out-upgrade.txt
 t "upgrade même version : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 
-# --- upgrade en échec → rollback (Review Focus) ---
+# --- upgrade refusé si l'installation actuelle échoue au contrôle de santé (pas de rollback destructeur) ---
+nb_archives() { find backups -maxdepth 1 -name '*.tar.gz' | wc -l; }
+good_pass=$(envv ADMIN_EMAIL_PASSWORD)
+before=$(nb_archives)
+bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD faux-mot-de-passe'
+if ./install.sh upgrade "$cur" >out-preflight.txt 2>&1; then rc=0; else rc=$?; fi
+bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD "$1"' _ "$good_pass"
+t "pré-contrôle : upgrade refusé" test "$rc" != 0
+t "pré-contrôle : message explicite" grep -q "l'installation actuelle ne passe pas le contrôle de santé" out-preflight.txt
+t "pré-contrôle : aucune sauvegarde créée" test "$(nb_archives)" = "$before"
+t "pré-contrôle : pile toujours saine" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+
+# --- upgrade vers une image introuvable : échec au pull, avant toute sauvegarde ni modification ---
 prev=$(git rev-parse HEAD)
+before=$(nb_archives)
 echo 0.1.1 >VERSION
 sed -i 's/## \[Unreleased\]/## [Unreleased]\n\n## [0.1.1] - 2026-10-02\n### Migration\n- Test de rollback./' CHANGELOG.md
 sed -i -E 's#(stalwartlabs/stalwart:v0\.16\.24)@sha256:[0-9a-f]{64}#\1@sha256:0000000000000000000000000000000000000000000000000000000000000000#' docker-compose.yml
@@ -107,12 +120,13 @@ git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : version c
 git tag v0.1.1
 git checkout -q "$prev"
 if ./install.sh upgrade 0.1.1 >out-rollback.txt 2>&1; then rc=0; else rc=$?; fi
-t "rollback : upgrade signalé en échec" test "$rc" != 0
-t "rollback : annonce de restauration" grep -q "version $cur restaurée" out-rollback.txt
-t "rollback : version restaurée dans .env" test "$(envv STALMAIL_VERSION)" = "$cur"
-t "rollback : commit d'origine restauré" test "$(git rev-parse HEAD)" = "$prev"
-t "rollback : données intactes (compte alice)" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
-t "rollback : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+t "pull en échec : upgrade signalé en échec" test "$rc" != 0
+t "pull en échec : annoncé, rien modifié" grep -q "images impossible : mise à jour annulée" out-rollback.txt
+t "pull en échec : aucune sauvegarde créée" test "$(nb_archives)" = "$before"
+t "pull en échec : STALMAIL_VERSION inchangée" test "$(envv STALMAIL_VERSION)" = "$cur"
+t "pull en échec : commit d'origine" test "$(git rev-parse HEAD)" = "$prev"
+t "pull en échec : données intactes (compte alice)" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
+t "pull en échec : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 t "upgrade : saut de 2 mineures Stalwart refusé" bash -c 'source ./install.sh; ! stalwart_upgrade_allowed v0.16.24 v0.18.0'
 
 # --- restauration réelle (le rollback ci-dessus n'atteint pas les données) ---

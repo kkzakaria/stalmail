@@ -32,7 +32,9 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 |---|---|
 | `./install.sh status` | État des services, espace disque, expiration des certificats, délivrabilité |
 | `./install.sh backup` | Arrêt de Stalwart quelques secondes, archive `backups/<date>.tar.gz` (données, configuration, `.env`) |
-| `./install.sh upgrade <version>` | Notes de migration, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec |
+| `./install.sh upgrade <version>` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec |
+
+`upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`.
 
 ### Sauvegardes hors du serveur
 
@@ -48,7 +50,7 @@ Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expun
 
 1. Dans `.env`, renseignez `STALWART_RECOVERY_ADMIN='admin:<un mot de passe>'`.
 2. `docker compose up -d --force-recreate stalwart`
-3. Connectez-vous à `https://<nom d'hôte>:8443/admin` avec ce compte et réinitialisez le mot de passe de `admin@<domaine>` ; reportez-le dans `STALWART_ADMIN`.
+3. Connectez-vous à `https://<nom d'hôte>:8443/admin` avec ce compte et réinitialisez le mot de passe de `admin@<domaine>` ; reportez-le dans `.env` au format `STALWART_ADMIN='admin@<domaine>:<mot de passe>'`.
 4. Videz `STALWART_RECOVERY_ADMIN` et refaites l'étape 2.
 
 ## Données personnelles (RGPD)

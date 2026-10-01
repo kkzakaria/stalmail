@@ -472,16 +472,18 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
 
 0. `install.sh` s'exécute depuis une copie temporaire (le `git checkout` réécrit le script). Se fait sur une
    installation par `git clone`.
-1. Affiche les notes de migration du `CHANGELOG.md` entre la version installée et la cible ; demande
+1. Contrôle de santé de l'installation actuelle (celui de l'étape 5) : en cas d'échec, refus avant toute
+   modification (sinon un défaut préexistant déclencherait un rollback destructeur). Affiche les notes de migration du `CHANGELOG.md` entre la version installée et la cible ; demande
    confirmation.
 2. **Refuse** si la cible fait sauter plus d'une version mineure de Stalwart (les montées de Stalwart
    peuvent comporter des étapes manuelles et des migrations de données) : le message nomme la
    prochaine mineure autorisée (version de stalmail à installer d'abord).
-3. `install.sh backup`.
-4. `git checkout v<version>` → met à jour `STALMAIL_VERSION` → `docker compose pull` → `up -d --build`
-   (le webmail est construit localement, §4.1).
+3. `git checkout v<version>` → `docker compose pull` + `build` (le webmail est construit localement, §4.1).
+   Échec → retour au commit précédent, volumes et `.env` non touchés (aucune sauvegarde prise).
+4. `install.sh backup` (après pull/build : le courrier reçu pendant la mise à jour et perdu en cas de
+   rollback se limite au redémarrage) → met à jour `STALMAIL_VERSION` → `up -d`.
 5. Contrôle de santé : healthchecks OK + login OAuth réussi.
-6. Échec → arrêt, retour au commit précédent, **restauration de la sauvegarde de l'étape 3** et
+6. Échec → arrêt, retour au commit précédent, **restauration de la sauvegarde de l'étape 4** et
    contrôle de santé (le rollback d'image seul ne suffit pas après une migration de données). L'archive
    est **validée avant toute restauration** : si elle est illisible, les volumes ne sont pas touchés et
    l'intervention manuelle est signalée.
