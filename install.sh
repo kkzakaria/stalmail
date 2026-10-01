@@ -4,6 +4,7 @@
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
+unset STALMAIL_VERSION # seul .env fait foi (une variable exportée fausserait le tag d'image)
 
 PROJECT=${COMPOSE_PROJECT_NAME:-stalmail}
 ENV_FILE=${ENV_FILE:-.env}
@@ -92,7 +93,24 @@ minor_of() { local v=${1#v}; printf '%s\n' "${v%.*}"; }
 
 next_stalwart_minor() { local m; m=$(minor_of "$1"); printf '%s.%s\n' "${m%.*}" "$((${m#*.} + 1))"; }
 
+# backup_path DIR TS → premier nom d'archive libre (ni l'archive ni son .part n'existent).
+backup_path() {
+  local dir=$1 ts=$2 n=1 out
+  out="$dir/$ts.tar.gz"
+  while [[ -e $out || -e $out.part ]]; do
+    n=$((n + 1))
+    out="$dir/$ts-$n.tar.gz"
+  done
+  printf '%s\n' "$out"
+}
+
 upgrade_refusal_msg() {
+  local c t
+  c=$(minor_of "$1"); t=$(minor_of "$2")
+  if [[ ${c%.*} == "${t%.*}" ]] && ((${t#*.} < ${c#*.})); then
+    printf 'retour de Stalwart %s à %s non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)\n' "$1" "$2"
+    return
+  fi
   printf "Stalwart %s → %s saute plus d'une version mineure : installez d'abord une version de stalmail livrée avec Stalwart %s\n" \
     "$1" "$2" "$(next_stalwart_minor "$1")"
 }
@@ -140,7 +158,7 @@ ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PAS
   STALWART_ADMIN STALWART_RECOVERY_ADMIN)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
 
-compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" "$@"; }
+compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" --env-file "$ENV_FILE" "$@"; }
 
 load_env() {
   local k
@@ -187,7 +205,7 @@ check_deps() {
 check_ports_disk() {
   local p free
   if [[ -z $(compose ps -q 2>/dev/null) ]] && command -v ss >/dev/null; then
-    for p in 25 465 993 4190 80 "$WEBMAIL_PORT" "$ADMIN_PORT"; do
+    for p in 25 465 993 4190 80 "$WEBMAIL_PORT" "$ADMIN_PORT" "$STALWART_API_PORT"; do
       if ss -Hltn "sport = :$p" | grep -q .; then die "le port $p est déjà utilisé sur cette machine"; fi
     done
   fi
@@ -220,7 +238,9 @@ configure_env() {
   set_default RELAY_USER ""
   set_default RELAY_PASS ""
   set_default STALWART_ADMIN ""
-  if [[ -z $(env_get STALWART_ADMIN) ]]; then set_default STALWART_RECOVERY_ADMIN "admin:$(gen_secret)"; fi
+  if [[ -z $(env_get STALWART_ADMIN) && -z $(env_get STALWART_RECOVERY_ADMIN) ]]; then
+    env_set STALWART_RECOVERY_ADMIN "admin:$(gen_secret)"
+  fi
   chmod 600 "$ENV_FILE"
 }
 
@@ -236,6 +256,7 @@ wait_http() {
 
 make_netrc() {
   local f
+  [[ $1 != *[[:space:]]* ]] || die "identifiant d'API invalide : il contient un espace (format netrc)"
   f=$(mktemp -p "$WORKDIR")
   printf 'machine 127.0.0.1 login %s password %s\n' "${1%%:*}" "${1#*:}" >"$f"
   printf '%s\n' "$f"
@@ -251,7 +272,7 @@ stalwart_api() {
   resp=${resp%$'\n'*}
   [[ $code == 200 ]] || { warn "API Stalwart : HTTP $code"; return 1; }
   if jq -e 'any(.methodResponses[]; .[0] == "error")' <<<"$resp" >/dev/null; then
-    warn "API Stalwart : $resp"; return 1
+    warn "API Stalwart : ${resp:0:300}"; return 1
   fi
   printf '%s\n' "$resp"
 }
@@ -289,6 +310,8 @@ bootstrap_stalwart() {
   if [[ -s $BOOTSTRAP_RESPONSE ]]; then
     info "Reprise d'un bootstrap interrompu…"
   elif [[ -n $STALWART_ADMIN ]]; then
+    [[ $(auth_status "$STALWART_ADMIN") != 401 ]] \
+      || die "Stalwart ne reconnaît pas l'administrateur enregistré dans .env : les volumes de Stalwart ont-ils été effacés ? Pour réinitialiser : videz STALWART_ADMIN dans .env et relancez ./install.sh (README, « Récupération »)."
     return 0
   else
     info "Initialisation de Stalwart…"
@@ -386,25 +409,38 @@ set_outbound() {
 provision_relay() {
   local route_id body resp
   [[ -z $RELAY_HOST ]] || check_relay_port "$RELAY_PORT"
-  # Mail sortant : retour direct (mx) avant de toucher à la route, puis relais seulement une fois créée.
-  set_outbound "'mx'"
   resp=$(jq -cn '[["x:MtaRoute/get", {ids: null, properties: ["name"]}, "g"]]' | stalwart_api) \
     || die "interrogation impossible : MtaRoute"
   route_id=$(jq -r '[.methodResponses[0][1].list[] | select(.name == "relay") | .id][0] // empty' <<<"$resp")
+  if [[ -z $RELAY_HOST ]]; then
+    # Plus de relais : retour direct (mx) avant de supprimer la route.
+    set_outbound "'mx'" || die "stratégie sortante : changement impossible"
+    if [[ -n $route_id ]]; then
+      jq -cn --arg i "$route_id" '[["x:MtaRoute/set", {destroy: [$i]}, "d"]]' | stalwart_api >/dev/null \
+        || die "suppression du relais impossible"
+    fi
+    return 0
+  fi
+  body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{address: env.H, port: (env.P | tonumber),
+      implicitTls: (env.P == "465")}
+    + (if env.U == "" then {authUsername: null, authSecret: {"@type": "None"}}
+       else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
   if [[ -n $route_id ]]; then
-    jq -cn --arg i "$route_id" '[["x:MtaRoute/set", {destroy: [$i]}, "d"]]' | stalwart_api >/dev/null
-  fi
-  if [[ -n $RELAY_HOST ]]; then
-    body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{"@type": "Relay", name: "relay",
-        address: env.H, port: (env.P | tonumber), protocol: "smtp", implicitTls: (env.P == "465"), allowInvalidCerts: false}
-      + (if env.U == "" then {authSecret: {"@type": "None"}}
-         else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
-    resp=$(printf '%s' "$body" | jq -c '[["x:MtaRoute/set", {create: {r: .}}, "c"]]' | stalwart_api)
+    # Mise à jour en place : la stratégie ne bouge que si elle n'était pas déjà « relay ».
+    resp=$(printf '%s' "$body" | jq -c --arg i "$route_id" '[["x:MtaRoute/set", {update: {($i): .}}, "u"]]' | stalwart_api) \
+      || die "mise à jour du relais impossible"
+    jq -e --arg i "$route_id" '.methodResponses[0][1].updated | type == "object" and has($i)' <<<"$resp" >/dev/null \
+      || die "mise à jour du relais impossible : $(jq -c '.methodResponses[0][1].notUpdated // .' <<<"$resp" | cut -c1-300)"
+  else
+    set_outbound "'mx'" || die "stratégie sortante : changement impossible"
+    body=$(jq -c '. + {"@type": "Relay", name: "relay", protocol: "smtp", allowInvalidCerts: false}' <<<"$body")
+    resp=$(printf '%s' "$body" | jq -c '[["x:MtaRoute/set", {create: {r: .}}, "c"]]' | stalwart_api) \
+      || die "création du relais impossible"
     [[ -n $(jq -r '.methodResponses[0][1].created.r.id // empty' <<<"$resp") ]] \
-      || die "création du relais impossible : $(jq -c '.methodResponses[0][1].notCreated // .' <<<"$resp")"
-    set_outbound "'relay'"
-    info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
+      || die "création du relais impossible : $(jq -c '.methodResponses[0][1].notCreated // .' <<<"$resp" | cut -c1-300)"
   fi
+  set_outbound "'relay'" || die "stratégie sortante : changement impossible"
+  info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
 }
 
 print_dns() {
@@ -434,15 +470,17 @@ public_ip() { curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; 
 resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $1 }'; }
 resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
 
+is_tty() { [[ -t 0 ]]; }
+
 deliverability() {
-  local ip port25 ptr="" k
+  local mode=${1:-interactive} ip port25 ptr="" k
   ip=${PUBLIC_IP:-$(public_ip)}
   port25=$(probe_port25)
   [[ -z $ip ]] || ptr=$(resolve_ptr "$ip")
   info ""
   info "Diagnostic de délivrabilité :"
   deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
-  if [[ $port25 == closed && -z $RELAY_HOST && -t 0 ]]; then
+  if [[ $port25 == closed && -z $RELAY_HOST && $mode == interactive ]] && is_tty; then
     read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
     [[ -n $RELAY_HOST ]] || return 0
     read -r -p "Port du relais [587] : " RELAY_PORT
@@ -471,7 +509,7 @@ cmd_status() {
   df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
   cert_expiry "du webmail" "$WEBMAIL_PORT"
   cert_expiry "de Stalwart (admin, IMAP, SMTP)" "$ADMIN_PORT"
-  if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
+  if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
 }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------
@@ -483,15 +521,19 @@ do_backup() {
   ts=$(date -u +%Y%m%dT%H%M%SZ) || die "date indisponible"
   mkdir -p backups || die "création de backups/ impossible"
   dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
-  out="backups/$ts.tar.gz"
+  out=$(backup_path backups "$ts") || die "nom d'archive impossible"
   info "Sauvegarde : arrêt de Stalwart…" >&2
-  compose stop stalwart >/dev/null || die "impossible d'arrêter Stalwart : sauvegarde annulée"
+  # Armé avant l'arrêt (gracieux, plusieurs secondes) : compose start sur un conteneur actif ne fait rien.
+  trap 'compose start stalwart >/dev/null 2>&1; exit 130' INT TERM
+  compose stop stalwart >/dev/null || { trap - INT TERM; die "impossible d'arrêter Stalwart : sauvegarde annulée"; }
   if ! docker run --rm -v "${PROJECT}_stalwart-etc:/v/etc:ro" -v "${PROJECT}_stalwart-data:/v/data:ro" "$ALPINE" \
       tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
     compose start stalwart >/dev/null
+    trap - INT TERM
     die "sauvegarde des volumes impossible"
   fi
-  compose start stalwart >/dev/null || die "Stalwart ne redémarre pas après la sauvegarde"
+  compose start stalwart >/dev/null || { trap - INT TERM; die "Stalwart ne redémarre pas après la sauvegarde"; }
+  trap - INT TERM
   wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
   if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
     rm -f "$out.part"
@@ -528,8 +570,22 @@ cmd_backup() {
   do_backup >/dev/null
 }
 
+# Variables de cmd_upgrade (portée dynamique) : aussi appelée par son trap INT/TERM.
+rollback_upgrade() {
+  local manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
+  # Interruptible (pas SIG_IGN, hérité par les enfants) mais toujours avec la consigne de récupération.
+  trap 'trap - INT TERM; die "$manual"' INT TERM
+  warn "échec de la mise à jour : restauration de $archive"
+  compose down >/dev/null 2>&1 || true
+  git checkout -q "$prev_ref" || die "$manual"
+  restore_backup "$archive" || die "$manual"
+  STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
+  health_check || die "$manual"
+  die "mise à jour annulée, version $cur restaurée"
+}
+
 cmd_upgrade() {
-  local target=${1:-} self cur ref prev archive manual
+  local target=${1:-} self cur ref prev prev_ref archive
   [[ -n $target ]] || die "usage : $0 upgrade <version>"
   # git checkout réécrit ce script : on s'exécute depuis une copie.
   if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
@@ -543,6 +599,7 @@ cmd_upgrade() {
   cur=$STALMAIL_VERSION
   git rev-parse --git-dir >/dev/null 2>&1 || die "la mise à jour nécessite une installation par « git clone »"
   prev=$(git rev-parse HEAD)
+  prev_ref=$(git symbolic-ref -q --short HEAD || printf '%s' "$prev")
   if [[ $target == "$cur" ]]; then
     ref=HEAD
   else
@@ -553,33 +610,35 @@ cmd_upgrade() {
   stalwart_upgrade_allowed "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)" \
     || die "$(upgrade_refusal_msg "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)")"
   info "Notes de migration $cur → $target :"
-  git show "$ref:CHANGELOG.md" | changelog_between /dev/stdin "$cur" "$target"
+  git show "$ref:CHANGELOG.md" 2>/dev/null | changelog_between /dev/stdin "$cur" "$target" || info "(pas de notes de migration)"
   health_check || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   confirm "Poursuivre la mise à jour ?"
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
-  [[ $ref == HEAD ]] || git checkout -q "$ref"
+  [[ $ref == HEAD ]] || git checkout -q "$ref" 2>/dev/null \
+    || die "impossible de passer à la version $target : le dépôt contient des modifications locales (git status)"
+  # Ctrl-C : bash quitte après une substitution de commande interrompue sans exécuter son « || » ; seul un trap ramène au commit précédent.
+  trap 'trap - INT TERM; git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    die "mise à jour interrompue : rien n'"'"'a été modifié"' INT TERM
   # Image du webmail étiquetée avec la version cible (l'environnement prime sur .env) : celle de $cur reste intacte.
   if ! { compose pull -q stalwart && STALMAIL_VERSION=$target compose build -q; }; then
-    git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    trap - INT TERM
+    git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "téléchargement ou construction des images impossible : mise à jour annulée, rien n'a été modifié"
   fi
   # .env et volumes encore d'avant la mise à jour : la sauvegarde les capture tels quels.
   archive=$(do_backup) || {
-    git checkout -q "$prev" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    trap - INT TERM
+    git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "sauvegarde impossible : mise à jour annulée"
   }
+  trap rollback_upgrade INT TERM
   env_set STALMAIL_VERSION "$target"
-  if compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
+  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
+    trap - INT TERM
+    [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else
-    warn "échec de la mise à jour : restauration de $archive"
-    manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
-    compose down >/dev/null 2>&1 || true
-    git checkout -q "$prev" || die "$manual"
-    restore_backup "$archive" || die "$manual"
-    compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
-    health_check || die "$manual"
-    die "mise à jour annulée, version $cur restaurée"
+    rollback_upgrade
   fi
 }
 

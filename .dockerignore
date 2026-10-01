@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+.bootstrap-response.json
+backups
+web/node_modules
+web/dist
+design
+spikes
+web/test-results
+web/playwright-report

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Test de bout en bout d'install.sh en mode localhost, dans une copie du dépôt.
 # shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
+# Construit puis supprime des images locales stalmail-web:0.1.x (portée : toute la machine).
 # Détruit le projet compose « stalmail-e2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,6 +14,8 @@ trap cleanup EXIT
 
 cp -a "$ROOT/." "$W/"
 cd "$W"
+git tag -l | xargs -r git tag -d >/dev/null # pas de collision avec des tags hérités
+git checkout -q -B e2e-main # branche nommée : le rollback doit la restaurer (détaché → détaché serait vide de sens)
 rm -rf .env .bootstrap-response.json backups
 git add -A
 git -c user.name=e2e -c user.email=e2e@example.test commit -qm "e2e : instantané" --allow-empty
@@ -31,7 +34,7 @@ t "admin de secours vidé dans .env" test -z "$(envv STALWART_RECOVERY_ADMIN)"
 t "admin permanent enregistré" test -n "$(envv STALWART_ADMIN)"
 t "réponse de bootstrap supprimée" test ! -e .bootstrap-response.json
 t "aucun netrc d'identifiants laissé dans TMPDIR" bash -c '! grep -rl --exclude-dir="$(basename "$1")" "machine 127.0.0.1" "$2"' _ "$W" "$TMPDIR"
-t "secret admin affiché une fois" test "$(grep -c '^Administrateur Stalwart' out-install.txt)" = 1
+t "secret admin affiché une fois" test "$(grep -c '^Mot de passe (affiché une seule fois' out-install.txt)" = 2
 t "compte alice avec alias abuse, postmaster" test "$(
   echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"],["x:Account/get",{"#ids":{"resultOf":"q","name":"x:Account/query","path":"/ids"},"properties":["aliases"]},"g"]]' \
     | api | jq -r '[.methodResponses[1][1].list[0].aliases[].name] | sort | join(",")')" = "abuse,postmaster"
@@ -45,6 +48,7 @@ t "admin Stalwart sur 8443" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}"
 
 # --- Idempotence (Review Focus) ---
 run out-rerun.txt ./install.sh
+t "2e passage : aucun secret réaffiché" test "$(grep -c 'affiché une seule fois' out-rerun.txt)" = 0
 t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
 t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
 
@@ -59,6 +63,16 @@ t "reprise annoncée" grep -q "Reprise d'un bootstrap interrompu" out-resume.txt
 t "admin permanent accepté après reprise" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
 t "réponse de bootstrap supprimée après reprise" test ! -e .bootstrap-response.json
 
+# Volumes effacés, .env encore rempli : message clair au lieu d'une erreur obscure
+docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1
+if ./install.sh >out-wiped.txt 2>&1; then rc=0; else rc=$?; fi
+t "volumes effacés : échec explicite" test "$rc" != 0
+t "volumes effacés : message de récupération" grep -q "les volumes de Stalwart ont-ils été effacés" out-wiped.txt
+# Récupération documentée : vider STALWART_ADMIN → nouveau bootstrap
+bash -c 'source ./install.sh; env_set STALWART_ADMIN ""; env_set STALWART_RECOVERY_ADMIN ""'
+run out-rebootstrap.txt ./install.sh
+t "re-bootstrap : admin permanent accepté" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
+
 # --- Relais SMTP (FINDINGS : x:MtaRoute Relay + x:MtaOutboundStrategy.route.else) ---
 strategy_else() { echo '[["x:MtaOutboundStrategy/get",{"ids":["singleton"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].route.else'; }
 relay_routes() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name"]},"g"]]' | api | jq -r '[.methodResponses[0][1].list[] | select(.name == "relay")] | length'; }
@@ -66,8 +80,12 @@ run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t
 t "relais : route créée" test "$(relay_routes)" = 1
 t "relais : stratégie sortante → relay" test "$(strategy_else)" = "'relay'"
 t "relais : mot de passe conservé littéralement" test "$(envv RELAY_PASS)" = 's3cr$t #1'
-run out-relay2.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
-t "relais : pas de doublon au 2e passage" test "$(relay_routes)" = 1
+relay_route() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","address","port"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")]'; }
+id1=$(relay_route | jq -r '.[0].id')
+run out-relay2.txt env RELAY_HOST=smtp2.relay.test RELAY_PORT=465 RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
+t "relais : une seule route après changement" test "$(relay_route | jq length)" = 1
+t "relais : mise à jour en place (même id)" test "$(relay_route | jq -r '.[0].id')" = "$id1"
+t "relais : nouvelle adresse et port" test "$(relay_route | jq -r '.[0] | "\(.address):\(.port)"')" = "smtp2.relay.test:465"
 bash -c 'source ./install.sh; env_set RELAY_HOST ""; env_set RELAY_USER ""; env_set RELAY_PASS ""'
 run out-norelay.txt ./install.sh
 t "sans relais : stratégie sortante → mx" test "$(strategy_else)" = "'mx'"
@@ -81,6 +99,7 @@ run out-status.txt ./install.sh status
 t "status : conteneurs listés" grep -q "stalwart" out-status.txt
 t "status : espace disque" grep -q "Espace disque libre" out-status.txt
 t "status : certificat du webmail" grep -qE "Certificat du webmail : .+ GMT" out-status.txt
+t "status : ne pose aucune question (stdin fermé)" bash -c './install.sh status </dev/null >/dev/null 2>&1'
 
 # --- backup ---
 run out-backup.txt ./install.sh backup
@@ -113,7 +132,8 @@ t "pré-contrôle : pile toujours saine" bash -c 'source ./install.sh; STALMAIL_
 # make_tag VERSION [expressions sed sur docker-compose.yml] : commit + tag v<VERSION> depuis HEAD, puis retour à HEAD
 make_tag() {
   local v=$1 head; shift
-  head=$(git rev-parse HEAD)
+  head=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
+  git checkout -q --detach # le commit de test ne doit pas faire avancer la branche
   echo "$v" >VERSION
   sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [$v] - 2026-10-02\n### Migration\n- Test e2e./" CHANGELOG.md
   if (($#)); then sed -i -E "$@" docker-compose.yml; fi
@@ -126,7 +146,7 @@ webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$C
 # --- upgrade réel réussi (version différente : l'image du webmail porte la version cible) ---
 make_tag 0.1.1
 before=$(nb_archives)
-if ./install.sh upgrade 0.1.1 >out-upgrade-ok.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-ok.txt; fi
+if env STALMAIL_VERSION=9.9.9 ./install.sh upgrade 0.1.1 >out-upgrade-ok.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-ok.txt; fi
 t "upgrade réel : réussi" test "$rc" = 0
 t "upgrade réel : annoncé" grep -q "Mise à jour vers 0.1.1 terminée" out-upgrade-ok.txt
 t "upgrade réel : STALMAIL_VERSION=0.1.1" test "$(envv STALMAIL_VERSION)" = 0.1.1
@@ -135,6 +155,7 @@ t "upgrade réel : webmail en stalmail-web:0.1.1" test "$(webmail_image)" = stal
 t "upgrade réel : sauvegarde créée" test "$(nb_archives)" -gt "$before"
 t "upgrade réel : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
 t "upgrade réel : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+t "upgrade réel : image de l'ancienne version supprimée" bash -c '! docker image inspect stalmail-web:$1 >/dev/null 2>&1' _ "$cur"
 cur=0.1.1
 
 # --- upgrade vers une image introuvable : échec au pull, avant toute sauvegarde ni modification ---
@@ -151,7 +172,10 @@ t "pull en échec : données intactes (compte alice)" test "$(echo '[["x:Account
 t "pull en échec : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 
 # --- échec après la sauvegarde (images valides, Stalwart jamais sain) → restauration complète ---
+git checkout -q -B e2e-main # l'upgrade réel laisse HEAD détaché sur v0.1.1 : retour sur une branche nommée
 prev=$(git rev-parse HEAD)
+branch=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
+t "rollback : départ sur une branche nommée" test "$branch" = e2e-main
 before=$(nb_archives)
 make_tag 0.1.3 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
 if ./install.sh upgrade 0.1.3 >out-rollback2.txt 2>&1; then rc=0; else rc=$?; fi
@@ -159,6 +183,7 @@ t "rollback : upgrade signalé en échec" test "$rc" != 0
 t "rollback : annonce de restauration" grep -q "version $cur restaurée" out-rollback2.txt
 t "rollback : STALMAIL_VERSION restaurée" test "$(envv STALMAIL_VERSION)" = "$cur"
 t "rollback : commit d'origine restauré" test "$(git rev-parse HEAD)" = "$prev"
+t "rollback : position git d'origine restaurée" test "$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)" = "$branch"
 t "rollback : sauvegarde créée" test "$(nb_archives)" -gt "$before"
 t "rollback : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
 t "rollback : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'

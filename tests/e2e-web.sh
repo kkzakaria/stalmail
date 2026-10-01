@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Tests navigateur (Playwright) contre une vraie installation en mode localhost, dans une copie du dépôt.
+# Détruit le projet compose « stalmail-webe2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+W=$(mktemp -d)
+export COMPOSE_PROJECT_NAME=stalmail-webe2e
+export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
+TOTP_SECRET=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ # 160 bits : Stalwart refuse les secrets < 128 bits
+cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; rm -rf "$W"; }
+trap cleanup EXIT
+
+cp -a "$ROOT/." "$W/"
+cd "$W"
+rm -rf .env .bootstrap-response.json backups
+docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1 || true
+./install.sh >"$W/install.log" 2>&1 || { cat "$W/install.log"; exit 1; }
+
+# Compte « totp » avec 2FA, créé par l'API d'administration (secrets via l'environnement de jq).
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
+  did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
+  D=$did O="otpauth://totp/stalmail:totp@example.test?secret='"$TOTP_SECRET"'&issuer=stalmail&algorithm=SHA1&digits=6&period=30" \
+    jq -cn "[[\"x:Account/set\",{create:{t:{\"@type\":\"User\",name:\"totp\",domainId:env.D,
+      credentials:{\"0\":{\"@type\":\"Password\",secret:\"totp-e2e-password\",otpAuth:env.O}}}}},\"c\"]]" | stalwart_api >/dev/null'
+
+E2E_ALICE_PASSWORD=$(bash -c 'source ./install.sh; env_get ADMIN_EMAIL_PASSWORD')
+export E2E_BASE_URL=https://localhost E2E_INSTALL_DIR=$W E2E_ALICE_EMAIL=alice@example.test E2E_ALICE_PASSWORD
+export E2E_TOTP_EMAIL=totp@example.test E2E_TOTP_PASSWORD=totp-e2e-password E2E_TOTP_SECRET=$TOTP_SECRET
+cd "$ROOT/web"
+npx playwright test

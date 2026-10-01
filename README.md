@@ -44,6 +44,17 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 
 Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expungeTrashAfter`, réglable dans l'administration).
 
+## Développement
+
+```bash
+./scripts/dev-stalwart.sh              # Stalwart local (Docker) : comptes et client OAuth de dev
+cd web && npm install && npm run dev   # http://localhost:5173
+```
+
+Comptes de dev : `alice@example.test` / `alice-dev-password` ; `totp@example.test` / `totp-dev-password` avec 2FA (secret TOTP `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`). Réservés au dev.
+
+Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright contre une vraie installation en localhost, plusieurs minutes) ; `bash tests/unit.sh`, `bash tests/stack.sh`, `bash tests/e2e-install.sh` pour `install.sh` et la pile. Playwright demande les dépendances système de Chromium : `cd web && sudo npx playwright install-deps chromium`.
+
 ## Récupération
 
 **Mot de passe administrateur perdu, ou installation interrompue pendant l'initialisation de Stalwart :**
@@ -52,6 +63,8 @@ Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expun
 2. `docker compose up -d --force-recreate stalwart`
 3. Connectez-vous à `https://<nom d'hôte>:8443/admin` avec ce compte et réinitialisez le mot de passe de `admin@<domaine>` ; reportez-le dans `.env` au format `STALWART_ADMIN='admin@<domaine>:<mot de passe>'`.
 4. Videz `STALWART_RECOVERY_ADMIN` et refaites l'étape 2.
+
+**Volumes de Stalwart effacés** (`docker compose down -v`) alors que `.env` est encore rempli : `./install.sh` s'arrête en indiquant que Stalwart ne reconnaît plus l'administrateur. Videz `STALWART_ADMIN` dans `.env` et relancez `./install.sh` : un nouveau bootstrap est effectué (les anciennes données sont perdues ; restaurez une sauvegarde si besoin).
 
 ## Données personnelles (RGPD)
 

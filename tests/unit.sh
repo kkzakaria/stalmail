@@ -172,5 +172,138 @@ t "relais interactif : apostrophe refusée avant toute écriture" relay_prompt_a
 # shellcheck disable=SC2016
 t "cert_expiry port fermé : indisponible, rc=0" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; MAIL_HOSTNAME=localhost cert_expiry test 1; echo rc=$?' 2>&1)" "$(printf 'Certificat test : indisponible\nrc=0')"
 
+# backup_path : deux sauvegardes dans la même seconde ne s'écrasent pas
+bd=$(mktemp -d)
+p1=$(backup_path "$bd" 20261001T120000Z); : >"$p1"
+p2=$(backup_path "$bd" 20261001T120000Z); : >"$p2.part"
+p3=$(backup_path "$bd" 20261001T120000Z)
+t "backup_path : nom de base" eq "$p1" "$bd/20261001T120000Z.tar.gz"
+t "backup_path : suffixe si l'archive existe" eq "$p2" "$bd/20261001T120000Z-2.tar.gz"
+t "backup_path : suffixe si un .part existe" eq "$p3" "$bd/20261001T120000Z-3.tar.gz"
+rm -rf "$bd"
+
+# Refus d'un retour arrière de version mineure de Stalwart
+t "refus : retour à une mineure antérieure" eq "$(upgrade_refusal_msg v0.16.24 v0.15.9)" \
+  "retour de Stalwart v0.16.24 à v0.15.9 non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)"
+
+# shellcheck disable=SC2016
+# STALMAIL_VERSION exportée par l'opérateur : ignorée
+t "STALMAIL_VERSION de l'environnement ignorée" \
+  bash -c 'export STALMAIL_VERSION=9.9.9; source ./install.sh; [[ -z ${STALMAIL_VERSION:-} ]]'
+
+# shellcheck disable=SC2016
+# Ctrl-C pendant la copie des volumes : Stalwart est redémarré (docker factice : SIGINT au sous-shell puis retour tardif)
+t "INT pendant la sauvegarde : Stalwart redémarré" bash -c '
+  source ./install.sh; set +e
+  STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp)
+  compose() { echo "compose $*" >>"$calls"; }
+  docker() { kill -INT "$BASHPID"; sleep 1; }
+  wait_http() { :; }
+  ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
+  grep -q "compose start stalwart" "$calls"'
+
+# shellcheck disable=SC2016
+# Ctrl-C pendant le redémarrage lui-même : le trap reste armé, un 2e démarrage est lancé
+t "INT pendant compose start : Stalwart redémarré de nouveau" bash -c '
+  source ./install.sh; set +e
+  STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp); flag=$(mktemp -u)
+  compose() { echo "compose $*" >>"$calls"; if [[ $1 == start && ! -e $flag ]]; then : >"$flag"; kill -INT "$BASHPID"; sleep 1; fi; }
+  docker() { :; }
+  wait_http() { :; }
+  ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
+  [[ $(grep -c "compose start stalwart" "$calls") == 2 ]]'
+
+# shellcheck disable=SC2016
+# Ctrl-C pendant l'arrêt gracieux de Stalwart : le trap est déjà armé, Stalwart est redémarré
+t "INT pendant compose stop : Stalwart redémarré" bash -c '
+  source ./install.sh; set +e
+  STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp)
+  compose() { echo "compose $*" >>"$calls"; if [[ $1 == stop ]]; then kill -INT "$BASHPID"; fi; }
+  docker() { :; }
+  wait_http() { :; }
+  ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
+  grep -q "compose start stalwart" "$calls"'
+
+# shellcheck disable=SC2016
+# Ctrl-C (tout le groupe de processus) pendant la sauvegarde d'une mise à jour : retour au commit précédent
+t "INT pendant la sauvegarde de upgrade : retour au commit précédent" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)" && : >docker-compose.yml
+  STALMAIL_DIR=$PWD STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp)
+  load_env() { STALMAIL_VERSION=1.0.0; }
+  git() { echo "git $*" >>"$calls"; case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
+  stalwart_upgrade_allowed() { :; }; changelog_between() { :; }
+  health_check() { :; }; confirm() { :; }; wait_http() { :; }
+  compose() { echo "compose $*" >>"$calls"; }
+  ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_upgrade 2.0.0 ) >/dev/null 2>&1
+  tail -n 1 "$calls" | grep -q "^git checkout -q main$"'
+
+# Second Ctrl-C pendant le retour arrière : consigne d'intervention manuelle avec l'archive
+# shellcheck disable=SC2016
+t "INT pendant le retour arrière : consigne d'intervention manuelle" bash -c '
+  source ./install.sh; set +e
+  archive=backups/x.tar.gz prev_ref=main cur=1.0.0
+  compose() { :; }; git() { :; }
+  restore_backup() { kill -INT "$BASHPID"; sleep 1; }
+  out=$( ( rollback_upgrade ) 2>&1 )
+  [[ $out == *"intervention manuelle"* && $out == *backups/x.tar.gz* ]]'
+
+# make_netrc refuse un identifiant contenant un espace (le format netrc le couperait)
+# shellcheck disable=SC2016
+t "make_netrc : espace refusé" bash -c 'source ./install.sh; set +e; out=$( make_netrc "admin@a.fr:mot de passe" 2>&1 ); [[ $out == *espace* ]]'
+
+# Erreurs API tronquées (pas de corps entier dans les journaux)
+# shellcheck disable=SC2016
+t "stalwart_api : erreur tronquée à 300 caractères" bash -c '
+  source ./install.sh; set +e
+  long=$(printf "x%.0s" {1..2000})
+  API_URL=http://x
+  curl() { cat >/dev/null; printf "{\"methodResponses\":[[\"error\",{\"description\":\"%s\"},\"c\"]]}\n200" "$long"; }
+  API_AUTH=a:b; out=$(echo "[]" | stalwart_api 2>&1 >/dev/null)
+  (( ${#out} < 400 ))'
+
+# Relais : la création échoue (notCreated) → jamais la stratégie 'relay'
+# shellcheck disable=SC2016
+t "relais : notCreated → stratégie mx, échec signalé" bash -c '
+  source ./install.sh; set +e
+  RELAY_HOST=smtp.a.fr RELAY_PORT=587 RELAY_USER=u RELAY_PASS=p
+  log=$(mktemp)
+  set_outbound() { echo "outbound $1" >>"$log"; }
+  stalwart_api() { local req; req=$(cat)
+    case $req in
+      *MtaRoute/get*) echo "{\"methodResponses\":[[\"x:MtaRoute/get\",{\"list\":[]},\"g\"]]}" ;;
+      *MtaRoute/set*) echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"created\":null,\"notCreated\":{\"r\":{\"type\":\"invalidProperties\"}}},\"c\"]]}" ;;
+    esac; }
+  ( provision_relay ) >/dev/null 2>&1; rc=$?
+  [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
+
+# shellcheck disable=SC2016
+t "deliverability : batch ne lit rien, interactive lit" bash -c '
+  source ./install.sh; set +e
+  probe_port25() { echo closed; }; public_ip() { echo 1.2.3.4; }; resolve_a() { :; }; resolve_ptr() { :; }
+  deliverability_report() { :; }; is_tty() { return 0; }
+  MAIL_HOSTNAME=mail.a.fr RELAY_HOST=
+  n=0; read() { n=$((n+1)); return 1; }
+  deliverability batch >/dev/null 2>&1; b=$n
+  deliverability >/dev/null 2>&1; (( b == 0 && n >= 1 ))'
+
+# shellcheck disable=SC2016
+t "relais : notUpdated → die, jamais relay" bash -c '
+  source ./install.sh; set +e
+  RELAY_HOST=smtp.a.fr RELAY_PORT=587 RELAY_USER=u RELAY_PASS=p
+  log=$(mktemp)
+  set_outbound() { echo "outbound $1" >>"$log"; }
+  stalwart_api() { local req; req=$(cat)
+    case $req in
+      *MtaRoute/get*) echo "{\"methodResponses\":[[\"x:MtaRoute/get\",{\"list\":[{\"id\":\"r1\",\"name\":\"relay\"}]},\"g\"]]}" ;;
+      *MtaRoute/set*) echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"updated\":null,\"notUpdated\":{\"r1\":{\"type\":\"invalidProperties\"}}},\"u\"]]}" ;;
+    esac; }
+  ( provision_relay ) >/dev/null 2>&1; rc=$?
+  [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

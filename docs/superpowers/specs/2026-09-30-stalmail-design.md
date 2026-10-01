@@ -1,6 +1,6 @@
 # Stalmail — spécification de conception (V1)
 
-Date : 2026-09-30 · Statut : en revue (rév. 4, après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
+Date : 2026-09-30 · Statut : en revue (rév. 5, après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
 
 ## 1. Objectif
 
@@ -46,10 +46,10 @@ date, squelettes), Reader, Composer, Settings, Help, étapes email → mot de pa
 
 ```
 stalmail/
-├── web/                 # SPA Vite + React + TypeScript
+├── web/                 # SPA Vite + React + TypeScript (plan 3 : jmap/, Login, Inbox provisoire)
 ├── design/              # prototype de référence
-├── scripts/seed.ts      # injection de N mails via Email/import
-├── site/                # page provisoire servie par Caddy jusqu'à web/ (plan 3)
+├── scripts/seed.ts      # injection de N mails via Email/import (plan 4)
+├── scripts/dev-stalwart.sh  # Stalwart local prêt pour `vite dev` (alice, compte TOTP, client OAuth)
 ├── tests/               # unit.sh, stack.sh, e2e-install.sh (§8.4)
 ├── spikes/              # spikes de validation (FINDINGS.md)
 ├── Dockerfile           # build web/ → image caddy:2 + dist/ + Caddyfile
@@ -217,7 +217,10 @@ Installation (idempotente, relançable ; mode non interactif via variables d'env
    (propagation).
 
 `install.sh status` : état des conteneurs, espace disque, dates d'expiration des certificats, relance
-du diagnostic de l'étape 7.
+du diagnostic de l'étape 7. Ne demande jamais de saisie. Si les volumes ont été effacés, indique comment
+relancer le bootstrap. Les commandes `docker compose` reçoivent `--env-file`. Une valeur
+`STALMAIL_VERSION` exportée dans l'environnement est ignorée (seule celle de `.env` fait foi). Le relais
+sortant déjà présent est mis à jour en place (`x:MtaRoute/set` update, secret masqué à la relecture).
 
 ## 5. Authentification
 
@@ -230,21 +233,35 @@ L'UI de connexion est celle du design ; aucune authentification Basic.
 3. Réponse `authenticated` → champ **`client_code`** (snake_case ; la doc Stalwart écrit à tort
    `clientCode`) → `POST /auth/token`
    (`grant_type=authorization_code`, `code`, `code_verifier`, `redirect_uri`, `client_id`) → access
-   token + refresh token.
+   token + refresh token. Le secret TOTP est le champ `otpAuth` (URL `otpauth://`) de la credential
+   `Password` de `x:Account` ; il doit faire **au moins 128 bits**, sinon tout code est refusé.
 4. Identifiants invalides = HTTP 200 `{"type":"failure"}` (pas de 401) ; 429 = trop de tentatives.
    Erreurs de `/auth/token` : `access_denied` (code inconnu/expiré), `invalid_client`, `invalid_grant`.
    Messages distincts (identifiants invalides, trop de tentatives —
    Stalwart limite les essais, pas de fail2ban côté stalmail).
-5. Le mot de passe est effacé de la mémoire après l'étape 1 ou 2 ; il n'est jamais stocké.
+5. Le mot de passe est effacé de la mémoire après l'étape 1 ou 2 (au plus tard après le succès) ; il
+   n'est jamais stocké.
 6. Access token **en mémoire uniquement** ; refresh token en `localStorage` (protégé par la CSP et
    l'iframe sandbox des mails).
-7. **Refresh proactif** à `expires_in − 60 s`. Avant chaque refresh, relecture du refresh token dans
-   `localStorage` (un autre onglet a pu le faire tourner) ; écoute de l'évènement `storage` pour
-   partager la session entre onglets.
+7. **Renouvellement** (stalw.art *OAuth › Tokens*, objet `OidcProvider`, `crates/http/src/auth/oauth/token.rs`) :
+   chaque `grant_type=refresh_token` renvoie un **nouvel access token** ; un **nouveau refresh token
+   seulement** quand le restant passe sous `refreshTokenRenewal` (4 j par défaut) ; l'ancien reste valide
+   jusqu'à son expiration ; un refresh token invalide donne 400 `invalid_grant`. Le client :
+   - ne remplace le refresh token stocké **que si la réponse en fournit un** ;
+   - programme le renouvellement à `max(expires_in − 60, expires_in / 2)` s (`expires_in` non fini ou
+     ≤ 0 → 3600), délai plafonné à 2^31−1 ms ;
+   - relit le refresh token dans `localStorage` avant chaque renouvellement (un autre onglet a pu le
+     faire tourner) et écoute l'évènement `storage` pour partager la session entre onglets ;
+   - n'efface la session (`denied`) que sur HTTP 400/401 (`invalid_grant`) ; 429, 408, autres 4xx, 5xx et
+     erreurs réseau conservent la session et déclenchent un nouvel essai 30 s plus tard ;
+   - un compteur de génération écarte tout renouvellement qui se termine après une déconnexion.
 8. Appels JMAP : `Authorization: Bearer`. Sur 401 malgré tout : un seul refresh puis rejeu ; échec →
    écran de connexion.
 9. **Déconnexion locale uniquement** (Stalwart n'a pas d'endpoint de révocation) : suppression des
    tokens ; libellé UI « Se déconnecter de cet appareil ».
+
+Au démarrage, `main` attend au plus 3 s le renouvellement initial (pas d'écran de connexion fugace au
+rechargement) ; `App` réinitialise `client` et `store` quand l'authentification passe à faux.
 
 En dev (`vite dev`), `redirectUri` en `http://localhost:5173` est accepté par Stalwart parce que PKCE
 est présent (FINDINGS §3) ; il doit figurer dans les `redirectUris` du client de dev.
@@ -260,10 +277,14 @@ Aucune dépendance externe.
 - **`client.ts`** : récupère la session (`/.well-known/jmap`) au démarrage (comptes, capacités,
   `downloadUrl`, `uploadUrl`, `eventSourceUrl`). `request(calls)` envoie un lot d'appels en une
   requête avec back-references (`#ids`). Gestion du 401 (§5.8). Les URL de la session sont
-  **absolues** (`https://MAIL_HOSTNAME/…`) : utilisées telles quelles en prod ; en dev, réécrites vers
-  l'origine du proxy Vite (on garde `pathname + search`).
+  absolues sur `https://serverHostname/…` **sans le port du webmail** : elles sont **toujours**
+  réécrites vers l'origine courante (prod comme dev ; on garde `pathname + search`). `reset()` à la
+  déconnexion.
 - **`store.ts`** : maps par type (`Mailbox`, `Email`, `Thread`, `Identity`) avec leur `state`.
-  Abonnement des composants via `useSyncExternalStore`.
+  Abonnement des composants via `useSyncExternalStore`. **Périmètre du plan 3 : cache + invalidation
+  par `/changes`** (boîtes et liste de réception) ; les mises à jour optimistes et « Annuler » arrivent
+  au plan 4 avec les actions qui les utilisent. `reset()` à la déconnexion ; une erreur de synchro
+  transitoire est ignorée (le prochain évènement push réessaie).
 - **`push.ts`** : **`fetch` avec Bearer** sur `eventSourceUrl` (`types=Email,Mailbox`,
   `closeafter=no`, `ping=30` — minimum imposé par Stalwart), flux `text/event-stream` lu via `ReadableStream` et parsé à la main.
   `EventSource` natif exclu : il ne peut pas envoyer d'en-tête `Authorization` et Stalwart n'offre
@@ -272,7 +293,9 @@ Aucune dépendance externe.
   environ 2 s après livraison ; `event: ping` / `data: {"interval":<ms>}` ; fin de flux immédiatement
   détectée au redémarrage du serveur. Sur `StateChange` : `Email/changes`, `Mailbox/changes`,
   fusion, invalidation des listes touchées. Absence de ping pendant 2 × l'intervalle ou coupure →
-  reconnexion avec backoff exponentiel puis rattrapage `/changes` depuis le dernier `state`.
+  reconnexion avec backoff exponentiel (plafonné à 30 s) puis rattrapage `/changes` depuis le dernier
+  `state`. Le chien de garde est armé **avant** la connexion ; une URL vide compte comme une tentative
+  échouée ; un `onChange` de rattrapage est émis après toute tentative précédente.
   `cannotCalculateChanges` → rechargement complet du type concerné.
 
 **Chargement de la liste** (un seul aller-retour) :
@@ -310,6 +333,10 @@ rollback local + toast d'erreur. **« Annuler »** envoie au serveur l'opératio
 
 ## 7. Front (`web/src/`)
 
+> **Plan 3 (livré)** : `jmap/`, `ui/{Login,Inbox,icons}.tsx`, `app/App.tsx`, `strings.ts`, `mail.css`,
+> `main.tsx`. `Inbox.tsx` est une **vue provisoire** (liste de sujets, compteur, déconnexion), remplacée
+> au plan 4 par le portage du design. Le reste de l'arborescence ci-dessous est la cible.
+
 ```
 web/src/
 ├── jmap/                 # §6
@@ -339,7 +366,8 @@ les composants.
 service worker** en V1. Hauteurs en `100dvh` (iOS). Sur iOS, les notifications exigent l'app
 installée : l'indiquer dans Réglages → Notifications.
 
-**Vie privée** : aucune ressource externe, aucune télémétrie.
+**Vie privée** : aucune ressource externe, aucune télémétrie. Les polices auto-hébergées arrivent au
+plan 4 (d'ici là, repli sur les polices système).
 
 ### 7.1 Routes (`useRoute`, ~40 lignes sur `history.pushState` / `popstate`)
 
@@ -411,7 +439,9 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 - Composer : parsing des destinataires.
 - `useRoute` : lecture/écriture des 5 routes.
 
-### 8.2 Bout en bout (Playwright, vrai Stalwart via compose + `tls internal` + `seed.ts`)
+### 8.2 Bout en bout (Playwright contre une vraie installation : `install.sh` en localhost, build de production servi par Caddy ; `tests/e2e-web.sh`)
+
+Scénarios 1–2 livrés au plan 3 (7 tests Playwright : connexion, 2FA, rechargement, deux onglets, push) ; le reste suit les plans suivants.
 
 1. Connexion, dont compte avec 2FA TOTP.
 2. Mail envoyé en SMTP → visible sans rechargement (push).
@@ -441,8 +471,8 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
 
 ## 9. CI (GitHub Actions)
 
-1. Chaque push : lint, typecheck, Vitest.
-2. PR et `main` : compose + Playwright ; job `install` (`.github/workflows/install.yml`) : ShellCheck,
+1. Chaque push (job `web`, `.github/workflows/web.yml`) : typecheck, Vitest. « lint » = `tsc --noEmit` (pas d'ESLint en V1).
+2. PR et `main` : Playwright (`tests/e2e-web.sh`, job `web`) ; job `install` (`.github/workflows/install.yml`) : ShellCheck,
    `tests/unit.sh`, `tests/stack.sh`, `tests/e2e-install.sh`.
 3. Tag `v*` : build et push `ghcr.io/<org>/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`).
 
@@ -465,7 +495,8 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
 - Arrêt de Stalwart (`docker compose stop stalwart`, coupure de quelques secondes) → archive des
   volumes de données **et de configuration** + `.env` dans `backups/<horodatage>.tar.gz` (`0600`) →
   redémarrage. Écriture atomique (`.part` puis renommage) : jamais d'archive partielle. Une copie à chaud de
-  RocksDB n'est pas garantie cohérente.
+  RocksDB n'est pas garantie cohérente. Sûre face à Ctrl-C (Stalwart est redémarré) ; noms
+  d'archive uniques.
 - L'externalisation (restic, rclone…) est documentée dans le README, hors périmètre du script.
 
 **Mise à jour : `install.sh upgrade [version]`**
@@ -486,7 +517,11 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
 6. Échec → arrêt, retour au commit précédent, **restauration de la sauvegarde de l'étape 4** et
    contrôle de santé (le rollback d'image seul ne suffit pas après une migration de données). L'archive
    est **validée avant toute restauration** : si elle est illisible, les volumes ne sont pas touchés et
-   l'intervention manuelle est signalée.
+   l'intervention manuelle est signalée. Le rollback rétablit la branche d'origine ; après une mise à
+   jour réussie, l'image précédente du webmail est supprimée.
+7. Interruption (Ctrl-C, SIGTERM) : avant la fin de la sauvegarde, retour au commit précédent (rien
+   n'a été modifié, Stalwart est redémarré s'il était arrêté pour la sauvegarde) ; après, même
+   restauration qu'un échec (étape 6).
 
 **Git et changelog** : `main` toujours publiable, branches + PR, CI verte obligatoire, Conventional
 Commits, `CHANGELOG.md` manuel avec une section « Migration » par release (release-please si le
@@ -514,5 +549,12 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 | Épinglés / favoris | `hasKeyword` / `notKeyword` + `collapseThreads` en un lot : validé (§6) |
 | Relais sortant | `x:MtaRoute` Relay + `x:MtaOutboundStrategy.route.else` (§4.5.5) : validé par e2e |
 | Réponse `/api/auth` | Champ `client_code` (et non `clientCode`) (§5.3) |
+| Renouvellement OAuth | Nouvel access token à chaque fois, refresh token renouvelé sous 4 j, invalide → 400 `invalid_grant` : docs + code + essai réel (§5.7) |
+| TOTP | `otpAuth` sur la credential `Password`, secret ≥ 128 bits : essai réel (§5.3) |
+| Mise à jour de relais | `x:MtaRoute/set` update en place : essai réel (§4.5) |
 
 Restent à vérifier : renouvellement ACME en staging Let's Encrypt.
+
+Suivi produit (plan 4) : avec le filtre antispam par défaut de Stalwart, le courrier d'un expéditeur
+externe inconnu et anonyme arrive dans **Indésirables** ; l'UI doit rendre ce dossier visible (compteur,
+entrée de barre latérale), faute de quoi des mails légitimes paraîtraient perdus.

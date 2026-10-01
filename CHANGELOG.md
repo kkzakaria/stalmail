@@ -5,6 +5,18 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Ajouté
+- Webmail : connexion par e-mail et mot de passe avec code TOTP (2FA), session conservée au rechargement et entre onglets, boîte de réception mise à jour en temps réel (vue provisoire).
+- Environnement de développement : `scripts/dev-stalwart.sh`, `npm run dev`, tests Vitest et Playwright, job CI `web`.
+
+### Corrigé
+- `install.sh backup` : sûr face à Ctrl-C (Stalwart redémarre), noms d'archive uniques.
+- `install.sh upgrade` : le retour arrière rétablit la branche d'origine ; une `STALMAIL_VERSION` exportée est ignorée ; l'image précédente est supprimée après une mise à jour réussie.
+- Relais SMTP mis à jour en place ; `install.sh status` ne demande plus rien ; consigne de re-bootstrap si les volumes ont été effacés ; `docker compose` reçoit `--env-file`.
+
+### Migration
+- Aucune : `./install.sh upgrade` reconstruit l'image du webmail.
+
 ## [0.1.0] - 2026-10-01
 
 ### Ajouté

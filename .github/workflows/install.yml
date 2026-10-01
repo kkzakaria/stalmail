@@ -8,18 +8,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   install:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Dépendances
         run: sudo apt-get update -q && sudo apt-get install -yq shellcheck jq
       - name: ShellCheck
-        run: shellcheck install.sh tests/*.sh
+        run: shellcheck install.sh tests/*.sh scripts/*.sh
       - name: Tests unitaires
         run: bash tests/unit.sh
       - name: Pile compose

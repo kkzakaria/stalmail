@@ -35,7 +35,9 @@ t "SPA : route profonde servie par index.html" \
 t "CSP stricte" bash -c 'grep -qi "^content-security-policy: default-src .self.; script-src .self.;" <<<"$1"' _ "$(hdr https://localhost:8444/)"
 t "Referrer-Policy no-referrer" bash -c 'grep -qi "^referrer-policy: no-referrer" <<<"$1"' _ "$(hdr https://localhost:8444/)"
 t "index.html en no-cache (route profonde)" bash -c 'grep -qi "^cache-control: no-cache" <<<"$1"' _ "$(hdr https://localhost:8444/mail/inbox)"
-t "assets en immutable" bash -c 'grep -qi "^cache-control: public, max-age=31536000, immutable" <<<"$1"' _ "$(hdr https://localhost:8444/assets/app.css)"
+asset=$(curl -sk https://localhost:8444/ | grep -oE '/assets/[^"]+\.js' | head -n 1)
+t "assets Vite en immutable" bash -c 'grep -qi "^cache-control: public, max-age=31536000, immutable" <<<"$1"' _ "$(hdr "https://localhost:8444$asset")"
+t "SPA : bundle JavaScript référencé" test -n "$asset"
 t "/.well-known/jmap relayé à Stalwart (307 vers /jmap/session)" \
   bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/jmap)"
 t "/api/auth relayé à Stalwart (pas le fallback SPA)" \
@@ -48,6 +50,16 @@ t "API Stalwart sur 127.0.0.1:18081 seulement" \
   bash -c 'docker port '"$P"'-stalwart-1 8080/tcp | grep -qx "127.0.0.1:18081"'
 t "port 8080 de Stalwart non publié publiquement" \
   bash -c '! docker port '"$P"'-stalwart-1 8080/tcp | grep -q "0.0.0.0"'
+t "oauth-* relayé à Stalwart (métadonnées JSON)" \
+  bash -c 'curl -sk https://localhost:8444/.well-known/oauth-authorization-server | jq -e ".token_endpoint" >/dev/null'
+t "pas de CSP sur une réponse relayée" \
+  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^content-security-policy:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
+t "pas d'en-tête Server sur une réponse relayée" \
+  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
+t "pas d'en-tête Server sur la SPA" \
+  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
+t "HTTP→HTTPS : status et pas d'en-tête Server" \
+  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr http://localhost/boite)"
 
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
