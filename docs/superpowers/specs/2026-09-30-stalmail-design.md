@@ -552,6 +552,7 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 | Renouvellement OAuth | Nouvel access token à chaque fois, refresh token renouvelé sous 4 j, invalide → 400 `invalid_grant` : docs + code + essai réel (§5.7) |
 | TOTP | `otpAuth` sur la credential `Password`, secret ≥ 128 bits : essai réel (§5.3) |
 | Mise à jour de relais | `x:MtaRoute/set` update en place : essai réel (§4.5) |
+| URL publique | `STALWART_PUBLIC_URL` fixe schéma, hôte et port des découvertes OAuth/JMAP ; réglée sur l'admin (`https://MAIL_HOSTNAME:ADMIN_PORT`), sinon la connexion de l'admin vise le port 443 du webmail : docs (Reverse proxy, Environment variables) + essai réel |
 
 Restent à vérifier : renouvellement ACME en staging Let's Encrypt.
 

@@ -45,6 +45,9 @@ t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_
 t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 6
 t "webmail servi avec CSP" bash -c 'curl -sk -D - -o /dev/null https://localhost/ | grep -qi "^content-security-policy:"'
 t "admin Stalwart sur 8443" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:8443/admin); [[ $c =~ ^(200|30[0-9])$ ]]'
+# La connexion de l'admin suit authorization_endpoint : sans le port, elle part vers le webmail.
+t "OAuth : authorization_endpoint sur le port de l'admin" \
+  bash -c 'curl -sk https://localhost:8443/.well-known/oauth-authorization-server | jq -e '"'"'.authorization_endpoint | startswith("https://localhost:8443/")'"'"' >/dev/null'
 
 # --- Idempotence (Review Focus) ---
 run out-rerun.txt ./install.sh
