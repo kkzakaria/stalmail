@@ -173,16 +173,22 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
   const ref = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const saved = useRef(identity.htmlSignature);
-  useEffect(() => {
-    if (ref.current) ref.current.innerHTML = clean(identity.htmlSignature);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const commit = () => {
-    const raw = ref.current?.innerHTML ?? '';
-    const html = htmlToText(raw).trim() || ref.current?.querySelector('img') ? clean(raw) : ''; // vide : pas de signature
+  const save = useRef(onSave);
+  save.current = onSave;
+  const commitFrom = (el: HTMLElement | null) => {
+    const raw = el?.innerHTML ?? '';
+    const html = (htmlToText(raw).trim() || el?.querySelector('img')) ? clean(raw) : ''; // vide : pas de signature
     if (html === saved.current) return;
-    saved.current = html;
-    void onSave({ htmlSignature: html, textSignature: htmlToText(html).trim() });
+    void save.current({ htmlSignature: html, textSignature: htmlToText(html).trim() }).then((ok) => {
+      if (ok) saved.current = html; // en cas d'échec, le prochain blur réessaie
+    });
   };
+  const commit = () => commitFrom(ref.current);
+  useEffect(() => {
+    const el = ref.current;
+    if (el) el.innerHTML = clean(identity.htmlSignature);
+    return () => commitFrom(el); // quitter les réglages sans blur : le nœud détaché garde son contenu
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const exec = (cmd: string, value?: string) => {
     ref.current?.focus();
     document.execCommand(cmd, false, value);
