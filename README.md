@@ -53,7 +53,7 @@ cd web && npm install && npm run dev   # http://localhost:5173
 
 Comptes de dev : `alice@example.test` / `alice-dev-password` ; `totp@example.test` / `totp-dev-password` avec 2FA (secret TOTP `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`). Réservés au dev.
 
-Raccourcis du webmail : `/` rechercher, `j`/`k` conversation suivante/précédente, `Entrée` ouvrir, `u` fermer, `e` archiver, `#` supprimer, `s` favori, `x` sélectionner, `g` puis `i`/`f`/`e`/`b`/`a`/`j`/`c` pour changer de dossier.
+Raccourcis du webmail : `/` rechercher, `j`/`k` conversation suivante/précédente, `Entrée` ouvrir, `u` fermer, `e` archiver, `#` supprimer, `s` favori, `x` sélectionner, `g` puis `i`/`f`/`e`/`b`/`a`/`j`/`c` pour changer de dossier, `c` nouveau message, Ctrl+Entrée envoyer.
 
 Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright contre une vraie installation en localhost, plusieurs minutes) ; `bash tests/unit.sh`, `bash tests/stack.sh`, `bash tests/e2e-install.sh` pour `install.sh` et la pile. Playwright demande les dépendances système de Chromium : `cd web && sudo npx playwright install-deps chromium`.
 

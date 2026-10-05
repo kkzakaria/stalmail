@@ -1,6 +1,6 @@
 # Stalmail — spécification de conception (V1)
 
-Date : 2026-09-30 · Statut : en revue (rév. 6, après plan 4a ; rév. 5 : après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
+Date : 2026-09-30 · Statut : en revue (rév. 7, après plan 4b ; rév. 6 : après plan 4a ; rév. 5 : après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
 
 ## 1. Objectif
 
@@ -295,7 +295,7 @@ Aucune dépendance externe.
   fusion, invalidation des listes touchées. Absence de ping pendant 2 × l'intervalle ou coupure →
   reconnexion avec backoff exponentiel (plafonné à 30 s) puis rattrapage `/changes` depuis le dernier
   `state`. Le chien de garde est armé **avant** la connexion ; une URL vide compte comme une tentative
-  échouée ; un `onChange` de rattrapage est émis après toute tentative précédente.
+  échouée ; un `onChange` de rattrapage est émis à chaque connexion, la première comprise (un changement survenu pendant l'ouverture du flux n'est pas notifié).
   `cannotCalculateChanges` → rechargement complet du type concerné.
 
 **Chargement de la liste** (un seul aller-retour) :
@@ -341,8 +341,8 @@ l'`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mailbo
 | Favoris | requête `hasKeyword: $flagged` (pas une mailbox) |
 | Lu / favori / épinglé | keywords `$seen`, `$flagged`, `$pinned` |
 | Recherche | `Email/query` filtre `text` (plein texte serveur) |
-| Envoi | `Email/set` (brouillon) + `EmailSubmission/set` (`onSuccessUpdateEmail` → Envoyés) |
-| Annulation d'envoi | délai client (0/10/30 s) avant `EmailSubmission/set` |
+| Envoi | `Email/set` (brouillon) + `EmailSubmission/set` (`onSuccessUpdateEmail` → Envoyés) ; enveloppe explicite (À + Cc + Cci) ; Cci absent des en-têtes |
+| Annulation d'envoi | soumission immédiate avec `HOLDFOR` (extension `FUTURERELEASE`) ; « Annuler » = `EmailSubmission/set` `undoStatus: canceled` + retour en Brouillons ; délai 0 / 10 / 30 s (défaut 10, `localStorage` `stalmail.sendDelay`) |
 | Signature, nom, réponse-à | `Identity/set` (`htmlSignature`, `name`, `replyTo`) |
 | Sélecteur de compte | comptes de la session JMAP (dont boîtes partagées) |
 
@@ -356,6 +356,8 @@ l'`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mailbo
 > brouillons), liste (recherche, filtres, période, tri, pagination, sélection), lecteur, actions
 > optimistes avec annulation, étiquettes, clavier. Rédaction : plan 4b ; Réglages, Aide, PWA, polices,
 > performance, release : plan 4c. Nom affiché = partie locale de l'adresse jusqu'au profil (4c).
+>
+> **Plan 4b (livré)** : éditeur, envoi annulable côté serveur, brouillons automatiques, pièces jointes et images intégrées, réponse rapide, répondre à tous, transfert, raccourcis `c` et Ctrl+Entrée.
 
 ```
 web/src/
@@ -427,7 +429,15 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 - Envoi `multipart/alternative` (HTML + texte).
 - Images collées ou insérées (`data:`) converties à l'envoi en pièces jointes inline `cid:` via
   `uploadUrl`.
-- Pièces jointes via `uploadUrl`. Brouillons sauvegardés par `Email/set` (debounce).
+- Pièces jointes via `uploadUrl`.
+- Brouillon = `create` du nouveau + `destroy` de l'ancien (un Email est immuable), 1500 ms après la dernière modification, un enregistrement à la fois ; les erreurs d'enregistrement et d'envoi sont affichées et l'éditeur ne se ferme jamais tant qu'un brouillon n'est pas enregistré.
+- Champs d'adresses vides omis (Stalwart refuse `null`).
+- Tout HTML inséré dans l'éditeur (citation, signature, brouillon rouvert, collage) est assaini.
+- Réponse rapide (texte, conservé par fil pendant la session) pour Répondre / Répondre à tous, avec passage à l'éditeur ; Transférer ouvre l'éditeur et reprend les pièces jointes.
+- Un seul éditeur à la fois (« Un message est déjà en cours de rédaction »).
+- Citation construite depuis le texte de l'original.
+- Ouvrir un brouillon depuis Brouillons ouvre l'éditeur ; ses images intégrées sont conservées (corps verrouillé pendant leur chargement).
+- Expéditeur : identité de l'adresse de connexion, nom seulement s'il diffère de l'adresse.
 
 ### 7.4 Réglages V1
 
@@ -467,7 +477,7 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 
 ### 8.2 Bout en bout (Playwright contre une vraie installation : `install.sh` en localhost, build de production servi par Caddy ; `tests/e2e-web.sh`)
 
-Scénarios 1–2 livrés au plan 3 ; 4 (archiver + annuler, étiqueter un fil de deux messages, lu/non lu, recherche), 5 (390 px) et 6 (sans la rédaction) au plan 4a ; 3, la rédaction du 6 et le 7 suivent.
+Scénarios 1–2 livrés au plan 3 ; 4 (archiver + annuler, étiqueter un fil de deux messages, lu/non lu, recherche), 5 (390 px) au plan 4a ; 3 et 6 (rédaction comprise) au plan 4b ; le 7 suit.
 
 1. Connexion, dont compte avec 2FA TOTP.
 2. Mail envoyé en SMTP → visible sans rechargement (push).
@@ -576,6 +586,9 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 | Boîtes par défaut | Pas d'Archive pour un nouveau compte → créée à la demande : docs (`defaultFolders`) + essai réel |
 | Épinglés + `collapseThreads` | `notKeyword: $pinned` renvoie un autre email d'un fil épinglé → dédoublonnage client : essai réel |
 | Ressources distantes dans le CSS des mails | Formes CSS hors d'atteinte des expressions régulières (image-set, échappements, continuation de chaîne) prouvées dans Chromium → CSP propre au document du mail + rejet du CSS non analysable : revue de la tâche 4 du plan 4a |
+| Envoi différé | `FUTURERELEASE` (`HOLDFOR`) + `undoStatus: canceled` : rien n'est livré, essai réel |
+| Message-ID | attribué par le serveur à un `Email/set create` : essai réel |
+| Champs d'adresses | `null` refusé (`invalidProperties`) → propriété omise : essai réel |
 | Relais sortant | `x:MtaRoute` Relay + `x:MtaOutboundStrategy.route.else` (§4.5.5) : validé par e2e |
 | Réponse `/api/auth` | Champ `client_code` (et non `clientCode`) (§5.3) |
 | Renouvellement OAuth | Nouvel access token à chaque fois, refresh token renouvelé sous 4 j, invalide → 400 `invalid_grant` : docs + code + essai réel (§5.7) |

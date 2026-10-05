@@ -36,3 +36,22 @@ test('parcours au clavier seul : j/k, flèches, Entrée, archiver, aller aux arc
   await page.keyboard.press('/');
   await expect(page.getByLabel('Rechercher dans les messages')).toBeFocused();
 });
+
+test('rédiger et envoyer au clavier : c, Tab, Ctrl+Entrée (spec §8.2 scénario 6)', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('stalmail.sendDelay', '0'));
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  const subject = `clavier-envoi ${Date.now()}`;
+  await page.keyboard.press('c');
+  const c = page.getByRole('dialog', { name: 'Rédaction' });
+  await expect(c.getByLabel('À', { exact: true })).toBeFocused();
+  await page.keyboard.type(env('E2E_ALICE_EMAIL'));
+  await page.keyboard.press('Tab');
+  await expect(c.getByLabel('Objet')).toBeFocused();
+  await page.keyboard.type(subject);
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Envoyé au clavier.');
+  await page.keyboard.press('Control+Enter');
+  await expect(c).toHaveCount(0);
+  await expect(row(page, subject)).toBeVisible({ timeout: 20_000 });
+});
