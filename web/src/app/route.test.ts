@@ -29,4 +29,9 @@ describe('routes (spec §7.1)', () => {
     expect(withThread({ name: 'search', q: 'x', threadId: 'T' }, undefined)).toEqual({ name: 'search', q: 'x' });
     expect(withThread({ name: 'help' }, 'T')).toEqual({ name: 'help' });
   });
+
+  it('URLs mal encodées ne plantent pas', () => {
+    expect(parseRoute('/label/%')).toEqual({ name: 'label', id: '%' });
+    expect(parseRoute('/mail/inbox/%E0%A4%A')).toEqual({ name: 'folder', folder: 'inbox', threadId: '%E0%A4%A' });
+  });
 });

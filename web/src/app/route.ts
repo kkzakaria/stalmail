@@ -11,13 +11,20 @@ export type Route =
   | { name: 'help' };
 
 const isFolder = (s: string): s is Folder => (FOLDERS as readonly string[]).includes(s);
-const dec = (s: string | undefined) => (s ? decodeURIComponent(s) : undefined);
+const safeDec = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+const dec = (s: string | undefined) => (s ? safeDec(s) : undefined);
 const clean = <T extends object>(r: T): T => Object.fromEntries(Object.entries(r).filter(([, v]) => v !== undefined)) as T;
 
 export function parseRoute(pathname: string, search = ''): Route {
   const [a, b, c] = pathname.split('/').filter(Boolean);
   if (a === 'mail' && b && isFolder(b)) return clean({ name: 'folder', folder: b, threadId: dec(c) });
-  if (a === 'label' && b) return clean({ name: 'label', id: decodeURIComponent(b), threadId: dec(c) });
+  if (a === 'label' && b) return clean({ name: 'label', id: safeDec(b), threadId: dec(c) });
   if (a === 'search') {
     const p = new URLSearchParams(search);
     return clean({ name: 'search', q: p.get('q') ?? '', threadId: p.get('thread') ?? undefined });
