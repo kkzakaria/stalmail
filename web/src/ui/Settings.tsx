@@ -7,13 +7,14 @@ import { sendDelay, setSendDelay } from '../app/useSend';
 import { htmlToText, parseRecipients } from '../jmap/compose';
 import { fromOf, type Identity, type IdentityPatch } from '../jmap/send';
 import { t } from '../strings';
-import { Avatar, colorFor } from './bits';
+import { Avatar, colorFor, PALETTE, type Label } from './bits';
 import { Icon } from './icons';
 import { sanitizeEmailHtml } from './sanitize';
 
 export const SECTIONS = [
   { id: 'profile', icon: 'user', group: 'account' },
   { id: 'compose', icon: 'signature', group: 'account' },
+  { id: 'labels', icon: 'tag', group: 'account' },
   { id: 'privacy', icon: 'lock', group: 'account' },
   { id: 'appearance', icon: 'sun', group: 'device' },
 ] as const;
@@ -241,6 +242,132 @@ function Compose({ identity, onSave, onToast }: { identity: Identity; onSave: Sa
   );
 }
 
+export interface LabelOps {
+  onCreate: (name: string, color: string) => void;
+  onRename: (id: string, name: string) => Promise<boolean>;
+  onRecolor: (id: string, color: string) => void;
+  onDelete: (label: Label) => void;
+}
+
+function Swatches({ value, label, onPick }: { value: string; label: (c: string) => string; onPick: (c: string) => void }) {
+  return (
+    <div className="swatches">
+      {PALETTE.map((c) => (
+        <button key={c} type="button" className={'sw' + (value === c ? ' on' : '')} style={{ background: c }} aria-label={label(c)} aria-pressed={value === c} onClick={() => onPick(c)} />
+      ))}
+    </div>
+  );
+}
+
+// Ligne d'étiquette (portage de SetLabelRow) : couleur, nom renommé en quittant le champ, suppression confirmée.
+function LabelRow({ label, ops }: { label: Label; ops: LabelOps }) {
+  const [name, setName] = useState(label.name);
+  const [colors, setColors] = useState(false);
+  useEffect(() => setName(label.name), [label.name]);
+  const commit = async () => {
+    const n = name.trim();
+    if (!n || n === label.name || !(await ops.onRename(label.id, n))) setName(label.name);
+  };
+  return (
+    <div className="set-label-row">
+      <div className="set-label-color">
+        <button type="button" className="set-label-dot" style={{ background: label.color }} aria-label={t.settings.labelColor(label.name)} aria-expanded={colors} onClick={() => setColors((o) => !o)} />
+        {colors && (
+          <>
+            <div className="menu-scrim" onClick={() => setColors(false)} />
+            <div className="popover" style={{ top: '100%', left: 0, marginTop: 6, minWidth: 0, zIndex: 60, padding: 6 }}>
+              <Swatches
+                value={label.color}
+                label={t.labels.color}
+                onPick={(c) => {
+                  ops.onRecolor(label.id, c);
+                  setColors(false);
+                }}
+              />
+            </div>
+          </>
+        )}
+      </div>
+      <input
+        className="set-label-name"
+        aria-label={t.settings.labelRename(label.name)}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onBlur={() => void commit()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            setName(label.name);
+            e.currentTarget.blur();
+          }
+        }}
+      />
+      <button type="button" className="icon-btn sm set-label-del" aria-label={t.settings.labelDelete(label.name)} onClick={() => ops.onDelete(label)}>
+        <Icon name="trash2" size={16} />
+      </button>
+    </div>
+  );
+}
+
+function Labels({ labels, ops }: { labels: Label[]; ops: LabelOps }) {
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState('');
+  const [color, setColor] = useState(PALETTE[0]);
+  const close = () => {
+    setCreating(false);
+    setName('');
+  };
+  const submit = () => {
+    if (!name.trim()) return;
+    ops.onCreate(name.trim(), color);
+    close();
+  };
+  return (
+    <Card title={t.settings.labelsCount(labels.length)} last>
+      <div className="set-labels">
+        {!labels.length && <div className="set-empty">{t.settings.labelsEmpty}</div>}
+        {labels.map((l) => (
+          <LabelRow key={l.id} label={l} ops={ops} />
+        ))}
+      </div>
+      {creating ? (
+        <div className="set-label-create">
+          <span className="set-label-dot" style={{ background: color }} />
+          <input
+            autoFocus
+            className="set-label-name"
+            aria-label={t.settings.labelName}
+            placeholder={t.settings.labelName}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submit();
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                close();
+              }
+            }}
+          />
+          <div className="set-label-palette">
+            <Swatches value={color} label={t.labels.color} onPick={setColor} />
+          </div>
+          <button type="button" className="btn-primary" style={{ height: 32, fontSize: 12.5 }} disabled={!name.trim()} onClick={submit}>
+            {t.settings.labelCreate}
+          </button>
+          <button type="button" className="icon-btn sm" aria-label={t.settings.labelCancel} onClick={close}>
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+      ) : (
+        <button type="button" className="set-add" onClick={() => setCreating(true)}>
+          <Icon name="plus" size={16} /> {t.settings.labelNew}
+        </button>
+      )}
+    </Card>
+  );
+}
+
 // Espace compte de Stalwart (mot de passe, validation en deux étapes) : adresse fournie par le frontal (/config.json).
 function useAccountUrl() {
   const [url, setUrl] = useState<string | null>(null);
@@ -298,6 +425,8 @@ export interface SettingsProps {
   email: string;
   identity: Identity | null;
   onSaveIdentity: Save;
+  labels: Label[];
+  labelOps: LabelOps;
   onToast: (msg: string) => void;
   theme: Theme;
   onTheme: (v: Theme) => void;
@@ -318,6 +447,8 @@ export function Settings(p: SettingsProps) {
         return id ? <Profile key={id.id} identity={id} onSave={p.onSaveIdentity} onToast={p.onToast} /> : <Loading />;
       case 'compose':
         return id ? <Compose key={id.id} identity={id} onSave={p.onSaveIdentity} onToast={p.onToast} /> : <Loading />;
+      case 'labels':
+        return <Labels labels={p.labels} ops={p.labelOps} />;
       case 'privacy':
         return <Privacy />;
       case 'appearance':

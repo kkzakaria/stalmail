@@ -32,6 +32,24 @@ function fakeServer(emails: Item[]) {
   const h: Record<string, (a: Args, id: string) => Res> = {
     'Mailbox/get': () => ({ list: boxes, state: 'M1' }),
     'Mailbox/set': (a) => {
+      if (a.update) {
+        const [bid, v] = Object.entries(a.update as Record<string, { name: string }>)[0];
+        if (boxes.some((b) => b.name === v.name)) return { notUpdated: { [bid]: { type: 'invalidProperties' } } };
+        boxes = boxes.map((b) => (b.id === bid ? { ...b, name: v.name } : b));
+        return { updated: { [bid]: null } };
+      }
+      if (a.destroy) {
+        const bid = (a.destroy as string[])[0];
+        const inside = inBox(bid);
+        if (inside.length && !a.onDestroyRemoveEmails) return { notDestroyed: { [bid]: { type: 'mailboxHasEmail' } } };
+        for (const eid of inside) {
+          const { [bid]: _, ...rest } = db.get(eid)!.mailboxIds;
+          if (Object.keys(rest).length) db.set(eid, { ...db.get(eid)!, mailboxIds: rest });
+          else db.delete(eid);
+        }
+        boxes = boxes.filter((b) => b.id !== bid);
+        return { destroyed: [bid] };
+      }
       const [k, v] = Object.entries(a.create as Record<string, { name: string; role?: string }>)[0];
       const id = v.role ?? 'new';
       boxes = [...boxes, mb(id, v.role ?? null, v.name)];
@@ -39,6 +57,7 @@ function fakeServer(emails: Item[]) {
     },
     'Email/query': (a, id) => {
       if (id === 'p') return { ids: [] };
+      if (id === 'lq') return { ids: (page = inBox(a.filter.inMailbox).slice(a.position, a.position + a.limit)) };
       const box = (a.filter.conditions as Args[]).find((c) => c.inMailbox)?.inMailbox ?? 'in';
       const all = inBox(box);
       const pos = a.position ?? 0;
@@ -47,7 +66,7 @@ function fakeServer(emails: Item[]) {
     },
     'Email/get': (a, id) => {
       if (id === 'pg') return { list: [], state: `E${version}` };
-      const ids: string[] = id === 'og' ? page : id === 'e' ? threadOf(thread) : a.ids;
+      const ids: string[] = id === 'og' || id === 'lg' ? page : id === 'e' ? threadOf(thread) : a.ids;
       return { list: ids.flatMap((x) => db.get(x) ?? []), state: `E${version}` };
     },
     'Thread/get': (a, id) => {
@@ -99,6 +118,32 @@ async function ready(srv: ReturnType<typeof fakeServer>, params = folder('inbox'
   return s;
 }
 const threads = (s: ReturnType<typeof createStore>) => s.getState().list!.items.map((i) => i.threadId);
+
+describe('étiquettes (réglages)', () => {
+  it('renommer : Mailbox/set puis boîtes relues ; nom déjà pris → erreur', async () => {
+    const srv = fakeServer([item(1)]);
+    const s = await ready(srv);
+    await s.renameLabel('lb', 'Clients');
+    expect(srv.calls('Mailbox/set')[0].args).toEqual({ update: { lb: { name: 'Clients' } } });
+    expect(s.getState().mailboxes.find((m) => m.id === 'lb')!.name).toBe('Clients');
+    await expect(s.renameLabel('lb', 'Clients')).rejects.toMatchObject({ type: 'invalidProperties' });
+  });
+  it('supprimer : les messages seulement étiquetés vont dans Archivés, les autres gardent leurs dossiers', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { lb: true } }), item(2, { mailboxIds: { in: true, lb: true } })]);
+    const s = await ready(srv);
+    await s.deleteLabel('lb');
+    expect(srv.db.get('e1')!.mailboxIds).toEqual({ archive: true });
+    expect(srv.db.get('e2')!.mailboxIds).toEqual({ in: true });
+    expect(s.getState().mailboxes.map((m) => m.id)).not.toContain('lb');
+    expect(srv.calls('Mailbox/set').at(-1)!.args).toEqual({ destroy: ['lb'], onDestroyRemoveEmails: true });
+  });
+  it('création : abonnée (visible des autres clients IMAP)', async () => {
+    const srv = fakeServer([]);
+    const s = await ready(srv);
+    await s.createLabel('Devis');
+    expect(srv.calls('Mailbox/set')[0].args).toEqual({ create: { l: { name: 'Devis', isSubscribed: true } } });
+  });
+});
 
 describe('store', () => {
   it('liste : fils de la vue avec les emails de chaque fil', async () => {

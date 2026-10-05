@@ -7,7 +7,7 @@ import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, 
 import { startPush } from '../jmap/push';
 import { useStore, type Store } from '../jmap/store';
 import { t } from '../strings';
-import { nameOf } from '../ui/bits';
+import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
 import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
@@ -39,7 +39,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const touch = useMedia('(hover: none) and (pointer: coarse)');
   const [theme, setTheme] = useState<Theme>(getTheme);
   const [navOpen, setNavOpen] = useState(false);
-  const [confirm, setConfirm] = useState<{ kind: 'logout' } | { kind: 'destroy'; ids: string[] } | null>(null);
+  const [confirm, setConfirm] = useState<{ kind: 'logout' } | { kind: 'destroy'; ids: string[] } | { kind: 'label'; label: Label } | null>(null);
   const [colors, setColors] = useState(loadLabelColors);
   const [rowMenu, setRowMenu] = useState<{ threadId: string; at: Point } | null>(null);
   const [boot, setBoot] = useState(0);
@@ -191,6 +191,32 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       show(t.toast.failed);
     }
   };
+  // Réglages → Étiquettes : couleur sur cet appareil ; nom et suppression sur le serveur.
+  const labelOps = {
+    onCreate: (name: string, color: string) => void createLabel(name, color, []),
+    onRename: async (id: string, name: string) => {
+      try {
+        await store.renameLabel(id, name);
+        show(t.settings.saved);
+        return true;
+      } catch {
+        show(t.settings.saveFailed);
+        return false;
+      }
+    },
+    onRecolor: (id: string, color: string) => setColors((c) => saveLabelColor(c, id, color)),
+    onDelete: (label: Label) => setConfirm({ kind: 'label', label }),
+  };
+  const deleteLabel = async (label: Label) => {
+    setConfirm(null);
+    try {
+      await store.deleteLabel(label.id);
+      show(t.settings.labelDeleted(label.name));
+    } catch {
+      show(t.toast.failed);
+    }
+  };
+
   // Dossier Brouillons : ouvrir une ligne rouvre le brouillon dans l'éditeur (écart n° 6).
   const inDrafts = route.name === 'folder' && route.folder === 'drafts';
   const openDraft = async (threadId: string) => {
@@ -304,6 +330,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             email={username}
             identity={identity}
             onSaveIdentity={saveIdentity}
+            labels={labels}
+            labelOps={labelOps}
             onToast={(msg) => show(msg)}
             theme={theme}
             onTheme={(v) => {
@@ -409,6 +437,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       </div>
       {confirm?.kind === 'logout' && (
         <ConfirmModal icon="logout" title={t.logout.title} text={t.logout.text} cancel={t.logout.cancel} confirm={t.logout.confirm} onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); onLogout(); }} />
+      )}
+      {confirm?.kind === 'label' && (
+        <ConfirmModal icon="tag" title={t.settings.deleteLabelTitle(confirm.label.name)} text={t.settings.deleteLabelText} cancel={t.settings.labelCancel} confirm={t.settings.deleteLabelConfirm} onCancel={() => setConfirm(null)} onConfirm={() => void deleteLabel(confirm.label)} />
       )}
       {confirm?.kind === 'destroy' && (
         <ConfirmModal icon="trash2" title={t.destroy.title(confirm.ids.length)} text={t.destroy.text} cancel={t.destroy.cancel} confirm={t.destroy.confirm} onCancel={() => setConfirm(null)} onConfirm={() => void destroy(confirm.ids)} />

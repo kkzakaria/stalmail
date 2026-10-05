@@ -40,6 +40,7 @@ export type Undo = () => Promise<void>;
 interface Changes { newState: string; created: string[]; updated: string[]; destroyed: string[]; hasMoreChanges: boolean }
 
 export type Store = ReturnType<typeof createStore>;
+const LABEL_PAGE = 500;
 
 export function createStore(client: Pick<Client, 'request'>) {
   let state: StoreState = { status: 'idle', mailboxes: [], list: null, thread: null };
@@ -267,9 +268,10 @@ export function createStore(client: Pick<Client, 'request'>) {
     }
   }
 
+  // Abonnée : sinon les clients IMAP la masquent (Stalwart crée les boîtes non abonnées).
   async function createLabel(name: string): Promise<string> {
     const r = await client.request([
-      ['Mailbox/set', { create: { l: { name } } }, 's'],
+      ['Mailbox/set', { create: { l: { name, isSubscribed: true } } }, 's'],
       ['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm'],
     ]);
     const id = setResult(r, 's').created?.l?.id;
@@ -278,6 +280,39 @@ export function createStore(client: Pick<Client, 'request'>) {
     states.Mailbox = mb.state;
     set({ mailboxes: mb.list });
     return id;
+  }
+
+  // Réglages → Étiquettes. Les boîtes sont relues dans la même requête (compteurs, ordre, noms).
+  async function setMailboxes(calls: Invocation[]) {
+    const r = await client.request([...calls, ['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm']]);
+    for (const [, , id] of calls) setResult(r, id);
+    const mb = result<{ list: Mailbox[]; state: string }>(r, 'm');
+    states.Mailbox = mb.state;
+    set({ mailboxes: mb.list });
+  }
+
+  const renameLabel = (id: string, name: string) => setMailboxes([['Mailbox/set', { update: { [id]: { name } } }, 's']]);
+
+  // Supprimer une étiquette ne supprime aucun message : ceux qui n'étaient que sous elle passent dans Archivés,
+  // puis la boîte est détruite (onDestroyRemoveEmails ne retire alors plus que l'étiquette).
+  async function deleteLabel(id: string) {
+    await ensureArchive();
+    const archive = roles().archive!;
+    const only: string[] = [];
+    for (let position = 0; ; position += LABEL_PAGE) {
+      const r = await client.request([
+        ['Email/query', { filter: { inMailbox: id }, position, limit: LABEL_PAGE }, 'lq'],
+        ['Email/get', { '#ids': { resultOf: 'lq', name: 'Email/query', path: '/ids' }, properties: ['mailboxIds'] }, 'lg'],
+      ]);
+      const list = result<{ list: EmailState[] }>(r, 'lg').list;
+      only.push(...list.filter((e) => Object.keys(e.mailboxIds).filter((k) => e.mailboxIds[k]).length === 1).map((e) => e.id));
+      if (list.length < LABEL_PAGE) break;
+    }
+    const calls: Invocation[] = [];
+    if (only.length) calls.push(['Email/set', { update: Object.fromEntries(only.map((e) => [e, { [`mailboxIds/${archive}`]: true }])) }, 'a']);
+    calls.push(['Mailbox/set', { destroy: [id], onDestroyRemoveEmails: true }, 's']);
+    await setMailboxes(calls);
+    void sync();
   }
 
   async function syncOnce() {
@@ -355,6 +390,8 @@ export function createStore(client: Pick<Client, 'request'>) {
     closeThread,
     act,
     createLabel,
+    renameLabel,
+    deleteLabel,
     sync,
     reset() {
       gen++;
