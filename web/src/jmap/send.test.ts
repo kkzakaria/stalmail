@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Invocation } from './client';
 import type { Draft } from './compose';
 import { cancelSend, deleteDraft, fromOf, inliner, loadIdentities, pickIdentity, saveDraft, sendDraft } from './send';
@@ -95,7 +95,9 @@ describe('envoi', () => {
 });
 
 describe('images intégrées', () => {
+  afterEach(() => vi.unstubAllGlobals());
   it('data: → cid:, téléversée une seule fois (même image, appels successifs)', async () => {
+    vi.stubGlobal('fetch', () => Promise.reject(new Error('fetch interdit par la CSP')));
     const ups: Blob[] = [];
     const inline = inliner(async (b) => (ups.push(b), { blobId: `B${ups.length}`, type: b.type }));
     const png = 'data:image/png;base64,iVBORw0KGgo=';
@@ -103,6 +105,8 @@ describe('images intégrées', () => {
     expect(ups).toHaveLength(1);
     expect(first.inline).toHaveLength(1);
     expect(first.inline[0]).toMatchObject({ blobId: 'B1', type: 'image/png' });
+    expect(ups[0].type).toBe('image/png');
+    expect(ups[0].size).toBe(8); // octets décodés de iVBORw0KGgo=
     expect(first.html).not.toContain('data:');
     expect(first.html.match(/cid:/g)).toHaveLength(2);
     const again = await inline(`<img src="${png}">`);

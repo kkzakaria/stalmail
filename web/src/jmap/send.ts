@@ -76,6 +76,21 @@ export async function cancelSend(c: Api, roles: Roles, s: Sent): Promise<void> {
   );
 }
 
+// Pas de fetch(data:) : la CSP (default-src 'self') l'interdit dans le navigateur.
+function dataUrlToBlob(url: string): Blob {
+  const comma = url.indexOf(',');
+  const meta = url.slice(5, comma); // après « data: »
+  const data = url.slice(comma + 1);
+  const type = meta.split(';')[0] || 'application/octet-stream';
+  if (meta.endsWith(';base64')) {
+    const bin = atob(data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type });
+  }
+  return new Blob([decodeURIComponent(data)], { type });
+}
+
 // Images collées ou insérées (data:) → pièces intégrées cid: (spec §7.3), téléversées une seule fois par éditeur.
 // ponytail: les images cid: d'un brouillon rouvert sont perdues (l'assainissement retire leur src) ; à traiter si l'usage le demande.
 export function inliner(upload: (b: Blob) => Promise<{ blobId: string; type: string }>) {
@@ -87,7 +102,7 @@ export function inliner(upload: (b: Blob) => Promise<{ blobId: string; type: str
       const src = img.getAttribute('src')!;
       let inl = cache.get(src);
       if (!inl) {
-        const blob = await (await fetch(src)).blob();
+        const blob = dataUrlToBlob(src);
         const up = await upload(blob);
         inl = { blobId: up.blobId, type: up.type || blob.type, cid: `${crypto.randomUUID()}@stalmail` };
         cache.set(src, inl);
