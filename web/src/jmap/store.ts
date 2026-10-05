@@ -298,20 +298,24 @@ export function createStore(client: Pick<Client, 'request'>) {
   async function deleteLabel(id: string) {
     await ensureArchive();
     const archive = roles().archive!;
-    const only: string[] = [];
-    for (let position = 0; ; position += LABEL_PAGE) {
+    // Messages déplacés par lots, chacun vérifié (setResult) avant de détruire : la boîte n'est détruite que vide
+    // (sans onDestroyRemoveEmails), donc un message arrivé entre-temps fait échouer la destruction au lieu d'être perdu.
+    let last = '';
+    for (;;) {
       const r = await client.request([
-        ['Email/query', { filter: { inMailbox: id }, position, limit: LABEL_PAGE }, 'lq'],
+        ['Email/query', { filter: { inMailbox: id }, position: 0, limit: LABEL_PAGE }, 'lq'],
         ['Email/get', { '#ids': { resultOf: 'lq', name: 'Email/query', path: '/ids' }, properties: ['mailboxIds'] }, 'lg'],
       ]);
       const list = result<{ list: EmailState[] }>(r, 'lg').list;
-      only.push(...list.filter((e) => Object.keys(e.mailboxIds).filter((k) => e.mailboxIds[k]).length === 1).map((e) => e.id));
-      if (list.length < LABEL_PAGE) break;
+      if (!list.length) break;
+      if (list[0].id === last) throw new JmapError('noProgress', id); // le lot précédent n'a rien retiré : pas de boucle infinie
+      last = list[0].id;
+      const update = Object.fromEntries(
+        list.map((e) => [e.id, Object.keys(e.mailboxIds).filter((k) => e.mailboxIds[k]).length === 1 ? { [`mailboxIds/${archive}`]: true, [`mailboxIds/${id}`]: null } : { [`mailboxIds/${id}`]: null }]),
+      );
+      setResult(await client.request([['Email/set', { update }, 'a']]), 'a');
     }
-    const calls: Invocation[] = [];
-    if (only.length) calls.push(['Email/set', { update: Object.fromEntries(only.map((e) => [e, { [`mailboxIds/${archive}`]: true }])) }, 'a']);
-    calls.push(['Mailbox/set', { destroy: [id], onDestroyRemoveEmails: true }, 's']);
-    await setMailboxes(calls);
+    await setMailboxes([['Mailbox/set', { destroy: [id] }, 's']]);
     void sync();
   }
 

@@ -135,7 +135,16 @@ describe('étiquettes (réglages)', () => {
     expect(srv.db.get('e1')!.mailboxIds).toEqual({ archive: true });
     expect(srv.db.get('e2')!.mailboxIds).toEqual({ in: true });
     expect(s.getState().mailboxes.map((m) => m.id)).not.toContain('lb');
-    expect(srv.calls('Mailbox/set').at(-1)!.args).toEqual({ destroy: ['lb'], onDestroyRemoveEmails: true });
+    expect(srv.calls('Mailbox/set').at(-1)!.args).toEqual({ destroy: ['lb'] });
+  });
+  it('supprimer : échec du déplacement → rien n’est détruit, l’étiquette et les messages restent', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { lb: true } })]);
+    const s = await ready(srv);
+    srv.setFail(true);
+    await expect(s.deleteLabel('lb')).rejects.toBeDefined();
+    expect(srv.calls('Mailbox/set').some((c) => c.args.destroy)).toBe(false);
+    expect(srv.db.get('e1')!.mailboxIds).toEqual({ lb: true });
+    expect(s.getState().mailboxes.map((m) => m.id)).toContain('lb');
   });
   it('création : abonnée (visible des autres clients IMAP)', async () => {
     const srv = fakeServer([]);
