@@ -41,7 +41,8 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitize
   // Ce que les regex ne savent pas analyser (échappements, image-set, @import résiduel) est rejeté en bloc.
   const css = (s: string) => {
     const r = rewrite(s);
-    if (/\\|image-set\(|@import/i.test(r)) {
+    // Un `url(` non fermé (valide en CSS : court jusqu'à la fin) n'est pas réécrit par CSS_URL : il reste après avoir retiré les url() bien formés.
+    if (/\\|image-set\(|@import/i.test(r) || /url\(/i.test(r.replace(CSS_URL, ''))) {
       blocked++;
       return '';
     }
