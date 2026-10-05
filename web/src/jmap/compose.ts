@@ -188,6 +188,11 @@ export function draftInit(d: Draft, draftId?: string): ComposeInit {
   return { to: formatRecipients(d.to), cc: formatRecipients(d.cc), bcc: formatRecipients(d.bcc), subject: d.subject, html: d.html, attachments: d.attachments, inline: d.inline, inReplyTo: d.inReplyTo, references: d.references, draftId };
 }
 
+// Images du brouillon rouvert encore référencées en cid: dans le corps (rechargement échoué) : ajoutées à celles de l'inliner.
+export function keepInline(html: string, found: Inline[], keep: Inline[]): Inline[] {
+  return [...found, ...keep.filter((i) => html.includes(`cid:${i.cid}`) && !found.some((f) => f.cid === i.cid))];
+}
+
 // Brouillon existant rouvert dans l'éditeur (écart n° 6).
 export function emailInit(e: FullEmail): ComposeInit {
   const html = e.htmlBody.some((p) => p.type === 'text/html')
@@ -200,7 +205,7 @@ export function emailInit(e: FullEmail): ComposeInit {
     subject: e.subject ?? '',
     html,
     attachments: fileAttachments(e),
-    inline: e.attachments.filter((a) => a.cid && a.blobId).map((a) => ({ blobId: a.blobId!, type: a.type, cid: a.cid!.replace(/^<|>$/g, '') })),
+    inline: e.attachments.filter((a) => a.cid && a.blobId && a.disposition === 'inline').map((a) => ({ blobId: a.blobId!, type: a.type, cid: a.cid!.replace(/^<|>$/g, '') })),
     inReplyTo: e.inReplyTo,
     references: e.references,
     draftId: e.id,

@@ -3,7 +3,7 @@
 // Retirés (écart n° 8) : IA, « Options d'envoi ». Tout HTML inséré est assaini (citation, signature, brouillon, collage).
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { formatSize } from '../app/format';
-import { htmlToText, parseRecipients, type Attachment, type ComposeInit, type Draft, type Inline } from '../jmap/compose';
+import { htmlToText, keepInline, parseRecipients, type Attachment, type ComposeInit, type Draft, type Inline } from '../jmap/compose';
 import { fromOf, type Identity } from '../jmap/send';
 import { t } from '../strings';
 import { Icon } from './icons';
@@ -60,6 +60,7 @@ export function Composer(p: ComposerProps) {
   const [uploading, setUploading] = useState(0);
   const [errors, setErrors] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [loadingImages, setLoadingImages] = useState(p.init.inline.length > 0);
   const body = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLInputElement>(null);
@@ -69,6 +70,7 @@ export function Composer(p: ComposerProps) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const closed = useRef(false);
   const dirty = useRef(false);
+  const loading = useRef(false); // images intégrées en cours de chargement : ni enregistrement ni envoi
   const failedSave = useRef(false); // une seule alerte par série d'échecs d'enregistrement
   // Les enregistrements différés lisent toujours l'état et les props courants (pas ceux du rendu qui les a programmés).
   const latest = useRef({ to, cc, bcc, subject, attachments });
@@ -77,18 +79,29 @@ export function Composer(p: ComposerProps) {
   props.current = p;
 
   useEffect(() => {
-    if (body.current) body.current.innerHTML = clean(p.init.html);
-    if (p.init.to) body.current?.focus();
-    // Images intégrées d'un brouillon rouvert : téléchargées puis réinsérées en data: (le cid: est retiré par l'assainissement).
+    const set = (html: string) => {
+      if (body.current) body.current.innerHTML = html;
+      if (p.init.to) body.current?.focus();
+    };
+    // Images intégrées d'un brouillon rouvert : corps verrouillé pendant le téléchargement, rempli une seule fois ensuite.
+    // Échec : les images restent référencées en cid: et sont reprises telles quelles à l'enregistrement (keepInline).
     let off = false;
-    if (p.init.inline.length)
+    if (!p.init.inline.length) set(clean(p.init.html));
+    else {
+      loading.current = true;
       void Promise.all(p.init.inline.map(async (i) => [i.cid, await readDataUrl(await p.download(i.blobId, 'image', i.type))] as const)).then(
-        (list) => {
-          const map = new Map(list);
-          if (!off && body.current) body.current.innerHTML = sanitizeEmailHtml(p.init.html, { allowRemote: false, cid: (id) => map.get(id) }).html;
+        (list) => new Map<string, string>(list),
+        () => {
+          p.onError(t.compose.imagesFailed);
+          return null;
         },
-        () => p.onError(t.compose.imagesFailed),
-      );
+      ).then((map) => {
+        if (off) return;
+        set(sanitizeEmailHtml(p.init.html, { allowRemote: false, cid: (id) => map?.get(id) ?? (map ? undefined : `cid:${id}`) }).html);
+        loading.current = false;
+        setLoadingImages(false);
+      });
+    }
     return () => {
       off = true;
       clearTimeout(timer.current);
@@ -112,7 +125,9 @@ export function Composer(p: ComposerProps) {
     const identity = props.current.identity ?? (await props.current.ensureIdentity());
     if (!identity || !body.current) return null;
     const r = recipients();
-    const { html, inline } = await props.current.inline(body.current.innerHTML);
+    const up = await props.current.inline(body.current.innerHTML);
+    const { html } = up;
+    const inline = keepInline(html, up.inline, props.current.init.inline);
     return {
       from: fromOf(identity),
       to: r.to.valid,
@@ -131,7 +146,7 @@ export function Composer(p: ComposerProps) {
   // Un seul enregistrement à la fois : le suivant attend le précédent (pas de brouillon orphelin).
   function save(): Promise<void> {
     queue.current = queue.current.then(async () => {
-      if (closed.current || !dirty.current || isEmpty()) return;
+      if (closed.current || loading.current || !dirty.current || isEmpty()) return;
       dirty.current = false;
       try {
         const d = await draft();
@@ -174,7 +189,7 @@ export function Composer(p: ComposerProps) {
   }
 
   async function send() {
-    if (sending || uploading) return;
+    if (sending || uploading || loading.current) return;
     const r = recipients();
     const bad = [...r.to.invalid, ...r.cc.invalid, ...r.bcc.invalid];
     if (bad.length) return setErrors(t.compose.invalid(bad.join(', ')));
@@ -349,7 +364,8 @@ export function Composer(p: ComposerProps) {
           <div
             ref={body}
             className="rte"
-            contentEditable
+            contentEditable={!loadingImages}
+            aria-busy={loadingImages}
             suppressContentEditableWarning
             role="textbox"
             aria-multiline="true"
@@ -436,7 +452,7 @@ export function Composer(p: ComposerProps) {
         )}
         <div className="composer-foot">
           <div className="send-split">
-            <button type="button" className="btn-primary send-main" disabled={sending || uploading > 0} onClick={() => void send()}>
+            <button type="button" className="btn-primary send-main" disabled={sending || uploading > 0 || loadingImages} onClick={() => void send()}>
               <Icon name="send" size={16} /> {t.compose.send}
             </button>
           </div>

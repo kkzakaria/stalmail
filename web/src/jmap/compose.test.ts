@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildEmail,
   draftInit,
+  keepInline,
   emailInit,
   envelopeFor,
   formatRecipients,
@@ -143,9 +144,16 @@ describe('initialisations', () => {
     const init = emailInit(email({ bcc: [{ email: 'secret@x.fr' }], htmlBody: [{ partId: '1', blobId: 'b', size: 1, name: null, type: 'text/html', charset: null, disposition: null, cid: null }], bodyValues: { '1': { value: '<p>x</p>', isTruncated: false } } }));
     expect(init).toMatchObject({ to: `${ME}, Carla <carla@x.fr>`, cc: 'dan@x.fr', bcc: 'secret@x.fr', html: '<p>x</p>', draftId: 'e1', inline: [] });
   });
+  it('keepInline : garde les images du brouillon encore référencées en cid:, sans doublon', () => {
+    const a = { blobId: 'A', type: 'image/png', cid: 'a@x' };
+    const b = { blobId: 'B', type: 'image/png', cid: 'b@x' };
+    expect(keepInline('<img src="cid:a@x">', [], [a, b])).toEqual([a]);
+    expect(keepInline('<img src="cid:a@x">', [a], [a])).toEqual([a]);
+    expect(keepInline('<p>x</p>', [b], [a])).toEqual([b]);
+  });
   it('emailInit : images intégrées (cid sans <>) reprises ; draftInit garde d.inline', () => {
     const att = { partId: null, blobId: 'B1', size: 5, name: null, type: 'image/png', charset: null, disposition: 'inline', cid: '<logo@x>' };
-    expect(emailInit(email({ attachments: [att] })).inline).toEqual([{ blobId: 'B1', type: 'image/png', cid: 'logo@x' }]);
+    expect(emailInit(email({ attachments: [att, { ...att, blobId: 'B9', disposition: 'attachment', cid: 'z' }] })).inline).toEqual([{ blobId: 'B1', type: 'image/png', cid: 'logo@x' }]);
     const inline = [{ blobId: 'B2', type: 'image/png', cid: 'c2' }];
     expect(draftInit({ ...replyDraft(email({}), 'reply', 't', { email: ME }, ME, 'd'), inline }, 'id').inline).toEqual(inline);
   });

@@ -111,3 +111,9 @@ describe('http:// après consentement, cid: encodés', () => {
     expect(dom(clean('<img src="cid:%E0%A4%A">').html).querySelector('img')?.hasAttribute('src')).toBe(false);
   });
 });
+
+describe('cid conservé', () => {
+  it('une URL cid: renvoyée par le rappel est conservée', () => {
+    expect(sanitizeEmailHtml('<img alt="a" src="cid:logo@x">', { allowRemote: false, cid: (id) => `cid:${id}` }).html).toContain('src="cid:logo@x"');
+  });
+});
