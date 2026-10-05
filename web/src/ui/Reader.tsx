@@ -122,12 +122,13 @@ function OriginalModal({ email, download, onClose }: { email: FullEmail; downloa
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, onClose);
   const [raw, setRaw] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const file = fileName(email.subject);
   useEffect(() => {
     let alive = true;
     download(email.blobId, file, 'message/rfc822')
       .then((b) => b.text())
-      .then((s) => alive && setRaw(s), () => alive && setRaw(''));
+      .then((s) => alive && setRaw(s), () => alive && setFailed(true));
     return () => {
       alive = false;
     };
@@ -157,7 +158,7 @@ function OriginalModal({ email, download, onClose }: { email: FullEmail; downloa
             <dt>{t.reader.subject}</dt>
             <dd>{email.subject}</dd>
           </dl>
-          <pre className="orig-raw">{raw ?? t.reader.loading}</pre>
+          {failed ? <p className="msg-error" role="alert">{t.reader.downloadFailed}</p> : <pre className="orig-raw">{raw ?? t.reader.loading}</pre>}
         </div>
         <div className="modal-actions orig-actions">
           <button type="button" className="btn-soft" disabled={!raw} onClick={() => void navigator.clipboard?.writeText(raw ?? '')}>
@@ -177,12 +178,14 @@ function OriginalModal({ email, download, onClose }: { email: FullEmail; downloa
 export function Reader({ thread, labels, touch, acts, download, onAct, onBack }: ReaderProps) {
   const [menu, setMenu] = useState<Point | null>(null);
   const [orig, setOrig] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [remote, setRemote] = useState(false); // « Afficher les images » vaut pour le fil ouvert
   const moreBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     setMenu(null);
     setOrig(false);
     setRemote(false);
+    setFailed(false);
   }, [thread?.id]);
 
   if (!thread) {
@@ -213,7 +216,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onBack }:
         <Icon name="mail" size={16} className="ico" /> {t.act.unread}
       </button>
       <div className="um-sep" />
-      <button type="button" className="pop-item" onClick={() => { close(); const f = fileName(last.subject); void download(last.blobId, f, 'message/rfc822').then((b) => saveBlob(b, f), () => undefined); }}>
+      <button type="button" className="pop-item" onClick={() => { close(); const f = fileName(last.subject); void download(last.blobId, f, 'message/rfc822').then((b) => saveBlob(b, f), () => setFailed(true)); }}>
         <Icon name="download" size={16} className="ico" /> {t.reader.downloadEml}
       </button>
       <button type="button" className="pop-item" onClick={() => { close(); setOrig(true); }}>
@@ -250,6 +253,8 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onBack }:
           <Icon name="moreV" size={17} />
         </button>
       </div>
+
+      {failed && <p className="msg-error" role="alert">{t.reader.downloadFailed}</p>}
 
       <div className="reader-scroll scroll">
         <div className="reader-inner">
