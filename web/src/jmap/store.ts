@@ -327,12 +327,21 @@ export function createStore(client: Pick<Client, 'request'>) {
   async function announce(ids: string[]) {
     const inbox = roles().inbox;
     if (!inbox || !newMail.size) return;
+    const g = gen;
+    let list: NewMail[];
     try {
       const r = await client.request([['Email/get', { ids: ids.slice(-ANNOUNCE_MAX), properties: ['id', 'threadId', 'from', 'subject', 'mailboxIds', 'keywords'] }, 'n']]);
-      const list = result<{ list: (NewMail & EmailState)[] }>(r, 'n').list.filter((e) => e.mailboxIds[inbox] && !e.keywords.$seen && !e.keywords.$draft);
-      if (list.length) newMail.forEach((l) => l(list.map(({ id, threadId, from, subject }) => ({ id, threadId, from, subject }))));
+      list = result<{ list: (NewMail & EmailState)[] }>(r, 'n').list.filter((e) => e.mailboxIds[inbox] && !e.keywords.$seen && !e.keywords.$draft).map(({ id, threadId, from, subject }) => ({ id, threadId, from, subject }));
     } catch {
-      // annonce perdue : la liste, elle, est à jour
+      return; // annonce perdue : la liste, elle, est à jour
+    }
+    if (g !== gen || !list.length) return; // session terminée pendant la requête : arrivées de l'ancien compte ignorées
+    for (const l of newMail) {
+      try {
+        l(list);
+      } catch {
+        // un écouteur défaillant ne prive pas les autres
+      }
     }
   }
 

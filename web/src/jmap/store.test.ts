@@ -146,6 +146,37 @@ describe('nouveaux messages (notifications)', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(seen).toHaveLength(1);
   });
+
+  it('reset pendant la relecture : arrivées de l’ancienne session ignorées ; un écouteur qui lève n’empêche pas les autres', async () => {
+    const srv = fakeServer([item(1)]);
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    let held = false;
+    const s = createStore({ request: (calls: Invocation[]) => (calls[0][2] === 'n' && (held = true) ? gate : Promise.resolve()).then(() => srv.request(calls)) });
+    await s.load();
+    await s.showList(folder('inbox'));
+    const seen: string[][] = [];
+    s.onNewMail((list) => seen.push(list.map((e) => e.id)));
+    srv.arrive(item(2));
+    await s.sync();
+    await tick();
+    expect(held).toBe(true);
+    s.reset();
+    open();
+    await tick();
+    expect(seen).toEqual([]);
+
+    const s2 = await ready(srv);
+    const got: string[][] = [];
+    s2.onNewMail(() => {
+      throw new Error('boom');
+    });
+    s2.onNewMail((list) => got.push(list.map((e) => e.id)));
+    srv.arrive(item(3));
+    await s2.sync();
+    await tick();
+    expect(got).toEqual([['e3']]);
+  });
 });
 
 describe('étiquettes (réglages)', () => {

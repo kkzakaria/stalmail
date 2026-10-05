@@ -1,7 +1,7 @@
 // Réglages (spec §7.4 ; portage de design/mail-settings.jsx) : catégories à gauche, panneau à droite,
 // sur mobile liste puis panneau (« drill »). Compte : stocké sur le serveur ; appareil : localStorage.
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
-import { canNotify } from '../app/notify';
+import { canNotify, unlockAudio } from '../app/notify';
 import { ACCENTS, DENSITIES, LIST_WIDTH, setPrefs, usePrefs } from '../app/prefs';
 import type { Theme } from '../app/theme';
 import { sendDelay, setSendDelay } from '../app/useSend';
@@ -393,7 +393,10 @@ function Notifications({ onToast }: { onToast: (msg: string) => void }) {
           {supported && <Switch label={t.settings.notifySystem} on={p.notify && Notification.permission === 'granted'} onChange={(v) => void toggle(v)} />}
         </Row>
         <Row title={t.settings.sound}>
-          <Switch label={t.settings.sound} on={p.sound} onChange={(sound) => setPrefs({ sound })} />
+          <Switch label={t.settings.sound} on={p.sound} onChange={(sound) => {
+            if (sound) unlockAudio();
+            setPrefs({ sound });
+          }} />
         </Row>
       </Card>
       <div className="set-note">

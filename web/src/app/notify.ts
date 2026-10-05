@@ -15,18 +15,33 @@ export const canNotify = () => typeof Notification !== 'undefined';
 export function systemNotify(list: NewMail[], onOpen: (threadId?: string) => void) {
   if (!canNotify() || Notification.permission !== 'granted' || document.visibilityState === 'visible') return;
   const { title, body } = summary(list);
-  const n = new Notification(title, { body, tag: list.length === 1 ? list[0].threadId : 'stalmail-new' });
-  n.onclick = () => {
-    window.focus();
-    onOpen(list.length === 1 ? list[0].threadId : undefined);
-    n.close();
-  };
+  try {
+    const n = new Notification(title, { body, tag: list.length === 1 ? list[0].threadId : 'stalmail-new' });
+    n.onclick = () => {
+      window.focus();
+      onOpen(list.length === 1 ? list[0].threadId : undefined);
+      n.close();
+    };
+  } catch {
+    // constructeur indisponible (Android Chrome : « Illegal constructor ») : le toast et le son suffisent
+  }
 }
 
 let audio: AudioContext | null = null;
+// À appeler depuis un geste de l'utilisateur (Safari/iOS n'autorise le son qu'après un geste).
+export function unlockAudio() {
+  try {
+    audio ??= new AudioContext();
+    void audio.resume();
+  } catch {
+    // audio indisponible
+  }
+}
 export function chime() {
   try {
     audio ??= new AudioContext();
+    void audio.resume();
+    if (audio.state !== 'running') return; // pas de son différé en rafale quand le contexte se débloque
     const o = audio.createOscillator();
     const g = audio.createGain();
     o.type = 'sine';
