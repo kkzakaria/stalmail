@@ -137,9 +137,19 @@ describe('store', () => {
     expect(srv.calls('Email/set')[0].args).toEqual({ update: { e2: { 'mailboxIds/in': null, 'mailboxIds/archive': true } } });
     expect(srv.db.get('e2')!.mailboxIds).toEqual({ lb: true, archive: true });
     await undo!();
-    expect(srv.calls('Email/set')[1].args).toEqual({ update: { e2: { mailboxIds: { in: true, lb: true }, keywords: {} } } });
+    expect(srv.calls('Email/set')[1].args).toEqual({ update: { e2: { 'mailboxIds/in': true, 'mailboxIds/archive': null } } });
     expect(srv.db.get('e2')!.mailboxIds).toEqual({ in: true, lb: true });
     expect(threads(s)).toEqual(['t1', 't2']);
+  });
+
+  it('Annuler ne défait que l’action : une modification faite ailleurs entre-temps est conservée (issue #10)', async () => {
+    const srv = fakeServer([item(1), item(2)]);
+    const s = await ready(srv);
+    const undo = await s.act({ type: 'archive' }, ['t2']);
+    srv.db.get('e2')!.keywords.$flagged = true; // mis en favori depuis un autre appareil
+    srv.db.get('e2')!.mailboxIds.lb = true; // étiqueté ailleurs
+    await undo!();
+    expect(srv.db.get('e2')).toMatchObject({ mailboxIds: { in: true, lb: true }, keywords: { $flagged: true } });
   });
 
   it('action B pendant le rechargement qui suit l’action A : la ligne de B ne réapparaît pas', async () => {

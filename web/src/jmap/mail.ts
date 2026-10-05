@@ -232,6 +232,23 @@ export function patchFor(a: Action, e: EmailState, roles: Roles, lead: boolean):
   }
 }
 
+// Correctif inverse (issue #10) : seuls les chemins que le correctif change, remis à leur valeur d'avant.
+// « Annuler » ne touche ainsi pas une modification faite ailleurs entre-temps.
+export function inversePatch(p: Patch, e: EmailState): Patch {
+  const inv: Patch = {};
+  const put = (field: 'mailboxIds' | 'keywords', id: string) => (inv[`${field}/${id}`] = e[field][id] ? true : null);
+  for (const [k, v] of Object.entries(p)) {
+    if (k === 'mailboxIds' || k === 'keywords') {
+      const after = v as Flags;
+      for (const id of new Set([...Object.keys(e[k]), ...Object.keys(after)])) if (!!e[k][id] !== !!after[id]) put(k, id);
+    } else {
+      const i = k.indexOf('/');
+      put(k.slice(0, i) as 'mailboxIds' | 'keywords', k.slice(i + 1));
+    }
+  }
+  return inv;
+}
+
 export function applyPatch<T extends EmailState>(e: T, p: Patch): T {
   const next = { ...e, mailboxIds: { ...e.mailboxIds }, keywords: { ...e.keywords } };
   for (const [k, v] of Object.entries(p)) {

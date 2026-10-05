@@ -1,10 +1,11 @@
 // Cache JMAP du courrier (spec §6) : boîtes, liste courante (cache par paramètres), fil ouvert.
-// Synchronisation par /changes ; actions optimistes ; « Annuler » renvoie au serveur l'état relu avant l'action.
+// Synchronisation par /changes ; actions optimistes ; « Annuler » renvoie le correctif inverse, calculé sur l'état relu avant l'action.
 import { useSyncExternalStore } from 'react';
 import { JmapError, result, type Client, type Invocation } from './client';
 import {
   applyPatch,
   inView,
+  inversePatch,
   listCalls,
   listConditions,
   listKey,
@@ -243,7 +244,8 @@ export function createStore(client: Pick<Client, 'request'>) {
         const p = patchFor(a, e, rl, leads.has(e.id));
         if (!p) continue;
         update[e.id] = p;
-        snapshot[e.id] = { mailboxIds: e.mailboxIds, keywords: e.keywords };
+        const inv = inversePatch(p, e);
+        if (Object.keys(inv).length) snapshot[e.id] = inv;
       }
       if (!Object.keys(update).length) return null;
       setResult(await client.request([['Email/set', { update }, 's']]), 's');

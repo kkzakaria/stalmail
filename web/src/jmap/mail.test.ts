@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Invocation } from './client';
-import { applyPatch, dateBounds, inView, listCalls, listConditions, parseList, patchFor, rolesOf, type Action, type EmailState, type ListParams, type Mailbox } from './mail';
+import { applyPatch, dateBounds, inView, inversePatch, listCalls, listConditions, parseList, patchFor, rolesOf, type Action, type EmailState, type ListParams, type Mailbox } from './mail';
 
 const mb = (id: string, role: string | null): Mailbox => ({ id, name: id, role, parentId: null, sortOrder: 0, totalEmails: 0, unreadEmails: 0, totalThreads: 0, unreadThreads: 0 });
 const ROLES = rolesOf([mb('in', 'inbox'), mb('ar', 'archive'), mb('jk', 'junk'), mb('tr', 'trash'), mb('se', 'sent'), mb('lb', null)]);
@@ -101,6 +101,17 @@ describe('patchFor (écart n° 6)', () => {
     expect(run({ type: 'label', id: 'lb', on: true }, em({ tr: true }))).toBeNull();
     expect(run({ type: 'label', id: 'lb', on: false }, em({ in: true, lb: true }))).toEqual({ 'mailboxIds/lb': null });
     expect(run({ type: 'label', id: 'lb', on: false }, em({ lb: true }))).toEqual({ mailboxIds: { ar: true } });
+  });
+});
+
+describe('inversePatch (issue #10) : seuls les chemins modifiés, avec leur valeur d’avant', () => {
+  it('chemins', () => {
+    const e = em({ in: true }, { $seen: true });
+    expect(inversePatch({ 'mailboxIds/in': null, 'mailboxIds/ar': true, 'keywords/$seen': null }, e)).toEqual({ 'mailboxIds/in': true, 'mailboxIds/ar': null, 'keywords/$seen': true });
+  });
+  it('remplacement complet → chemins des seules boîtes qui changent', () => {
+    expect(inversePatch({ mailboxIds: { tr: true } }, em({ in: true, lb: true }))).toEqual({ 'mailboxIds/in': true, 'mailboxIds/lb': true, 'mailboxIds/tr': null });
+    expect(inversePatch({ mailboxIds: { in: true } }, em({ in: true }))).toEqual({});
   });
 });
 
