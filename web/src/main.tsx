@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import { restoreAccount } from './app/account';
 import { App } from './app/App';
 import { createAuth } from './jmap/auth';
 import { createClient } from './jmap/client';
@@ -11,6 +12,7 @@ const origin = window.location.origin;
 const auth = createAuth({ origin });
 const client = createClient({ origin, auth });
 const store = createStore(client);
+restoreAccount(client);
 window.addEventListener('storage', (e) => auth.onStorage(e.key, e.newValue));
 
 applyTheme(getTheme()); // avant l'attente : pas de thème erroné pendant le renouvellement

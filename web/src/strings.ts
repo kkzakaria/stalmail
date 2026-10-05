@@ -47,6 +47,12 @@ export const t = {
     settings: 'Réglages',
     help: 'Aide et raccourcis',
   },
+  accounts: {
+    active: (name: string) => `Compte actif : ${name}`,
+    switchTo: (name: string) => `Passer au compte ${name}`,
+    shared: 'Partagé',
+    noSend: 'Ce compte partagé ne permet pas d’envoyer de message.',
+  },
   notify: {
     one: (who: string) => `Nouveau message — ${who}`,
     many: (n: number) => `${n} nouveaux messages`,

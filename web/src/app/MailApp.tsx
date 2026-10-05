@@ -1,6 +1,6 @@
 // Application de messagerie (spec §7) : route ↔ store, push, actions optimistes avec annulation, modales, toasts.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Client } from '../jmap/client';
+import { JmapError, type Client, type JmapAccount } from '../jmap/client';
 import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
 import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
@@ -18,6 +18,7 @@ import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
 import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
+import { rememberAccount } from './account';
 import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, saveLabelColor } from './labels';
 import { chime, summary, systemNotify } from './notify';
@@ -29,6 +30,8 @@ import { useMedia } from './useMedia';
 import { useSend } from './useSend';
 import { useShortcuts } from './useShortcuts';
 import { useToast } from './useToast';
+
+const SHARED_POLL_MS = 60_000;
 
 const viewOf = (r: Route): View | null =>
   r.name === 'folder' ? { kind: 'folder', folder: r.folder } : r.name === 'label' ? { kind: 'label', id: r.id } : r.name === 'search' ? { kind: 'search', q: r.q } : null;
@@ -48,12 +51,16 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const { toast, show, offer, dismiss } = useToast();
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
+  const [canSend, setCanSend] = useState(true); // faux sur une boîte partagée sans identité d'envoi
+  const canSendRef = useRef(true);
+  canSendRef.current = canSend;
   const identityLoad = useRef<Promise<Identity | null> | null>(null);
   const composeOpen = useRef(false);
   composeOpen.current = !!compose;
   // Un seul éditeur à la fois ; false si refusé (l'appelant garde alors sa saisie).
   const openCompose = useCallback((init: ComposeInit) => {
     if (composeOpen.current) return show(t.compose.alreadyOpen), false;
+    if (!canSendRef.current) return show(t.accounts.noSend), false;
     composeOpen.current = true;
     setCompose({ key: Date.now(), init });
     return true;
@@ -68,9 +75,13 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const mv = useMailView(viewKey);
   const labels = useMemo(() => labelsOf(s.mailboxes, colors), [s.mailboxes, colors]);
   const acts = viewActions(route);
-  const username = client.session()?.username ?? '';
+  const session = client.session();
+  const username = session?.username ?? '';
+  const account = session?.accounts.find((a) => a.id === session.accountId);
+  const shared = !!session && session.accountId !== session.primaryAccountId;
   // Nom affiché : celui du profil s'il est renseigné, sinon la partie locale de l'adresse (écart n° 7 du plan 4a).
-  const user = { email: username, name: (identity && fromOf(identity).name) || username.split('@')[0] };
+  const email = shared && account ? account.name : username;
+  const user = { email, name: (identity && fromOf(identity).name) || email.split('@')[0] };
 
   // Réglages et Aide occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
   const mode = route.name === 'settings' || route.name === 'help' ? route.name : null;
@@ -81,14 +92,20 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   // Boîtes, puis push une fois la session connue (sans elle, l'URL d'évènements est vide).
   useEffect(() => {
     let push: { stop: () => void } | undefined;
+    let poll: ReturnType<typeof setInterval> | undefined;
     let cancelled = false;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
       push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
+      // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
+      // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
+      const s = client.session()!;
+      if (s.accountId !== s.primaryAccountId) poll = setInterval(() => void store.sync(), SHARED_POLL_MS);
     });
     return () => {
       cancelled = true;
       push?.stop();
+      clearInterval(poll);
     };
   }, [store, client, boot]);
 
@@ -119,24 +136,50 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   }, [s.status, threadId, store]);
 
   // Identité d'envoi : celle de l'adresse de connexion (écart n° 7) ; chargée une fois, attendue par l'éditeur si besoin.
-  const ensureIdentity = useCallback(
-    () =>
-      (identityLoad.current ??= loadIdentities(client).then(
-        (list) => {
-          const i = pickIdentity(list, client.session()?.username ?? '');
-          setIdentity(i);
-          return i;
-        },
-        () => {
-          identityLoad.current = null;
-          return null;
-        },
-      )),
-    [client],
-  );
+  // Un chargement lancé avant un changement de compte est ignoré à son retour (identité de l'ancien compte).
+  const ensureIdentity = useCallback(() => {
+    if (identityLoad.current) return identityLoad.current;
+    const load: Promise<Identity | null> = loadIdentities(client).then(
+      (list) => {
+        if (identityLoad.current !== load) return null;
+        const i = pickIdentity(list, client.session()?.username ?? '');
+        setIdentity(i);
+        setCanSend(!!i);
+        return i;
+      },
+      (e) => {
+        if (identityLoad.current !== load) return null;
+        identityLoad.current = null;
+        if (e instanceof JmapError && e.type === 'forbidden') setCanSend(false); // boîte partagée en lecture
+        return null;
+      },
+    );
+    identityLoad.current = load;
+    return load;
+  }, [client]);
   useEffect(() => {
     if (s.status === 'ready') void ensureIdentity();
   }, [s.status, ensureIdentity]);
+
+  // Changer de compte (comptes de groupe, boîtes partagées) : tout est rechargé pour ce compte.
+  const switchAccount = (a: JmapAccount) => {
+    if (composeOpen.current) return show(t.compose.alreadyOpen);
+    client.setAccount(a.id);
+    rememberAccount(a.id);
+    store.reset();
+    identityLoad.current = null;
+    setIdentity(null);
+    setCanSend(true);
+    navigate({ name: 'folder', folder: 'inbox' });
+    setBoot((b) => b + 1);
+    show(t.accounts.active(a.name));
+  };
+
+  // Boîte partagée sans réception (partage d'une seule boîte) : on ouvre la première boîte disponible.
+  const noInbox = s.status === 'ready' && !rolesOf(s.mailboxes).inbox;
+  useEffect(() => {
+    if (noInbox && route.name === 'folder' && route.folder === 'inbox' && labels[0]) navigate({ name: 'label', id: labels[0].id }, { replace: true });
+  }, [noInbox, route, labels]);
 
   // Profil et signature : enregistrés sur le serveur, l'identité locale suit (expéditeur, signature de l'éditeur).
   const saveIdentity = async (patch: IdentityPatch) => {
@@ -318,6 +361,12 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       <div className={'app' + (threadId ? ' reading' : '') + (touch ? ' touch' : '') + (navOpen ? ' nav-open' : '') + (mode ? ` ${mode}-mode` : '')}>
         <Sidebar
           user={user}
+          accounts={session?.accounts ?? []}
+          accountId={session?.accountId ?? ''}
+          onSwitchAccount={(a) => {
+            setNavOpen(false);
+            switchAccount(a);
+          }}
           mailboxes={s.mailboxes}
           labels={labels}
           route={route}
@@ -342,7 +391,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
         {route.name === 'settings' ? (
           <Settings
             section={route.section}
-            email={username}
+            email={email}
             identity={identity}
             onSaveIdentity={saveIdentity}
             labels={labels}

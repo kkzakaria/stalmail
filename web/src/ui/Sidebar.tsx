@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FOLDERS, type Folder, type Route } from '../app/route';
 import type { Theme } from '../app/theme';
 import { useFocusTrap } from '../app/useFocusTrap';
+import type { JmapAccount } from '../jmap/client';
 import type { Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import { Avatar, colorFor, type Label } from './bits';
@@ -21,7 +22,17 @@ export function folderCount(f: Folder, mailboxes: Mailbox[]) {
   return f === 'inbox' || f === 'junk' ? m.unreadThreads : 0;
 }
 
-function UserMenu({ user, theme, onTheme, onClose, onSettings, onHelp, onLogout }: { user: User; theme: Theme; onTheme: (v: Theme) => void; onClose: () => void; onSettings: () => void; onHelp: () => void; onLogout: () => void }) {
+function UserMenu({ user, others, theme, onTheme, onClose, onSwitch, onSettings, onHelp, onLogout }: {
+  user: User;
+  others: JmapAccount[];
+  theme: Theme;
+  onTheme: (v: Theme) => void;
+  onClose: () => void;
+  onSwitch: (a: JmapAccount) => void;
+  onSettings: () => void;
+  onHelp: () => void;
+  onLogout: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, onClose);
   return (
@@ -35,6 +46,15 @@ function UserMenu({ user, theme, onTheme, onClose, onSettings, onHelp, onLogout 
             <span>{user.email}</span>
           </div>
         </div>
+        {others.map((a) => (
+          <button key={a.id} type="button" className="um-secondary" aria-label={t.accounts.switchTo(a.name)} onClick={() => onSwitch(a)}>
+            <Avatar name={a.name.split('@')[0]} color={colorFor(a.name)} size="sm" />
+            <div className="meta">
+              <b>{a.name.split('@')[0]}</b>
+              <span>{a.isPersonal ? a.name : `${a.name} · ${t.accounts.shared}`}</span>
+            </div>
+          </button>
+        ))}
         <div className="um-sep" />
         <div className="theme-pick">
           <div className="tp-label">{t.nav.theme}</div>
@@ -94,8 +114,11 @@ function NavLabels({ labels, active, onPick }: { labels: Label[]; active: string
   );
 }
 
-export function Sidebar({ user, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose }: {
+export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose }: {
   user: User;
+  accounts: JmapAccount[];
+  accountId: string;
+  onSwitchAccount: (a: JmapAccount) => void;
   mailboxes: Mailbox[];
   labels: Label[];
   route: Route;
@@ -133,6 +156,11 @@ export function Sidebar({ user, mailboxes, labels, route, open, loading, theme, 
           {menu && (
             <UserMenu
               user={user}
+              others={accounts.filter((a) => a.id !== accountId)}
+              onSwitch={(a) => {
+                setMenu(false);
+                onSwitchAccount(a);
+              }}
               theme={theme}
               onTheme={onTheme}
               onClose={() => setMenu(false)}

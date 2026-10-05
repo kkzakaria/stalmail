@@ -35,6 +35,38 @@ describe('localize', () => {
   });
 });
 
+describe('comptes partagés', () => {
+  const MAIL = { 'urn:ietf:params:jmap:mail': {} };
+  const SHARED = {
+    ...SESSION,
+    accounts: {
+      acc1: { name: 'alice@a.fr', isPersonal: true, isReadOnly: false, accountCapabilities: MAIL },
+      grp: { name: 'equipe@a.fr', isPersonal: false, isReadOnly: false, accountCapabilities: MAIL },
+      cal: { name: 'agenda', isPersonal: false, isReadOnly: true, accountCapabilities: { 'urn:ietf:params:jmap:calendars': {} } },
+    },
+  };
+  it('liste des comptes de courrier (compte principal d’abord) ; changer de compte change accountId des appels', async () => {
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SHARED) : json({ methodResponses: [] })));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T', 'T']), fetch: s.fetch });
+    await c.loadSession();
+    expect(c.session()!.accounts).toEqual([
+      { id: 'acc1', name: 'alice@a.fr', isPersonal: true },
+      { id: 'grp', name: 'equipe@a.fr', isPersonal: false },
+    ]);
+    c.setAccount('grp');
+    await c.request([['Mailbox/get', { ids: null }, 'm']]);
+    const body = s.seen.at(-1)!.body as { methodCalls: Invocation[] };
+    expect(body.methodCalls[0][1]).toMatchObject({ accountId: 'grp' });
+    expect(c.session()!.primaryAccountId).toBe('acc1');
+  });
+  it('compte choisi absent de la session (accès retiré) : retour au compte principal', async () => {
+    const s = server(() => json(SHARED));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: s.fetch });
+    c.setAccount('disparu');
+    expect((await c.loadSession()).accountId).toBe('acc1');
+  });
+});
+
 describe('request', () => {
   it('session sans compte mail : erreur explicite, rien en cache', async () => {
     const s = server(() => json({ ...SESSION, primaryAccounts: {} }));
