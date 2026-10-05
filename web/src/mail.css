@@ -2050,3 +2050,15 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .attach .attach-tx { min-width: 0; }
 .attach .attach-dl { margin-left: auto; flex: none; }
 .msg-error { margin: 10px 0 0; color: var(--danger, #c0392b); font-size: 13px; }
+/* ===== Plan 4a : structure ===== */
+.list-toolbar h1.title { margin: 0; }
+.thread-subject { margin: 0; }
+.account .acct-caret { color: var(--muted); transition: transform .15s; }
+.account .acct-caret.up { transform: rotate(180deg); }
+.pop-scrim { position: fixed; inset: 0; z-index: 55; }
+.pop-check { margin-left: auto; color: var(--accent); }
+.search .search-ico { color: var(--muted); }
+.search .search-x { min-width: 24px; height: 24px; }
+.date-custom .dc-head { display: flex; align-items: center; }
+.empty .btn-soft { margin-top: 10px; }
+.rail-top .unread-dot { pointer-events: none; } /* sinon elle capte le clic de la case « Sélectionner » posée dessus */

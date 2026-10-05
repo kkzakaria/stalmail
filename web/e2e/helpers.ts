@@ -32,16 +32,63 @@ export async function expectInbox(page: Page) {
   await expect(page.getByRole('heading', { name: 'Boîte de réception' })).toBeVisible();
 }
 
+export const messages = (page: Page) => page.getByRole('listbox', { name: 'Messages' });
+export const row = (page: Page, subject: string) => messages(page).getByRole('option').filter({ hasText: subject });
+
+export async function logout(page: Page) {
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Se déconnecter de cet appareil' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Se déconnecter' }).click();
+}
+
+export interface MailOptions { html?: string; messageId?: string; inReplyTo?: string }
+
 // Soumission authentifiée (465, comme un vrai client) : un envoi anonyme depuis un domaine fictif est classé en « Indésirables » par le filtre anti-spam.
+// Message-ID et Date toujours présents, comme un vrai client : Stalwart écarte une réponse sans Message-ID rattachée à un fil.
 // Le mot de passe passe par l'environnement du processus, jamais par argv.
-export function sendMail(to: string, subject: string) {
+export function sendMail(to: string, subject: string, opts: MailOptions = {}) {
   execFileSync('python3', ['-c', [
-    'import os, smtplib, ssl, sys',
+    'import email.utils, json, os, smtplib, ssl, sys',
     'from email.message import EmailMessage',
-    'm = EmailMessage(); m["From"] = os.environ["E2E_ALICE_EMAIL"]; m["To"] = sys.argv[1]; m["Subject"] = sys.argv[2]; m.set_content("e2e")',
+    'o = json.loads(sys.argv[3])',
+    'm = EmailMessage(); m["From"] = os.environ["E2E_ALICE_EMAIL"]; m["To"] = sys.argv[1]; m["Subject"] = sys.argv[2]',
+    'm["Date"] = email.utils.formatdate(localtime=True)',
+    'm["Message-ID"] = "<" + o["messageId"] + ">" if o.get("messageId") else email.utils.make_msgid(domain="e2e.test")',
+    'if o.get("inReplyTo"): m["In-Reply-To"] = "<" + o["inReplyTo"] + ">"; m["References"] = "<" + o["inReplyTo"] + ">"',
+    'm.set_content("e2e")',
+    'if o.get("html"): m.add_alternative(o["html"], subtype="html")',
     'c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE',
     's = smtplib.SMTP_SSL("127.0.0.1", 465, timeout=10, context=c)',
     's.user = os.environ["E2E_ALICE_EMAIL"]; s.password = os.environ["E2E_ALICE_PASSWORD"]; s.auth("PLAIN", s.auth_plain)',
     's.send_message(m); s.quit()',
-  ].join('\n'), to, subject], { stdio: 'pipe' });
+  ].join('\n'), to, subject, JSON.stringify(opts)], { stdio: 'pipe' });
+}
+
+// Vérifications côté serveur : JMAP en Basic (compte alice) sur l'API locale publiée par install.sh.
+type Call = [string, Record<string, unknown>, string];
+export async function jmap(calls: Call[]): Promise<[string, Record<string, any>, string][]> {
+  const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:18080';
+  const auth = 'Basic ' + Buffer.from(`${env('E2E_ALICE_EMAIL')}:${env('E2E_ALICE_PASSWORD')}`).toString('base64');
+  const session = await (await fetch(`${api}/jmap/session`, { headers: { Authorization: auth } })).json();
+  const accountId = session.primaryAccounts['urn:ietf:params:jmap:mail'];
+  const r = await fetch(`${api}/jmap/`, {
+    method: 'POST',
+    headers: { Authorization: auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
+  });
+  return (await r.json()).methodResponses;
+}
+
+export interface ServerEmail { id: string; threadId: string; subject: string; mailboxIds: Record<string, boolean>; keywords: Record<string, boolean> }
+export async function emailsBySubject(subject: string): Promise<ServerEmail[]> {
+  const r = await jmap([
+    ['Email/query', { filter: { subject } }, 'q'],
+    ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['id', 'threadId', 'subject', 'mailboxIds', 'keywords'] }, 'g'],
+  ]);
+  return r[1][1].list;
+}
+
+export async function roleId(role: string): Promise<string | undefined> {
+  const r = await jmap([['Mailbox/query', { filter: { role } }, 'q']]);
+  return r[0][1].ids[0];
 }

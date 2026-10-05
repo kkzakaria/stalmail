@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { env, expectInbox, signIn, totp } from './helpers';
+import { env, expectInbox, logout, signIn, totp } from './helpers';
 
 test('connexion par mot de passe puis déconnexion', async ({ page }) => {
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
   await expectInbox(page);
-  await page.getByRole('button', { name: 'Se déconnecter de cet appareil' }).click();
+  await logout(page);
   await expect(page.getByLabel('Adresse e-mail')).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem('stalmail.refresh'))).toBeNull();
 });
@@ -39,6 +39,6 @@ test('deux onglets : une déconnexion dans l’un déconnecte l’autre', async 
   const b = await context.newPage();
   await b.goto('/');
   await expectInbox(b);
-  await a.getByRole('button', { name: 'Se déconnecter de cet appareil' }).click();
+  await logout(a);
   await expect(b.getByLabel('Adresse e-mail')).toBeVisible();
 });
