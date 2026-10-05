@@ -9,15 +9,18 @@ import { useStore, type Store } from '../jmap/store';
 import { t } from '../strings';
 import { nameOf } from '../ui/bits';
 import { Composer } from '../ui/Composer';
+import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
 import { MailList } from '../ui/MailList';
 import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
+import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
 import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, saveLabelColor } from './labels';
+import { applyAppearance, usePrefs } from './prefs';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
@@ -67,10 +70,11 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const username = client.session()?.username ?? '';
   const user = { email: username, name: username.split('@')[0] }; // écart n° 7
 
-  // Réglages et Aide arrivent au plan 4c : d'ici là, retour à la réception.
-  useEffect(() => {
-    if (!viewKey) navigate({ name: 'folder', folder: 'inbox' }, { replace: true });
-  }, [viewKey]);
+  // Réglages et Aide occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
+  const mode = route.name === 'settings' || route.name === 'help' ? route.name : null;
+  const leave = useCallback(() => navigate({ name: 'folder', folder: 'inbox' }), []);
+  const prefs = usePrefs();
+  useEffect(() => applyAppearance(prefs), [prefs]);
 
   // Boîtes, puis push une fois la session connue (sans elle, l'URL d'évènements est vide).
   useEffect(() => {
@@ -205,50 +209,56 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const items = s.list?.items ?? [];
   // Conversation visée : celle qui est ouverte, sinon la ligne qui a le focus.
   const current = () => threadId ?? (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-thread]')?.dataset.thread;
+  // Hors de la messagerie (réglages, aide), les raccourcis de liste et de conversation n'agissent pas.
+  const inMail = (f: () => void) => () => {
+    if (!mode) f();
+  };
   useShortcuts({
-    search: () => document.querySelector<HTMLInputElement>('.search input')?.focus(),
+    search: inMail(() => document.querySelector<HTMLInputElement>('.search input')?.focus()),
     escape: () => {
       mv.clearChecks();
       setNavOpen(false);
       setRowMenu(null);
+      if (route.name === 'help') leave();
     },
     go: (folder) => navigate({ name: 'folder', folder }),
     step: (dir) => {
-      if (!order.length) return;
+      if (mode || !order.length) return;
       const i = order.indexOf(current() ?? '');
       const next = order[i === -1 ? 0 : Math.max(0, Math.min(order.length - 1, i + dir))];
       if (next !== threadId) openThread(next);
     },
-    close: () => {
+    close: inMail(() => {
       if (threadId) closeThread();
-    },
+    }),
     archive: () => {
-      const id = current();
+      const id = !mode && current();
       if (id) onAct(acts.primary.a, [id]);
     },
     trash: () => {
-      const id = current();
+      const id = !mode && current();
       if (id) onAct(acts.del.a, [id]);
     },
     star: () => {
-      const id = current();
+      const id = !mode && current();
       if (!id) return;
       const row = items.find((i) => i.threadId === id);
       const flagged = row ? !!row.keywords.$flagged : !!s.thread?.emails.some((e) => e.keywords.$flagged);
       onAct({ type: 'flag', on: !flagged }, [id]);
     },
     select: () => {
-      const id = current();
+      const id = !mode && current();
       if (id) mv.toggleCheck(id, order, false);
     },
     compose: () => {
       if (!compose) newMessage();
     },
+    help: () => navigate({ name: 'help' }),
   });
 
   return (
     <div className="app-frame" data-screen="auto">
-      <div className={'app' + (threadId ? ' reading' : '') + (touch ? ' touch' : '') + (navOpen ? ' nav-open' : '')}>
+      <div className={'app' + (threadId ? ' reading' : '') + (touch ? ' touch' : '') + (navOpen ? ' nav-open' : '') + (mode ? ` ${mode}-mode` : '')}>
         <Sidebar
           user={user}
           mailboxes={s.mailboxes}
@@ -272,40 +282,59 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             newMessage();
           }}
         />
-        <MailList
-          title={title}
-          list={s.list}
-          booting={s.status === 'idle' || s.status === 'loading'}
-          error={s.status === 'error' || s.list?.status === 'error'}
-          labels={labels}
-          leadOf={leadOf}
-          selectedId={threadId}
-          checked={mv.checked}
-          touch={touch}
-          acts={acts}
-          user={user}
-          query={route.name === 'search' ? route.q : ''}
-          chip={mv.chip}
-          date={mv.date}
-          sort={mv.sort}
-          refreshing={refreshing}
-          onRetry={() => (s.status === 'error' ? setBoot((b) => b + 1) : void store.retryList())}
-          onQuery={onQuery}
-          onChip={mv.setChip}
-          onDate={mv.setDate}
-          onSort={() => mv.setSort((d) => (d === 'desc' ? 'asc' : 'desc'))}
-          onRefresh={() => void refresh()}
-          onOpen={(id) => (inDrafts ? void openDraft(id) : openThread(id))}
-          onMore={() => void store.loadMore()}
-          onCheck={(id, range) => mv.toggleCheck(id, order, range)}
-          onCheckAll={() => mv.toggleAll(order)}
-          onClearChecks={mv.clearChecks}
-          onAct={onAct}
-          onMenu={(threadId, at) => setRowMenu({ threadId, at })}
-          onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
-          onOpenNav={() => setNavOpen(true)}
-        />
-        <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={username} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} />
+        {route.name === 'settings' ? (
+          <Settings
+            section={route.section}
+            email={username}
+            theme={theme}
+            onTheme={(v) => {
+              applyTheme(v, true);
+              setTheme(v);
+            }}
+            onSection={(section) => navigate({ name: 'settings', section }, { replace: true })}
+            onClose={leave}
+            onOpenNav={() => setNavOpen(true)}
+          />
+        ) : route.name === 'help' ? (
+          <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
+        ) : (
+          <>
+            <MailList
+              title={title}
+              list={s.list}
+              booting={s.status === 'idle' || s.status === 'loading'}
+              error={s.status === 'error' || s.list?.status === 'error'}
+              labels={labels}
+              leadOf={leadOf}
+              selectedId={threadId}
+              checked={mv.checked}
+              touch={touch}
+              acts={acts}
+              user={user}
+              query={route.name === 'search' ? route.q : ''}
+              chip={mv.chip}
+              date={mv.date}
+              sort={mv.sort}
+              refreshing={refreshing}
+              onRetry={() => (s.status === 'error' ? setBoot((b) => b + 1) : void store.retryList())}
+              onQuery={onQuery}
+              onChip={mv.setChip}
+              onDate={mv.setDate}
+              onSort={() => mv.setSort((d) => (d === 'desc' ? 'asc' : 'desc'))}
+              onRefresh={() => void refresh()}
+              onOpen={(id) => (inDrafts ? void openDraft(id) : openThread(id))}
+              onMore={() => void store.loadMore()}
+              onCheck={(id, range) => mv.toggleCheck(id, order, range)}
+              onCheckAll={() => mv.toggleAll(order)}
+              onClearChecks={mv.clearChecks}
+              onAct={onAct}
+              onMenu={(threadId, at) => setRowMenu({ threadId, at })}
+              onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
+              onOpenNav={() => setNavOpen(true)}
+            />
+            <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={username} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} />
+          </>
+        )}
         {compose ? (
           <Composer
             key={compose.key}

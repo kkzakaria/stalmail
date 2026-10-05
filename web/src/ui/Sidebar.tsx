@@ -21,7 +21,7 @@ export function folderCount(f: Folder, mailboxes: Mailbox[]) {
   return f === 'inbox' || f === 'junk' ? m.unreadThreads : 0;
 }
 
-function UserMenu({ user, theme, onTheme, onClose, onLogout }: { user: User; theme: Theme; onTheme: (v: Theme) => void; onClose: () => void; onLogout: () => void }) {
+function UserMenu({ user, theme, onTheme, onClose, onSettings, onHelp, onLogout }: { user: User; theme: Theme; onTheme: (v: Theme) => void; onClose: () => void; onSettings: () => void; onHelp: () => void; onLogout: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, onClose);
   return (
@@ -51,6 +51,13 @@ function UserMenu({ user, theme, onTheme, onClose, onLogout }: { user: User; the
             ))}
           </div>
         </div>
+        <div className="um-sep" />
+        <button type="button" className="pop-item" onClick={onSettings}>
+          <Icon name="settings" size={16} className="ico" /> {t.nav.settings}
+        </button>
+        <button type="button" className="pop-item" onClick={onHelp}>
+          <Icon name="help" size={16} className="ico" /> {t.nav.help}
+        </button>
         <div className="um-sep" />
         <button type="button" className="pop-item danger" onClick={onLogout}>
           <Icon name="logout" size={16} className="ico" /> {t.nav.logout}
@@ -129,6 +136,14 @@ export function Sidebar({ user, mailboxes, labels, route, open, loading, theme, 
               theme={theme}
               onTheme={onTheme}
               onClose={() => setMenu(false)}
+              onSettings={() => {
+                setMenu(false);
+                onNavigate({ name: 'settings', section: 'profile' });
+              }}
+              onHelp={() => {
+                setMenu(false);
+                onNavigate({ name: 'help' });
+              }}
               onLogout={() => {
                 setMenu(false);
                 onClose();

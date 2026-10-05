@@ -7,6 +7,7 @@ import { forwardInit, replyDraft, replyInit, replyRecipients, type ComposeInit, 
 import type { Action, Address, FullEmail } from '../jmap/mail';
 import { fromOf, type Identity } from '../jmap/send';
 import type { ThreadState } from '../jmap/store';
+import { getPrefs } from '../app/prefs';
 import { t } from '../strings';
 import { Avatar, Tag, colorFor, nameOf, type Label } from './bits';
 import { Icon } from './icons';
@@ -188,7 +189,8 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   const [labelAt, setLabelAt] = useState<Point | null>(null);
   const [orig, setOrig] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [remote, setRemote] = useState(false); // « Afficher les images » vaut pour le fil ouvert
+  // « Afficher les images » vaut pour le fil ouvert ; d'emblée si le blocage est désactivé dans les réglages.
+  const [remote, setRemote] = useState(() => !getPrefs().blockImages);
   const [replyMode, setReplyMode] = useState<'reply' | 'replyAll' | null>(null);
   const [replyText, setReplyText] = useState('');
   const [replying, setReplying] = useState(false);
@@ -206,7 +208,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
     setMenu(null);
     setLabelAt(null);
     setOrig(false);
-    setRemote(false);
+    setRemote(!getPrefs().blockImages);
     setFailed(false);
     const prev = threadId.current;
     if (prev && prev !== thread?.id && cur.current.mode) drafts.current.set(prev, { mode: cur.current.mode, text: cur.current.text });

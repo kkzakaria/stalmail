@@ -13,6 +13,7 @@ export interface Shortcuts {
   star(): void;
   select(): void;
   compose(): void;
+  help(): void;
 }
 
 const GO: Record<string, Folder> = { i: 'inbox', f: 'starred', e: 'sent', b: 'drafts', a: 'archive', j: 'junk', c: 'trash' };
@@ -86,6 +87,8 @@ export function useShortcuts(handlers: Shortcuts) {
         case 'x':
         case 'X':
           return run(k.select);
+        case '?':
+          return run(k.help);
       }
     };
     window.addEventListener('keydown', onKey);

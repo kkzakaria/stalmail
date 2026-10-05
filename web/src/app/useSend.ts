@@ -21,6 +21,14 @@ export function sendDelay(): number {
   return 10;
 }
 
+export function setSendDelay(v: number) {
+  try {
+    localStorage.setItem('stalmail.sendDelay', String(v));
+  } catch {
+    // stockage indisponible : délai par défaut à la prochaine session
+  }
+}
+
 export function useSend(client: Client, store: Store, show: (msg: string, action?: ToastAction, ms?: number) => void, reopen: (init: ComposeInit) => void) {
   return useCallback(
     async (identityId: string, d: Draft, draftId?: string, keep?: (draftId: string) => void): Promise<boolean> => {
