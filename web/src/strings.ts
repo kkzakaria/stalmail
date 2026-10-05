@@ -405,6 +405,7 @@ export const t = {
     alreadyOpen: 'Un message est déjà en cours de rédaction',
     draftFailed: 'Brouillon non enregistré.',
     imagesFailed: 'Impossible de recharger les images intégrées.',
+    imageUnreadable: 'Image illisible.',
     sendFailed: 'L’envoi a échoué. Vérifiez le message et réessayez.',
     fwdHeader: '---------- Message transféré ----------',
     fromLabel: 'De :',

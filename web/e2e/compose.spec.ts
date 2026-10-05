@@ -59,3 +59,21 @@ test('brouillon enregistré automatiquement, rouvert depuis Brouillons', async (
   await row(page, subject).click();
   await expect(page.getByRole('dialog', { name: 'Rédaction' }).getByLabel('Objet')).toHaveValue(subject);
 });
+
+test('brouillon rouvert puis vidé : supprimé à la fermeture (issue #12)', async ({ page }) => {
+  await start(page, '0');
+  const subject = `à vider ${Date.now()}`;
+  const c = await write(page, subject);
+  const drafts = (await roleId('drafts'))!;
+  await expect.poll(async () => (await emailsBySubject(subject)).some((e) => e.mailboxIds[drafts]), { timeout: 15_000 }).toBe(true);
+  await c.getByRole('button', { name: 'Fermer' }).click();
+  await page.getByRole('navigation', { name: 'Dossiers' }).getByRole('button', { name: 'Brouillons' }).click();
+  await row(page, subject).click();
+  const d = page.getByRole('dialog', { name: 'Rédaction' });
+  await d.getByLabel('À', { exact: true }).fill('');
+  await d.getByLabel('Objet').fill('');
+  await d.getByRole('textbox', { name: 'Corps du message' }).fill('');
+  await d.getByRole('button', { name: 'Fermer' }).click();
+  await expect(d).toHaveCount(0);
+  await expect.poll(async () => (await emailsBySubject(subject)).length, { timeout: 15_000 }).toBe(0);
+});

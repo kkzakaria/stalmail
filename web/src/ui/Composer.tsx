@@ -103,9 +103,21 @@ export function Composer(p: ComposerProps) {
         setLoadingImages(false);
       });
     }
+    // Focus rendu à la fermeture (bouton « Nouveau message », ligne de la liste…) ; spec §7.5.
+    const back = document.activeElement as HTMLElement | null;
+    // Onglet fermé avec une saisie pas encore enregistrée : enregistrement lancé et confirmation du navigateur (issue #12).
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (closed.current || !dirty.current || isEmpty()) return;
+      clearTimeout(timer.current);
+      void save();
+      e.preventDefault();
+    };
+    window.addEventListener('beforeunload', onUnload);
     return () => {
       off = true;
       clearTimeout(timer.current);
+      window.removeEventListener('beforeunload', onUnload);
+      if (back?.isConnected) back.focus();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -181,6 +193,11 @@ export function Composer(p: ComposerProps) {
     // Fermer avec une modification non enregistrée : l'éditeur reste ouvert, l'erreur est signalée.
     if (dirty.current && !isEmpty()) return;
     closed.current = true;
+    // Brouillon rouvert puis vidé : il n'y a plus rien à garder (issue #12).
+    if (isEmpty() && draftId.current) {
+      await props.current.deleteDraft(draftId.current).catch(() => undefined);
+      return props.current.onClose(false);
+    }
     props.current.onClose(!!draftId.current);
   }
 
@@ -250,10 +267,19 @@ export function Composer(p: ComposerProps) {
     if (url && /^(https?:|mailto:)/i.test(url)) exec('createLink', url);
   }
 
+  // Fichier illisible (supprimé, droits) : message plutôt qu'une promesse rejetée sans suite (issue #12).
+  async function insertImage(f: Blob) {
+    try {
+      exec('insertImage', await readDataUrl(f));
+    } catch {
+      p.onError(t.compose.imageUnreadable);
+    }
+  }
+
   async function onPickImage(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     e.target.value = '';
-    if (f) exec('insertImage', await readDataUrl(f));
+    if (f) await insertImage(f);
   }
 
   function toggleSignature() {
@@ -298,7 +324,7 @@ export function Composer(p: ComposerProps) {
     const html = e.clipboardData.getData('text/html');
     if (!image && !html) return; // texte brut : comportement natif
     e.preventDefault();
-    if (image) exec('insertImage', await readDataUrl(image));
+    if (image) await insertImage(image);
     else exec('insertHTML', clean(html));
   }
 
