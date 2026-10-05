@@ -1,6 +1,6 @@
 # Stalmail — spécification de conception (V1)
 
-Date : 2026-09-30 · Statut : en revue (rév. 7, après plan 4b ; rév. 6 : après plan 4a ; rév. 5 : après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
+Date : 2026-09-30 · Statut : en revue (rév. 8, après plan 4c ; rév. 7 : après plan 4b ; rév. 6 : après plan 4a ; rév. 5 : après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
 
 ## 1. Objectif
 
@@ -119,6 +119,7 @@ Port 80 :
 Sur `WEBMAIL_PORT` :
 
 - `/.well-known/jmap`, `/.well-known/oauth-*`, `/jmap/*`, `/auth/*`, `/api/*` → `stalwart:8080`
+- `/config.json` → réponse de Caddy `{"accountUrl":"https://MAIL_HOSTNAME:ADMIN_PORT/account/"}` (lien de l'espace compte, §7.4)
 - tout le reste → `dist/`, fallback `index.html`
 - en-têtes :
   - CSP `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
@@ -344,7 +345,7 @@ l'`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mailbo
 | Envoi | `Email/set` (brouillon) + `EmailSubmission/set` (`onSuccessUpdateEmail` → Envoyés) ; enveloppe explicite (À + Cc + Cci) ; Cci absent des en-têtes |
 | Annulation d'envoi | soumission immédiate avec `HOLDFOR` (extension `FUTURERELEASE`) ; « Annuler » = `EmailSubmission/set` `undoStatus: canceled` + retour en Brouillons ; délai 0 / 10 / 30 s (défaut 10, `localStorage` `stalmail.sendDelay`) |
 | Signature, nom, réponse-à | `Identity/set` (`htmlSignature`, `name`, `replyTo`) |
-| Sélecteur de compte | comptes de la session JMAP (dont boîtes partagées) |
+| Sélecteur de compte | comptes de courrier de la session JMAP (le sien, ses groupes, boîtes partagées par `shareWith`) ; compte actif = `accountId` de tous les appels, gardé par onglet (`sessionStorage`) ; au changement, sélection vidée, brouillons et identité de l'ancien compte ignorés ; boîtes partagées hors flux push dans Stalwart 0.16 → relève toutes les 60 s hors compte personnel ; envoi avec l'identité du compte actif (aucune sur une boîte partagée par `shareWith` : envoi refusé) |
 
 ## 7. Front (`web/src/`)
 
@@ -358,6 +359,8 @@ l'`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mailbo
 > performance, release : plan 4c. Nom affiché = partie locale de l'adresse jusqu'au profil (4c).
 >
 > **Plan 4b (livré)** : éditeur, envoi annulable côté serveur, brouillons automatiques, pièces jointes et images intégrées, réponse rapide, répondre à tous, transfert, raccourcis `c` et Ctrl+Entrée.
+>
+> **Plan 4c (livré)** : Réglages (§7.4), Aide et raccourci `?` (version affichée), notifications d'arrivée (toast « Nouveau message », notification système, son), sélecteur de comptes, « Annuler » par correctif inverse (issue #10), corrections de l'issue #12. PWA, polices, performance et release : plan 4d.
 
 ```
 web/src/
@@ -448,9 +451,15 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 | Étiquettes (créer, renommer, recolorer, supprimer) | `Mailbox` (couleur : §6) |
 | Apparence (thème, accent, densité, police, largeur) | `localStorage` |
 | Notifications (bureau, son) | `localStorage` + API `Notification` |
-| Confidentialité (blocage images) | `localStorage` ; mot de passe/2FA → lien vers l'admin/self-service Stalwart |
+| Confidentialité (blocage images) | `localStorage` ; mot de passe/2FA → lien vers l'espace compte Stalwart (`https://MAIL_HOSTNAME:ADMIN_PORT/account/`, lu dans `/config.json` servi par Caddy) |
 
 « Tri et alertes » (expéditeurs bloqués via Sieve) : V1.1.
+
+Écarts au prototype (plan 4c) : « Intelligence » retirée (pas d'IA) ; police de l'interface au plan 4d (polices
+auto-hébergées) ; « Couleur du compte », « Fuseau horaire », « Envoyer puis archiver », « Accusés de lecture »,
+« Insérer automatiquement la signature » non repris (la signature s'insère par le bouton de l'éditeur ; elle est enregistrée en quittant les réglages, nouvel essai après un échec) ; supprimer
+une étiquette ne supprime aucun message : ils sont d'abord sortis de l'étiquette par lots vérifiés (ceux qui n'étaient que sous elle passent dans Archivés), puis la boîte est détruite sans `onDestroyRemoveEmails` (un message arrivé entre-temps fait échouer la suppression au lieu d'être perdu) ; notifications
+seulement pour le compte actif ; une arrivée ne remplace jamais un toast affiché.
 
 ### 7.5 Accessibilité (V1, produit « clavier d'abord »)
 
@@ -477,7 +486,7 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 
 ### 8.2 Bout en bout (Playwright contre une vraie installation : `install.sh` en localhost, build de production servi par Caddy ; `tests/e2e-web.sh`)
 
-Scénarios 1–2 livrés au plan 3 ; 4 (archiver + annuler, étiqueter un fil de deux messages, lu/non lu, recherche), 5 (390 px) au plan 4a ; 3 et 6 (rédaction comprise) au plan 4b ; le 7 suit.
+Scénarios 1–2 livrés au plan 3 ; 4 (archiver + annuler, étiqueter un fil de deux messages, lu/non lu, recherche), 5 (390 px) au plan 4a ; 3 et 6 (rédaction comprise) au plan 4b ; réglages, aide, arrivées et compte de groupe au plan 4c ; le 7 au plan 4d.
 
 1. Connexion, dont compte avec 2FA TOTP.
 2. Mail envoyé en SMTP → visible sans rechargement (push).

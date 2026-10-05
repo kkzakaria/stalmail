@@ -40,6 +40,10 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 
 `backups/` reste sur le serveur : copiez les archives ailleurs, par exemple avec [restic](https://restic.net) ou [rclone](https://rclone.org). Elles contiennent `.env` (secrets) : chiffrez la destination.
 
+### Espace compte des utilisateurs
+
+Mot de passe et validation en deux étapes se gèrent dans l'espace compte de Stalwart, sur le port d'administration (`https://<nom d'hôte>:8443/account/`) ; le webmail y renvoie depuis Réglages → Confidentialité. Si ce port est réservé à votre IP, c'est vous qui changez les mots de passe depuis l'administration.
+
 ### Corbeille et Indésirables
 
 Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expungeTrashAfter`, réglable dans l'administration).
