@@ -1,6 +1,6 @@
 # Stalmail — spécification de conception (V1)
 
-Date : 2026-09-30 · Statut : en revue (rév. 5, après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
+Date : 2026-09-30 · Statut : en revue (rév. 6, après plan 4a ; rév. 5 : après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
 
 ## 1. Objectif
 
@@ -305,16 +305,25 @@ Aucune dépendance externe.
 
 **Épinglés** : deux `Email/query` dans le même lot (`hasKeyword: $pinned` puis le reste, avec
 `notKeyword: $pinned`), concaténés. `$pinned` est posé sur le dernier email du fil.
+La requête des autres fils (`notKeyword: $pinned`) peut renvoyer un autre email d’un fil épinglé : le client
+écarte tout fil déjà présent, y compris d’une page à l’autre.
 
 **Lecture d'un fil** : `Email/get` des `emailIds` du thread avec `fetchHTMLBodyValues`,
 `fetchTextBodyValues`, `maxBodyValueBytes` (256 Ko ; au-delà, lien « Afficher tout le message »).
 
 **Actions par conversation** : archiver, supprimer, spam, étiqueter, lu/non lu s'appliquent à
-**tous** les `emailIds` du `Thread` (un seul `Email/set`). Favori et épingle : dernier email du fil.
+**tous** les `emailIds` du `Thread` (un seul `Email/set`). Favori, épingle et « non lu » : posés sur l’email représentatif du fil dans la vue
+(celui que renvoie `collapseThreads`), retirés de tous les emails du fil.
+Déplacements : archiver = retirer de la réception ; supprimer et spam = remplacer les boîtes
+(`$junk`/`$notjunk` pour le spam) ; restaurer ; dans la Corbeille, suppression définitive après
+confirmation, sans annulation ; dernière étiquette retirée → Archive. La boîte Archive est créée à la
+demande (`Mailbox/set`, rôle `archive`) : Stalwart n’en crée pas pour un nouveau compte.
 
 **Mises à jour optimistes** : l'action s'applique immédiatement au store, puis `Email/set`. Échec →
 rollback local + toast d'erreur. **« Annuler »** envoie au serveur l'opération inverse (snapshot des
 `mailboxIds`/`keywords` d'avant l'action) : ce n'est pas un simple rollback local.
+La synchronisation (`/changes`) attend la fin des actions en cours. Les emails visés sont relus juste avant
+l’`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mailboxIds` et `keywords`).
 
 **Correspondance design → JMAP**
 
@@ -336,6 +345,11 @@ rollback local + toast d'erreur. **« Annuler »** envoie au serveur l'opératio
 > **Plan 3 (livré)** : `jmap/`, `ui/{Login,Inbox,icons}.tsx`, `app/App.tsx`, `strings.ts`, `mail.css`,
 > `main.tsx`. `Inbox.tsx` est une **vue provisoire** (liste de sujets, compteur, déconnexion), remplacée
 > au plan 4 par le portage du design. Le reste de l'arborescence ci-dessous est la cible.
+>
+> **Plan 4a (livré)** : routes, barre latérale (compteurs : non lus en Réception et Indésirables,
+> brouillons), liste (recherche, filtres, période, tri, pagination, sélection), lecteur, actions
+> optimistes avec annulation, étiquettes, clavier. Rédaction : plan 4b ; Réglages, Aide, PWA, polices,
+> performance, release : plan 4c. Nom affiché = partie locale de l’adresse jusqu’au profil (4c).
 
 ```
 web/src/
@@ -374,7 +388,7 @@ plan 4 (d'ici là, repli sur les polices système).
 ```
 /mail/:mailbox[/:threadId]     # :mailbox = rôle (inbox, sent, drafts, archive, junk, trash, starred)
 /label/:id[/:threadId]         # :id = id JMAP de la mailbox
-/search?q=…
+/search?q=…[&thread=<id>]       # lecture depuis une recherche
 /settings/:section
 /help
 ```
@@ -384,8 +398,14 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 
 ### 7.2 Affichage des messages (`MessageBody.tsx`)
 
-- HTML → DOMPurify → `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc>`,
-  **sans** `allow-scripts` ni `allow-same-origin`.
+- HTML → DOMPurify → `<iframe srcdoc>` avec
+  `sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"`, **jamais** `allow-scripts`
+  (même origine nécessaire pour ajuster la hauteur de l’iframe ; aucun script ne s’exécute).
+- Le document du mail porte sa propre `<meta>` Content-Security-Policy : `default-src 'none'; style-src
+  'unsafe-inline'; img-src data: blob:` (plus `https:` après un clic sur « Afficher les images »), filet de
+  sécurité indépendant de l’analyse du CSS.
+- Le CSS qui ne peut pas être analysé de façon fiable (tout échappement par barre oblique inverse,
+  `image-set(`, `@import`) est supprimé et compté comme contenu bloqué.
 - Liens ouverts dans un nouvel onglet (`target=_blank`, `rel=noopener noreferrer`).
 - Images distantes bloquées par défaut (réécriture des `src`), bouton « Afficher les images ».
 - Images `cid:` résolues vers les pièces jointes (blob).
@@ -441,7 +461,7 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 
 ### 8.2 Bout en bout (Playwright contre une vraie installation : `install.sh` en localhost, build de production servi par Caddy ; `tests/e2e-web.sh`)
 
-Scénarios 1–2 livrés au plan 3 (7 tests Playwright : connexion, 2FA, rechargement, deux onglets, push) ; le reste suit les plans suivants.
+Scénarios 1–2 livrés au plan 3 ; 4 (archiver + annuler, étiqueter un fil de deux messages, lu/non lu, recherche), 5 (390 px) et 6 (sans la rédaction) au plan 4a ; 3, la rédaction du 6 et le 7 suivent.
 
 1. Connexion, dont compte avec 2FA TOTP.
 2. Mail envoyé en SMTP → visible sans rechargement (push).
@@ -547,6 +567,9 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 | Couleurs d'étiquettes | Pas de `color` sur `Mailbox` → hash(nom) + surcharge locale (§6) |
 | Push | `fetch` + Bearer + `ReadableStream` : validé, ping ≥ 30 s (§6) |
 | Épinglés / favoris | `hasKeyword` / `notKeyword` + `collapseThreads` en un lot : validé (§6) |
+| Boîtes par défaut | Pas d'Archive pour un nouveau compte → créée à la demande : docs (`defaultFolders`) + essai réel |
+| Épinglés + `collapseThreads` | `notKeyword: $pinned` renvoie un autre email d'un fil épinglé → dédoublonnage client : essai réel |
+| Ressources distantes dans le CSS des mails | Formes CSS hors d'atteinte des expressions régulières (image-set, échappements, continuation de chaîne) prouvées dans Chromium → CSP propre au document du mail + rejet du CSS non analysable : revue de la tâche 4 du plan 4a |
 | Relais sortant | `x:MtaRoute` Relay + `x:MtaOutboundStrategy.route.else` (§4.5.5) : validé par e2e |
 | Réponse `/api/auth` | Champ `client_code` (et non `clientCode`) (§5.3) |
 | Renouvellement OAuth | Nouvel access token à chaque fois, refresh token renouvelé sous 4 j, invalide → 400 `invalid_grant` : docs + code + essai réel (§5.7) |
@@ -555,10 +578,6 @@ Par la relecture d'architecture puis par les spikes du 2026-09-30 (détails et p
 | URL publique | `STALWART_PUBLIC_URL` fixe schéma, hôte et port des découvertes OAuth/JMAP ; réglée sur l'admin (`https://MAIL_HOSTNAME:ADMIN_PORT`), sinon la connexion de l'admin vise le port 443 du webmail : docs (Reverse proxy, Environment variables) + essai réel |
 
 Restent à vérifier : renouvellement ACME en staging Let's Encrypt.
-
-Suivi produit (plan 4) : avec le filtre antispam par défaut de Stalwart, le courrier d'un expéditeur
-externe inconnu et anonyme arrive dans **Indésirables** ; l'UI doit rendre ce dossier visible (compteur,
-entrée de barre latérale), faute de quoi des mails légitimes paraîtraient perdus.
 
 Suivi UI (quand des panneaux `.aa-panel` reviennent sous la carte de connexion) : la pile carte + panneaux
 est centrée verticalement (`.aa-stack{margin:auto}`), donc déplier un panneau remonte la carte de la moitié
