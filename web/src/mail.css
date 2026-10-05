@@ -2086,3 +2086,6 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .composer-attach .attach { max-width: 230px; }
 .composer-attach .cmp-uploading { align-self: center; font-size: 12px; color: var(--muted); }
 .send-split .send-main:only-child { border-radius: var(--r-sm); }
+.quick-reply .qr-expand { margin-left: auto; }
+.quick-reply .qr-who { color: var(--ink); font-weight: 600; }
+.quick-reply .qr-foot { display: flex; gap: 8px; padding: 8px 12px 12px; }

@@ -297,7 +297,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
           onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
           onOpenNav={() => setNavOpen(true)}
         />
-        <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} />
+        <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={username} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} />
         {compose ? (
           <Composer
             key={compose.key}

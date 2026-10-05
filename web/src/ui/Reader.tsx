@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { ViewActions } from '../app/actions';
 import { fullDate } from '../app/format';
 import { useFocusTrap } from '../app/useFocusTrap';
+import { forwardInit, replyDraft, replyInit, replyRecipients, type ComposeInit, type Draft } from '../jmap/compose';
 import type { Action, Address, FullEmail } from '../jmap/mail';
+import { fromOf, type Identity } from '../jmap/send';
 import type { ThreadState } from '../jmap/store';
 import { t } from '../strings';
 import { Avatar, Tag, colorFor, nameOf, type Label } from './bits';
@@ -21,6 +23,10 @@ export interface ReaderProps {
   onAct: (a: Action, threadIds: string[]) => void;
   onCreateLabel: (name: string, color: string, threadIds: string[]) => void;
   onBack: () => void;
+  me: string;
+  identity: Identity | null;
+  onQuickSend: (d: Draft) => Promise<boolean>;
+  onCompose: (init: ComposeInit) => void;
 }
 
 const fileName = (subject: string | null) =>
@@ -177,12 +183,19 @@ function OriginalModal({ email, download, onClose }: { email: FullEmail; downloa
   );
 }
 
-export function Reader({ thread, labels, touch, acts, download, onAct, onCreateLabel, onBack }: ReaderProps) {
+export function Reader({ thread, labels, touch, acts, download, onAct, onCreateLabel, onBack, me, identity, onQuickSend, onCompose }: ReaderProps) {
   const [menu, setMenu] = useState<Point | null>(null);
   const [labelAt, setLabelAt] = useState<Point | null>(null);
   const [orig, setOrig] = useState(false);
   const [failed, setFailed] = useState(false);
   const [remote, setRemote] = useState(false); // « Afficher les images » vaut pour le fil ouvert
+  const [replyMode, setReplyMode] = useState<'reply' | 'replyAll' | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replying, setReplying] = useState(false);
+  const replyRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (replyMode) replyRef.current?.focus();
+  }, [replyMode]);
   const moreBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     setMenu(null);
@@ -190,6 +203,8 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
     setOrig(false);
     setRemote(false);
     setFailed(false);
+    setReplyMode(null);
+    setReplyText('');
   }, [thread?.id]);
 
   if (!thread) {
@@ -213,6 +228,19 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   const pinned = emails.some((e) => e.keywords.$pinned);
   const tags = labels.filter((l) => emails.some((e) => e.mailboxIds[l.id]));
   const spam = acts.spam;
+  const quoteDate = last ? fullDate(last.sentAt ?? last.receivedAt) : '';
+  const recipientsCount = (last?.to?.length ?? 0) + (last?.cc?.length ?? 0);
+  const closeReply = () => {
+    setReplyMode(null);
+    setReplyText('');
+  };
+  const sendReply = async () => {
+    if (!last || !replyMode || !identity || !replyText.trim()) return;
+    setReplying(true);
+    const ok = await onQuickSend(replyDraft(last, replyMode, replyText.trim(), fromOf(identity), me, quoteDate));
+    setReplying(false);
+    if (ok) closeReply();
+  };
   const close = () => setMenu(null);
   const items = last && (
     <>
@@ -287,6 +315,59 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
                   <MessageItem key={e.id} email={e} defaultOpen={i === emails.length - 1 || !e.keywords.$seen} download={download} remote={remote} onRemote={() => setRemote(true)} />
                 ))}
               </div>
+              {replyMode ? (
+                <div className="quick-reply fade-in">
+                  <div className="qr-head">
+                    <Icon name={replyMode === 'replyAll' ? 'replyAll' : 'reply'} size={15} />
+                    {replyMode === 'replyAll' ? t.compose.replyAllTitle : t.compose.replyTitle}
+                    {replyMode === 'reply' && <b className="qr-who"> {nameOf(replyRecipients(last, 'reply', me).to[0])}</b>}
+                    <button type="button" className="icon-btn sm qr-expand" aria-label={t.compose.openEditor} onClick={() => { onCompose(replyInit(last, replyMode, replyText, me, quoteDate)); closeReply(); }}>
+                      <Icon name="expand" size={15} />
+                    </button>
+                    <button type="button" className="icon-btn sm" aria-label={t.compose.cancelReply} onClick={closeReply}>
+                      <Icon name="x" size={16} />
+                    </button>
+                  </div>
+                  <textarea
+                    ref={replyRef}
+                    value={replyText}
+                    aria-label={t.compose.yourReply}
+                    placeholder={t.compose.placeholder}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        void sendReply();
+                      } else if (e.key === 'Escape' && !replyText) {
+                        e.stopPropagation();
+                        closeReply();
+                      }
+                    }}
+                  />
+                  <div className="qr-foot">
+                    <button type="button" className="btn-primary" disabled={!replyText.trim() || replying || !identity} onClick={() => void sendReply()}>
+                      <Icon name="send" size={16} /> {t.compose.send}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="reply-bar">
+                  <button type="button" className="reply-bar-main" onClick={() => setReplyMode('reply')}>
+                    <Icon name="reply" size={16} />
+                    <span className="rb-text">{t.compose.reply(nameOf(replyRecipients(last, 'reply', me).to[0]))}</span>
+                  </button>
+                  {recipientsCount > 1 && (
+                    <button type="button" className="reply-bar-alt" onClick={() => setReplyMode('replyAll')}>
+                      <Icon name="replyAll" size={17} />
+                      <span>{t.compose.replyAll}</span>
+                    </button>
+                  )}
+                  <button type="button" className="reply-bar-alt" onClick={() => onCompose(forwardInit(last, quoteDate))}>
+                    <Icon name="forward" size={17} />
+                    <span>{t.compose.forward}</span>
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>
