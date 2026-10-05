@@ -220,7 +220,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
         <Icon name="mail" size={16} className="ico" /> {t.act.unread}
       </button>
       <div className="um-sep" />
-      <button type="button" className="pop-item" onClick={() => { close(); const f = fileName(last.subject); void download(last.blobId, f, 'message/rfc822').then((b) => saveBlob(b, f), () => setFailed(true)); }}>
+      <button type="button" className="pop-item" onClick={() => { close(); const f = fileName(last.subject); void download(last.blobId, f, 'message/rfc822').then((b) => { saveBlob(b, f); setFailed(false); }, () => setFailed(true)); }}>
         <Icon name="download" size={16} className="ico" /> {t.reader.downloadEml}
       </button>
       <button type="button" className="pop-item" onClick={() => { close(); setOrig(true); }}>

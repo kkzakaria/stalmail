@@ -29,21 +29,21 @@ function server(handler: (url: string, init: RequestInit) => Response) {
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
 
 describe('localize', () => {
-  it("garde chemin, gabarits et requete, et vise l'origine du webmail (avec son port)", () => {
+  it('garde chemin, gabarits et requête, et vise l’origine du webmail (avec son port)', () => {
     expect(localize(SESSION.downloadUrl, ORIGIN)).toBe('https://mail.a.fr:8444/jmap/download/{accountId}/{blobId}/{name}?accept={type}');
     expect(localize(SESSION.eventSourceUrl, ORIGIN)).toBe('https://mail.a.fr:8444/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}');
   });
 });
 
 describe('request', () => {
-  it("session sans compte mail : erreur explicite, rien en cache", async () => {
+  it('session sans compte mail : erreur explicite, rien en cache', async () => {
     const s = server(() => json({ ...SESSION, primaryAccounts: {} }));
     const c = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: s.fetch });
     await expect(c.request([])).rejects.toMatchObject({ type: 'session' });
     expect(c.session()).toBeNull();
   });
 
-  it("charge la session une fois, ajoute accountId et le Bearer", async () => {
+  it('charge la session une fois, ajoute accountId et le Bearer', async () => {
     const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : json({ methodResponses: [['Mailbox/get', { list: [] }, 'm']] })));
     const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T']), fetch: s.fetch });
     await c.request([['Mailbox/get', { ids: null }, 'm']]);
@@ -55,7 +55,7 @@ describe('request', () => {
     expect(c.session()!.username).toBe('alice@a.fr');
   });
 
-  it("sur 401 : un renouvellement puis rejeu avec le nouveau token", async () => {
+  it('sur 401 : un renouvellement puis rejeu avec le nouveau token', async () => {
     let first = true;
     const s = server((url) => {
       if (url.endsWith('/.well-known/jmap')) return json(SESSION);
@@ -69,7 +69,7 @@ describe('request', () => {
     expect(s.seen.at(-1)!.auth).toBe('Bearer T2');
   });
 
-  it("401 persistant : une seule tentative de renouvellement puis JmapError unauthenticated", async () => {
+  it('401 persistant : une seule tentative de renouvellement puis JmapError unauthenticated', async () => {
     const s = server(() => json({}, 401));
     const auth = authStub(['T', 'T', 'T', 'T']);
     const c = createClient({ origin: ORIGIN, auth, fetch: s.fetch });
@@ -77,7 +77,7 @@ describe('request', () => {
     expect(auth.refreshes()).toBe(1);
   });
 
-  it("pas de token : JmapError unauthenticated sans appel reseau", async () => {
+  it('pas de token : JmapError unauthenticated sans appel réseau', async () => {
     const s = server(() => json({}));
     const c = createClient({ origin: ORIGIN, auth: authStub([null]), fetch: s.fetch });
     await expect(c.loadSession()).rejects.toBeInstanceOf(JmapError);
@@ -86,13 +86,13 @@ describe('request', () => {
 });
 
 describe('result', () => {
-  it("renvoie les arguments de la reponse ou leve l'erreur JMAP", () => {
+  it('renvoie les arguments de la réponse ou lève l’erreur JMAP', () => {
     const r: Invocation[] = [['Email/get', { list: [1] }, 'g'], ['error', { type: 'cannotCalculateChanges' }, 'c']];
     expect(result<{ list: number[] }>(r, 'g').list).toEqual([1]);
     expect(() => result(r, 'c')).toThrow(expect.objectContaining({ type: 'cannotCalculateChanges' }));
   });
 
-  it("reset() oublie la session : la requete suivante la recharge", async () => {
+  it('reset() oublie la session : la requête suivante la recharge', async () => {
     const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : json({ methodResponses: [] })));
     const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T', 'T']), fetch: s.fetch });
     await c.request([]);
@@ -104,7 +104,7 @@ describe('result', () => {
 });
 
 describe('download', () => {
-  it("remplit le gabarit downloadUrl (encode) sur l'origine du webmail, avec le Bearer", async () => {
+  it('remplit le gabarit downloadUrl (encodé) sur l’origine du webmail, avec le Bearer', async () => {
     const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : new Response('blob!')));
     const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T']), fetch: s.fetch });
     const blob = await c.download('B 1', 'a b.pdf', 'application/pdf');

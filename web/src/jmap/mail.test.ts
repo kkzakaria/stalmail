@@ -8,10 +8,10 @@ const params = (p: Partial<ListParams> = {}): ListParams => ({ view: { kind: 'fo
 const em = (mailboxIds: Record<string, boolean>, keywords: Record<string, boolean> = {}): EmailState => ({ id: 'e', mailboxIds, keywords });
 
 describe('rolesOf', () => {
-  it("role => id", () => expect(ROLES).toMatchObject({ inbox: 'in', archive: 'ar', junk: 'jk', trash: 'tr', sent: 'se' }));
+  it('rôle => id', () => expect(ROLES).toMatchObject({ inbox: 'in', archive: 'ar', junk: 'jk', trash: 'tr', sent: 'se' }));
 });
 
-describe("dateBounds (jour local, UTC sans fraction)", () => {
+describe('dateBounds (jour local, UTC sans fraction)', () => {
   const now = new Date(2026, 9, 2, 15, 30);
   const day = (d: number) => new Date(2026, 9, d).toISOString().replace(/\.\d{3}Z$/, 'Z');
   it.each([
@@ -24,16 +24,16 @@ describe("dateBounds (jour local, UTC sans fraction)", () => {
 });
 
 describe('listConditions', () => {
-  it("dossier : inMailbox du role", () => expect(listConditions(params(), ROLES)).toEqual([{ inMailbox: 'in' }]));
-  it("dossier absent (Archive pas encore creee) : null", () =>
+  it('dossier : inMailbox du rôle', () => expect(listConditions(params(), ROLES)).toEqual([{ inMailbox: 'in' }]));
+  it('dossier absent (Archive pas encore créée) : null', () =>
     expect(listConditions(params({ view: { kind: 'folder', folder: 'archive' } }), rolesOf([mb('in', 'inbox')]))).toBeNull());
-  it("favoris, etiquette, recherche : hors corbeille et indesirables", () => {
+  it('favoris, étiquette, recherche : hors corbeille et indésirables', () => {
     const out = { inMailboxOtherThan: ['tr', 'jk'] };
     expect(listConditions(params({ view: { kind: 'folder', folder: 'starred' } }), ROLES)).toEqual([{ hasKeyword: '$flagged' }, out]);
     expect(listConditions(params({ view: { kind: 'label', id: 'lb' } }), ROLES)).toEqual([{ inMailbox: 'lb' }, out]);
     expect(listConditions(params({ view: { kind: 'search', q: 'devis' } }), ROLES)).toEqual([{ text: 'devis' }, out]);
   });
-  it("filtres rapides et periode", () => {
+  it('filtres rapides et période', () => {
     expect(listConditions(params({ chip: 'unread' }), ROLES)).toEqual([{ inMailbox: 'in' }, { notKeyword: '$seen' }]);
     expect(listConditions(params({ chip: 'flagged', date: { id: 'custom', to: '2026-10-01' } }), ROLES, new Date(2026, 9, 2))).toEqual([
       { inMailbox: 'in' },
@@ -44,15 +44,15 @@ describe('listConditions', () => {
 });
 
 describe('listCalls / parseList', () => {
-  it("premiere page : epingles puis autres (notKeyword), chacun avec Email/get et Thread/get", () => {
+  it('première page : épinglés puis autres (notKeyword), chacun avec Email/get et Thread/get', () => {
     const calls = listCalls([{ inMailbox: 'in' }], 'desc', 0);
     expect(calls.map((c) => c[2])).toEqual(['p', 'pg', 'pt', 'o', 'og', 'ot']);
     expect(calls[0][1]).toMatchObject({ collapseThreads: true, filter: { operator: 'AND', conditions: [{ inMailbox: 'in' }, { hasKeyword: '$pinned' }] } });
     expect(calls[3][1]).toMatchObject({ position: 0, limit: 50, calculateTotal: true, sort: [{ property: 'receivedAt', isAscending: false }], filter: { conditions: [{ inMailbox: 'in' }, { notKeyword: '$pinned' }] } });
     expect(calls[5][1]).toEqual({ '#ids': { resultOf: 'og', name: 'Email/get', path: '/list/*/threadId' } });
   });
-  it("pages suivantes : seulement les autres", () => expect(listCalls([], 'asc', 50).map((c) => c[2])).toEqual(['o', 'og', 'ot']));
-  it("dedoublonne par fil et ordonne selon la requete", () => {
+  it('pages suivantes : seulement les autres', () => expect(listCalls([], 'asc', 50).map((c) => c[2])).toEqual(['o', 'og', 'ot']));
+  it('dédoublonne par fil et ordonne selon la requête', () => {
     const e = (id: string, threadId: string) => ({ id, threadId, mailboxIds: {}, keywords: {}, subject: id, from: null, to: null, receivedAt: '', preview: '', hasAttachment: false });
     const r: Invocation[] = [
       ['Email/query', { ids: ['p1'] }, 'p'],
@@ -69,34 +69,34 @@ describe('listCalls / parseList', () => {
   });
 });
 
-describe("patchFor (ecart n 6)", () => {
+describe('patchFor (écart n° 6)', () => {
   const run = (a: Action, e: EmailState, lead = true) => patchFor(a, e, ROLES, lead);
-  it("archiver : retire la reception seulement ; la copie envoyee ne bouge pas", () => {
+  it('archiver : retire la réception seulement ; la copie envoyée ne bouge pas', () => {
     expect(run({ type: 'archive' }, em({ in: true, lb: true }))).toEqual({ 'mailboxIds/in': null, 'mailboxIds/ar': true });
     expect(run({ type: 'archive' }, em({ se: true }))).toBeNull();
   });
-  it("supprimer / spam : remplacent toutes les boites", () => {
+  it('supprimer / spam : remplacent toutes les boîtes', () => {
     expect(run({ type: 'trash' }, em({ in: true, lb: true }))).toEqual({ mailboxIds: { tr: true } });
     expect(run({ type: 'trash' }, em({ tr: true }))).toBeNull();
     expect(run({ type: 'spam' }, em({ in: true }))).toEqual({ mailboxIds: { jk: true }, 'keywords/$junk': true, 'keywords/$notjunk': null });
   });
-  it("restaurer : vers la reception, $notjunk depuis les indesirables", () => {
+  it('restaurer : vers la réception, $notjunk depuis les indésirables', () => {
     expect(run({ type: 'inbox' }, em({ jk: true }))).toEqual({ 'mailboxIds/jk': null, 'mailboxIds/in': true, 'keywords/$notjunk': true, 'keywords/$junk': null });
     expect(run({ type: 'inbox' }, em({ ar: true, lb: true }))).toEqual({ 'mailboxIds/ar': null, 'mailboxIds/in': true });
     expect(run({ type: 'inbox' }, em({ in: true }))).toBeNull();
   });
-  it("lu : tous les emails ; non lu : le representatif seulement", () => {
+  it('lu : tous les emails ; non lu : le représentatif seulement', () => {
     expect(run({ type: 'seen', on: true }, em({ in: true }), false)).toEqual({ 'keywords/$seen': true });
     expect(run({ type: 'seen', on: true }, em({ in: true }, { $seen: true }))).toBeNull();
     expect(run({ type: 'seen', on: false }, em({ in: true }, { $seen: true }), false)).toBeNull();
     expect(run({ type: 'seen', on: false }, em({ in: true }, { $seen: true }))).toEqual({ 'keywords/$seen': null });
   });
-  it("favori / epingle : poses sur le representatif, retires de tous", () => {
+  it('favori / épingle : posés sur le représentatif, retirés de tous', () => {
     expect(run({ type: 'flag', on: true }, em({ in: true }), false)).toBeNull();
     expect(run({ type: 'flag', on: true }, em({ in: true }))).toEqual({ 'keywords/$flagged': true });
     expect(run({ type: 'pin', on: false }, em({ in: true }, { $pinned: true }), false)).toEqual({ 'keywords/$pinned': null });
   });
-  it("etiquettes : ajout hors corbeille/indesirables ; retrait de la seule boite => Archive", () => {
+  it('étiquettes : ajout hors corbeille/indésirables ; retrait de la seule boîte => Archive', () => {
     expect(run({ type: 'label', id: 'lb', on: true }, em({ in: true }))).toEqual({ 'mailboxIds/lb': true });
     expect(run({ type: 'label', id: 'lb', on: true }, em({ tr: true }))).toBeNull();
     expect(run({ type: 'label', id: 'lb', on: false }, em({ in: true, lb: true }))).toEqual({ 'mailboxIds/lb': null });
@@ -105,12 +105,12 @@ describe("patchFor (ecart n 6)", () => {
 });
 
 describe('applyPatch / inView', () => {
-  it("applique chemins et remplacements", () => {
+  it('applique chemins et remplacements', () => {
     const e = applyPatch(em({ in: true }, { $seen: true }), { 'mailboxIds/in': null, 'mailboxIds/ar': true, 'keywords/$flagged': true });
     expect(e).toEqual({ id: 'e', mailboxIds: { ar: true }, keywords: { $seen: true, $flagged: true } });
     expect(applyPatch(e, { mailboxIds: { tr: true } }).mailboxIds).toEqual({ tr: true });
   });
-  it("appartenance a la vue", () => {
+  it('appartenance à la vue', () => {
     expect(inView(em({ ar: true }), { kind: 'folder', folder: 'inbox' }, ROLES)).toBe(false);
     expect(inView(em({ in: true }, { $flagged: true }), { kind: 'folder', folder: 'starred' }, ROLES)).toBe(true);
     expect(inView(em({ tr: true }, { $flagged: true }), { kind: 'folder', folder: 'starred' }, ROLES)).toBe(false);

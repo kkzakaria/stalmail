@@ -142,6 +142,37 @@ describe('store', () => {
     expect(threads(s)).toEqual(['t1', 't2']);
   });
 
+  it('action B pendant le rechargement qui suit l’action A : la ligne de B ne réapparaît pas', async () => {
+    const srv = fakeServer([item(1), item(2)]);
+    const s = await ready(srv);
+    srv.bump();
+    const syncing = s.sync(); // Email/changes déjà répondu ; le rechargement de la liste va attendre
+    const release = srv.hold();
+    await new Promise((r) => setTimeout(r)); // la synchronisation atteint le rechargement, bloqué par la porte
+    let reappeared = false;
+    let removed = false;
+    s.subscribe(() => {
+      const has = threads(s).includes('t2');
+      if (!has) removed = true;
+      else if (removed) reappeared = true;
+    });
+    const doneB = s.act({ type: 'trash' }, ['t2']);
+    expect(threads(s)).toEqual(['t1']);
+    release();
+    await doneB;
+    await syncing;
+    await s.sync();
+    expect(reappeared).toBe(false);
+    expect(threads(s)).toEqual(['t1']);
+  });
+
+  it('deux archivages concurrents sans boîte Archive : une seule création', async () => {
+    const srv = fakeServer([item(1), item(2)]);
+    const s = await ready(srv);
+    await Promise.all([s.act({ type: 'archive' }, ['t1']), s.act({ type: 'archive' }, ['t2'])]);
+    expect(srv.calls('Mailbox/set')).toHaveLength(1);
+  });
+
   it('échec du serveur : la ligne revient et l’erreur remonte', async () => {
     const srv = fakeServer([item(1)]);
     const s = await ready(srv);

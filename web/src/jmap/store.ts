@@ -47,6 +47,8 @@ export function createStore(client: Pick<Client, 'request'>) {
   const states: { Mailbox?: string; Email?: string } = {};
   let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
   let pending = 0; // actions en cours : la synchronisation attend leur fin
+  let actions = 0; // actions démarrées : un rechargement calculé avant une action ne doit pas écraser son état optimiste
+  let archiving: Promise<void> | null = null;
   let syncing: Promise<void> | null = null;
   let again = false;
 
@@ -90,9 +92,11 @@ export function createStore(client: Pick<Client, 'request'>) {
   async function refreshList(params: ListParams): Promise<boolean> {
     const g = gen;
     const key = listKey(params);
+    const a0 = actions;
     try {
       const p = await fetchPage(params, 0, Math.max(PAGE, cache.get(key)?.next ?? 0));
       if (g !== gen) return false;
+      if (a0 !== actions && cache.get(key)?.status === 'ready') return false; // l'action rejouera la différence à sa fin
       states.Email ??= p.emailState;
       setList({ key, params, items: p.items, next: p.fetched, total: p.total, status: 'ready', loadingMore: false });
       return true;
@@ -134,17 +138,21 @@ export function createStore(client: Pick<Client, 'request'>) {
     }
   }
 
-  async function reloadThread(id: string) {
+  async function reloadThread(id: string): Promise<boolean> {
     const g = gen;
+    const a0 = actions;
     try {
       const r = await client.request(threadCalls(id));
-      if (g !== gen || state.thread?.id !== id) return;
+      if (g !== gen || state.thread?.id !== id) return false;
+      if (a0 !== actions && state.thread.status === 'ready') return false;
       const ids = result<{ list: { emailIds: string[] }[] }>(r, 't').list[0]?.emailIds ?? [];
       const byId = new Map(result<{ list: FullEmail[] }>(r, 'e').list.map((e) => [e.id, e]));
       const emails = ids.flatMap((x) => byId.get(x) ?? []);
       set({ thread: { id, emails, status: emails.length ? 'ready' : 'error' } });
+      return true;
     } catch {
       if (g === gen && state.thread?.id === id && state.thread.status === 'loading') set({ thread: { id, emails: [], status: 'error' } });
+      return false;
     }
   }
 
@@ -197,16 +205,20 @@ export function createStore(client: Pick<Client, 'request'>) {
     if (t && threadIds.includes(t.id)) set({ thread: { ...t, emails: t.emails.map(patch) } });
   }
 
+  // Une seule création à la fois : des actions concurrentes partagent la même requête.
   async function ensureArchive() {
     if (roles().archive) return;
-    const r = await client.request([
-      ['Mailbox/set', { create: { ar: { name: 'Archive', role: 'archive' } } }, 's'],
-      ['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm'],
-    ]);
-    setResult(r, 's');
-    const mb = result<{ list: Mailbox[]; state: string }>(r, 'm');
-    states.Mailbox = mb.state;
-    set({ mailboxes: mb.list });
+    archiving ??= (async () => {
+      const r = await client.request([
+        ['Mailbox/set', { create: { ar: { name: 'Archive', role: 'archive' } } }, 's'],
+        ['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm'],
+      ]);
+      setResult(r, 's');
+      const mb = result<{ list: Mailbox[]; state: string }>(r, 'm');
+      states.Mailbox = mb.state;
+      set({ mailboxes: mb.list });
+    })().finally(() => (archiving = null));
+    await archiving;
   }
 
   async function act(a: Action, threadIds: string[]): Promise<Undo | null> {
@@ -215,6 +227,7 @@ export function createStore(client: Pick<Client, 'request'>) {
     const g = gen;
     const before = { list: state.list, thread: state.thread };
     pending++;
+    actions++;
     optimistic(a, threadIds, leads);
     try {
       if (a.type === 'destroy') {
@@ -289,13 +302,13 @@ export function createStore(client: Pick<Client, 'request'>) {
         const l = state.list;
         for (const k of [...cache.keys()]) if (k !== l?.key) cache.delete(k);
         if (l) ok = await refreshList(l.params);
-        if (state.thread) await reloadThread(state.thread.id);
+        if (state.thread && !(await reloadThread(state.thread.id))) ok = false;
       }
       if (g !== gen) return;
       // États avancés seulement une fois les rechargements réussis : sinon le prochain sync rejoue la différence.
       states.Mailbox = mailboxState;
       if (ec && ok) states.Email = ec.newState;
-      if (mc.hasMoreChanges || ec?.hasMoreChanges) again = true;
+      if (ok && (mc.hasMoreChanges || ec?.hasMoreChanges)) again = true; // sinon : boucle serrée tant que les rechargements échouent
     } catch (e) {
       if (g !== gen) return;
       if (e instanceof JmapError && e.type === 'cannotCalculateChanges') {
@@ -344,6 +357,7 @@ export function createStore(client: Pick<Client, 'request'>) {
     reset() {
       gen++;
       pending = 0;
+      archiving = null;
       cache.clear();
       delete states.Mailbox;
       delete states.Email;

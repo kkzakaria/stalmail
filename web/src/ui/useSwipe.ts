@@ -66,10 +66,10 @@ export function useSwipe({ enabled, onRight, onLeft, onLongPress }: { enabled: b
     const v = dxRef.current;
     if (v > SWIPE_TRIGGER) {
       set(480);
-      setTimeout(onRight, 190);
+      setTimeout(() => { onRight(); setSnap(false); set(0); }, 190); // ligne retirée : rien de visible ; conservée : retour en place
     } else if (v < -SWIPE_TRIGGER) {
       set(-480);
-      setTimeout(onLeft, 190);
+      setTimeout(() => { onLeft(); setSnap(false); set(0); }, 190);
     } else set(0);
   };
 

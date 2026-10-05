@@ -34,7 +34,11 @@ export function useShortcuts(handlers: Shortcuts) {
         k.escape();
         return;
       }
-      if (inField() || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('[aria-modal="true"]')) return;
+      // AltGr (# sur AZERTY Windows) est signalé comme Ctrl+Alt : ce n'est pas un modificateur de raccourci.
+      const modifier = e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState('AltGraph'));
+      // Menus et fenêtres sans aria-modal : leurs touches restent à eux.
+      const inPopup = !!document.activeElement?.closest('.popover, .user-menu');
+      if (e.repeat || inField() || inPopup || modifier || document.querySelector('[aria-modal="true"]')) return;
       if (awaitingG) {
         awaitingG = false;
         clearTimeout(timer);
