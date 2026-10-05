@@ -304,26 +304,32 @@ Aucune dépendance externe.
 (nombre de messages du fil). Listes mises en cache par (compte, filtre, tri).
 
 **Épinglés** : deux `Email/query` dans le même lot (`hasKeyword: $pinned` puis le reste, avec
-`notKeyword: $pinned`), concaténés. `$pinned` est posé sur le dernier email du fil.
-La requête des autres fils (`notKeyword: $pinned`) peut renvoyer un autre email d’un fil épinglé : le client
-écarte tout fil déjà présent, y compris d’une page à l’autre.
+`notKeyword: $pinned`), concaténés. `$pinned` est posé sur l'email représentatif du fil dans la vue.
+La requête des autres fils (`notKeyword: $pinned`) peut renvoyer un autre email d'un fil épinglé : le client
+écarte tout fil déjà présent, y compris d'une page à l'autre.
 
 **Lecture d'un fil** : `Email/get` des `emailIds` du thread avec `fetchHTMLBodyValues`,
 `fetchTextBodyValues`, `maxBodyValueBytes` (256 Ko ; au-delà, lien « Afficher tout le message »).
 
-**Actions par conversation** : archiver, supprimer, spam, étiqueter, lu/non lu s'appliquent à
-**tous** les `emailIds` du `Thread` (un seul `Email/set`). Favori, épingle et « non lu » : posés sur l’email représentatif du fil dans la vue
-(celui que renvoie `collapseThreads`), retirés de tous les emails du fil.
-Déplacements : archiver = retirer de la réception ; supprimer et spam = remplacer les boîtes
-(`$junk`/`$notjunk` pour le spam) ; restaurer ; dans la Corbeille, suppression définitive après
-confirmation, sans annulation ; dernière étiquette retirée → Archive. La boîte Archive est créée à la
-demande (`Mailbox/set`, rôle `archive`) : Stalwart n’en crée pas pour un nouveau compte.
+**Actions par conversation** : archiver, supprimer, spam, étiqueter, « lu » s'appliquent à **tous** les
+`emailIds` du `Thread` (un seul `Email/set`). Favori, épingle et « non lu » : posés sur l'email
+représentatif du fil dans la vue (celui que renvoie `collapseThreads`), retirés de tous les emails du fil.
+
+Sémantique des déplacements (par email du fil, calculée sur l'état serveur relu juste avant l'`Email/set`) :
+archiver = retirer de la réception et ajouter Archive (étiquettes conservées) ; supprimer et spam =
+remplacer toutes les boîtes par Corbeille / Indésirables (spam pose aussi `$junk`, retire `$notjunk`) ;
+restaurer (« Déplacer vers la réception », « Ce n'est pas un spam », depuis Archivés / Indésirables /
+Corbeille) = retirer Archive, Indésirables et Corbeille, ajouter la réception (`$notjunk` si l'email venait
+des Indésirables) ; dans la Corbeille, « Supprimer définitivement » (`Email/set` destroy) après
+confirmation, sans annulation ; retirer la dernière étiquette d'un email qui n'est dans aucune autre boîte
+le range dans Archive. La boîte Archive est créée à la demande (`Mailbox/set`, rôle `archive`) : Stalwart
+n'en crée pas pour un nouveau compte.
 
 **Mises à jour optimistes** : l'action s'applique immédiatement au store, puis `Email/set`. Échec →
 rollback local + toast d'erreur. **« Annuler »** envoie au serveur l'opération inverse (snapshot des
 `mailboxIds`/`keywords` d'avant l'action) : ce n'est pas un simple rollback local.
 La synchronisation (`/changes`) attend la fin des actions en cours. Les emails visés sont relus juste avant
-l’`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mailboxIds` et `keywords`).
+l'`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mailboxIds` et `keywords`).
 
 **Correspondance design → JMAP**
 
@@ -343,13 +349,13 @@ l’`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mail
 ## 7. Front (`web/src/`)
 
 > **Plan 3 (livré)** : `jmap/`, `ui/{Login,Inbox,icons}.tsx`, `app/App.tsx`, `strings.ts`, `mail.css`,
-> `main.tsx`. `Inbox.tsx` est une **vue provisoire** (liste de sujets, compteur, déconnexion), remplacée
-> au plan 4 par le portage du design. Le reste de l'arborescence ci-dessous est la cible.
+> `main.tsx`. `Inbox.tsx` était une **vue provisoire** (liste de sujets, compteur, déconnexion), remplacée
+> au plan 4a par le portage du design (liste, lecteur, barre latérale). Le reste de l'arborescence ci-dessous est la cible.
 >
 > **Plan 4a (livré)** : routes, barre latérale (compteurs : non lus en Réception et Indésirables,
 > brouillons), liste (recherche, filtres, période, tri, pagination, sélection), lecteur, actions
 > optimistes avec annulation, étiquettes, clavier. Rédaction : plan 4b ; Réglages, Aide, PWA, polices,
-> performance, release : plan 4c. Nom affiché = partie locale de l’adresse jusqu’au profil (4c).
+> performance, release : plan 4c. Nom affiché = partie locale de l'adresse jusqu'au profil (4c).
 
 ```
 web/src/
@@ -381,7 +387,7 @@ service worker** en V1. Hauteurs en `100dvh` (iOS). Sur iOS, les notifications e
 installée : l'indiquer dans Réglages → Notifications.
 
 **Vie privée** : aucune ressource externe, aucune télémétrie. Les polices auto-hébergées arrivent au
-plan 4 (d'ici là, repli sur les polices système).
+plan 4c (d'ici là, repli sur les polices système).
 
 ### 7.1 Routes (`useRoute`, ~40 lignes sur `history.pushState` / `popstate`)
 
@@ -400,10 +406,10 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 
 - HTML → DOMPurify → `<iframe srcdoc>` avec
   `sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"`, **jamais** `allow-scripts`
-  (même origine nécessaire pour ajuster la hauteur de l’iframe ; aucun script ne s’exécute).
+  (même origine nécessaire pour ajuster la hauteur de l'iframe ; aucun script ne s'exécute).
 - Le document du mail porte sa propre `<meta>` Content-Security-Policy : `default-src 'none'; style-src
   'unsafe-inline'; img-src data: blob:` (plus `https:` après un clic sur « Afficher les images »), filet de
-  sécurité indépendant de l’analyse du CSS.
+  sécurité indépendant de l'analyse du CSS.
 - Le CSS qui ne peut pas être analysé de façon fiable (tout échappement par barre oblique inverse,
   `image-set(`, `@import`) est supprimé et compté comme contenu bloqué.
 - Liens ouverts dans un nouvel onglet (`target=_blank`, `rel=noopener noreferrer`).
