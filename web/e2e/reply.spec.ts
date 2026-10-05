@@ -40,3 +40,19 @@ test('transférer : l’éditeur reprend la pièce jointe, le message transfér�
   // Le filtre « sujet » de Stalwart ignore le préfixe « Fwd: » : on cherche le sujet de base.
   await expect.poll(async () => (await emailsBySubject(subject)).some((e) => e.subject.startsWith('Fwd: ') && e.hasAttachment), { timeout: 20_000 }).toBe(true);
 });
+
+test('réponse rapide : le texte saisi est conservé en changeant de fil', async ({ page }) => {
+  const a = `fil-a ${Date.now()}`;
+  const b = `fil-b ${Date.now()}`;
+  sendMail(alice(), a);
+  sendMail(alice(), b);
+  await expect(row(page, a)).toBeVisible({ timeout: 15_000 });
+  await expect(row(page, b)).toBeVisible({ timeout: 15_000 });
+  await row(page, a).click();
+  await page.getByRole('button', { name: /^Répondre à .+…$/ }).click();
+  await page.getByLabel('Votre réponse').fill('brouillon A');
+  await row(page, b).click();
+  await expect(page.getByLabel('Votre réponse')).toHaveCount(0);
+  await row(page, a).click();
+  await expect(page.getByLabel('Votre réponse')).toHaveValue('brouillon A');
+});

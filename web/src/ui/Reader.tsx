@@ -193,6 +193,11 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   const [replyText, setReplyText] = useState('');
   const [replying, setReplying] = useState(false);
   const replyRef = useRef<HTMLTextAreaElement>(null);
+  const threadId = useRef<string | undefined>(thread?.id); // fil affiché, lisible après un await
+  const inFlight = useRef(false);
+  const drafts = useRef(new Map<string, { mode: 'reply' | 'replyAll'; text: string }>()); // réponses en cours par fil, mémoire de session
+  const cur = useRef({ mode: replyMode, text: replyText });
+  cur.current = { mode: replyMode, text: replyText };
   useEffect(() => {
     if (replyMode) replyRef.current?.focus();
   }, [replyMode]);
@@ -203,8 +208,12 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
     setOrig(false);
     setRemote(false);
     setFailed(false);
-    setReplyMode(null);
-    setReplyText('');
+    const prev = threadId.current;
+    if (prev && prev !== thread?.id && cur.current.mode) drafts.current.set(prev, { mode: cur.current.mode, text: cur.current.text });
+    threadId.current = thread?.id;
+    const saved = thread?.id ? drafts.current.get(thread.id) : undefined;
+    setReplyMode(saved?.mode ?? null);
+    setReplyText(saved?.text ?? '');
   }, [thread?.id]);
 
   if (!thread) {
@@ -231,15 +240,21 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   const quoteDate = last ? fullDate(last.sentAt ?? last.receivedAt) : '';
   const recipientsCount = (last?.to?.length ?? 0) + (last?.cc?.length ?? 0);
   const closeReply = () => {
+    if (thread) drafts.current.delete(thread.id);
     setReplyMode(null);
     setReplyText('');
   };
   const sendReply = async () => {
-    if (!last || !replyMode || !identity || !replyText.trim()) return;
+    if (!last || !replyMode || !identity || !replyText.trim() || inFlight.current) return;
+    inFlight.current = true;
     setReplying(true);
+    const id = thread.id;
     const ok = await onQuickSend(replyDraft(last, replyMode, replyText.trim(), fromOf(identity), me, quoteDate));
+    inFlight.current = false;
     setReplying(false);
-    if (ok) closeReply();
+    if (!ok) return;
+    if (threadId.current === id) closeReply();
+    else drafts.current.delete(id);
   };
   const close = () => setMenu(null);
   const items = last && (

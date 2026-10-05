@@ -250,6 +250,7 @@ export const t = {
     tooLate: 'Trop tard : le message est déjà parti.',
     failed: 'L’envoi a échoué. Le brouillon est conservé.',
     draftSaved: 'Brouillon enregistré',
+    alreadyOpen: 'Un message est déjà en cours de rédaction',
     draftFailed: 'Brouillon non enregistré.',
     imagesFailed: 'Impossible de recharger les images intégrées.',
     sendFailed: 'L’envoi a échoué. Vérifiez le message et réessayez.',

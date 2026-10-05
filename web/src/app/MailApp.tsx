@@ -45,7 +45,12 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const identityLoad = useRef<Promise<Identity | null> | null>(null);
-  const openCompose = useCallback((init: ComposeInit) => setCompose({ key: Date.now(), init }), []);
+  const composeOpen = useRef(false);
+  composeOpen.current = !!compose;
+  const openCompose = useCallback((init: ComposeInit) => {
+    if (composeOpen.current) show(t.compose.alreadyOpen);
+    else setCompose({ key: Date.now(), init });
+  }, [show]);
   const send = useSend(client, store, show, openCompose);
   // Un cache d'images intégrées par éditeur ouvert.
   const inline = useMemo(() => inliner(client.upload), [client, compose?.key]); // eslint-disable-line react-hooks/exhaustive-deps
