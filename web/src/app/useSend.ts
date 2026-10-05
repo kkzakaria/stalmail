@@ -4,7 +4,7 @@ import { useCallback } from 'react';
 import type { Client } from '../jmap/client';
 import { draftInit, type ComposeInit, type Draft } from '../jmap/compose';
 import { rolesOf } from '../jmap/mail';
-import { cancelSend, sendDraft } from '../jmap/send';
+import { sendDraft, undoSend } from '../jmap/send';
 import type { Store } from '../jmap/store';
 import { t } from '../strings';
 import type { ToastAction } from './useToast';
@@ -32,7 +32,7 @@ export function useSend(client: Client, store: Store, show: (msg: string, action
         else
           show(
             t.compose.sending(delay),
-            { label: t.toast.undo, run: () => void cancelSend(client, roles, sent).then(() => reopen(draftInit(d, sent.emailId)), () => show(t.compose.tooLate)) },
+            { label: t.toast.undo, run: () => void undoSend(client, roles, sent, d).then((id) => reopen(draftInit(d, id)), () => show(t.compose.tooLate)) },
             delay * 1000,
           );
         return true;

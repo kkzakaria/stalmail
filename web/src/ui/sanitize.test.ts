@@ -117,3 +117,15 @@ describe('cid conservé', () => {
     expect(sanitizeEmailHtml('<img alt="a" src="cid:logo@x">', { allowRemote: false, cid: (id) => `cid:${id}` }).html).toContain('src="cid:logo@x"');
   });
 });
+
+describe('éditeur (contenu inséré dans la page elle-même)', () => {
+  it('ni <style>, ni class, ni positionnement : le contenu reste dans l’éditeur', () => {
+    const h = sanitizeEmailHtml('<style>body{display:none}</style><div class="composer" style="position:fixed;inset:0;z-index:99999;color:red">x</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
+    expect(h).not.toMatch(/<style|class=|position|z-index|inset/i);
+    expect(h).toMatch(/color:\s*red/);
+  });
+  it('les classes de stalmail (citation, signature) restent', () => {
+    const h = sanitizeEmailHtml('<div class="stalmail-quote composer">q</div><div class="cmp-sig">s</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
+    expect(h).toBe('<div class="stalmail-quote">q</div><div class="cmp-sig">s</div>');
+  });
+});

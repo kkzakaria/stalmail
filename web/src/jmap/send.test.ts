@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Invocation } from './client';
 import type { Draft } from './compose';
-import { cancelSend, deleteDraft, fromOf, inliner, loadIdentities, pickIdentity, saveDraft, sendDraft } from './send';
+import { cancelSend, deleteDraft, undoSend, fromOf, inliner, loadIdentities, pickIdentity, saveDraft, sendDraft } from './send';
 
 type Args = Record<string, any>;
 type Res = Record<string, unknown> | ['error', Record<string, unknown>];
@@ -91,6 +91,16 @@ describe('envoi', () => {
     const c = fake({ 'EmailSubmission/set': () => ({ notUpdated: { S: { type: 'cannotUnsend' } } }), 'Email/set': () => ({}) });
     await expect(cancelSend(c, ROLES, { emailId: 'E', submissionId: 'S' })).rejects.toMatchObject({ type: 'cannotUnsend' });
     expect(c.calls('Email/set')).toHaveLength(0);
+  });
+});
+
+describe('annulation depuis le toast', () => {
+  it('le brouillon remis en place garde ses Cci (réenregistré depuis le brouillon d’origine)', async () => {
+    const c = fake({ 'EmailSubmission/set': () => ({ updated: { S: null } }), 'Email/set': (a) => (a.create ? { created: { d: { id: 'N' } } } : { updated: { E: null } }) });
+    expect(await undoSend(c, ROLES, { emailId: 'E', submissionId: 'S' }, D)).toBe('N');
+    const save = c.calls('Email/set')[1].args;
+    expect(save.destroy).toEqual(['E']);
+    expect(save.create.d.bcc).toEqual([{ email: 'c@x.fr' }]);
   });
 });
 

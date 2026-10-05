@@ -19,7 +19,7 @@ const ALIGNS = [
   { cmd: 'justifyCenter', icon: 'alignCenter', label: t.compose.alignCenter },
   { cmd: 'justifyRight', icon: 'alignRight', label: t.compose.alignRight },
 ];
-const clean = (html: string) => sanitizeEmailHtml(html, { allowRemote: false, cid: () => undefined }).html;
+const clean = (html: string) => sanitizeEmailHtml(html, { allowRemote: false, cid: () => undefined, editor: true }).html;
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const readDataUrl = (f: Blob) =>
@@ -97,7 +97,7 @@ export function Composer(p: ComposerProps) {
         },
       ).then((map) => {
         if (off) return;
-        set(sanitizeEmailHtml(p.init.html, { allowRemote: false, cid: (id) => map?.get(id) ?? (map ? undefined : `cid:${id}`) }).html);
+        set(sanitizeEmailHtml(p.init.html, { allowRemote: false, editor: true, cid: (id) => map?.get(id) ?? (map ? undefined : `cid:${id}`) }).html);
         loading.current = false;
         setLoadingImages(false);
       });
@@ -170,7 +170,9 @@ export function Composer(p: ComposerProps) {
     timer.current = setTimeout(() => void save(), 1500);
   };
 
+  // Pendant un envoi (closed déjà levé), ni fermeture ni abandon : un envoi refusé doit retrouver l'éditeur.
   async function close() {
+    if (closed.current) return;
     clearTimeout(timer.current);
     if (dirty.current) await save();
     await queue.current;
@@ -181,6 +183,7 @@ export function Composer(p: ComposerProps) {
   }
 
   async function discard() {
+    if (closed.current) return;
     clearTimeout(timer.current);
     closed.current = true;
     await queue.current;

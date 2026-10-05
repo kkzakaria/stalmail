@@ -1,7 +1,8 @@
 // Assainissement du HTML des mails (spec §7.2) : DOMPurify, ressources distantes bloquées, liens externes.
 import DOMPurify from 'dompurify';
 
-export interface SanitizeOptions { allowRemote: boolean; cid: (contentId: string) => string | undefined }
+// editor : HTML inséré dans la page même (éditeur), pas dans l'iframe isolée du lecteur — ni feuille de style, ni classe, ni positionnement.
+export interface SanitizeOptions { allowRemote: boolean; cid: (contentId: string) => string | undefined; editor?: boolean }
 export interface Sanitized { html: string; blocked: number }
 
 const REMOTE = /^(https?:)?\/\//i;
@@ -17,6 +18,7 @@ const cidOf = (ref: string) => {
 // L'iframe n'autorise que https: après consentement : http:// et //hôte y sont réécrits.
 const toHttps = (u: string) => u.replace(/^(?:https?:)?\/\//i, 'https://');
 const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
+const PLACEMENT = /(?:^|;)\s*(?:position|z-index|inset|top|right|bottom|left)\s*:[^;]*/gi;
 const FORBID = ['form', 'input', 'button', 'select', 'textarea', 'base', 'meta', 'link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'svg', 'math'];
 
 export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitized {
@@ -55,9 +57,15 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitize
     const el = node as Element;
     const style = el.getAttribute('style');
     if (style) {
-      const c = css(style);
+      const c = css(opts.editor ? style.replace(PLACEMENT, '') : style);
       if (c) el.setAttribute('style', c);
       else el.removeAttribute('style');
+    }
+    // Éditeur : seules les classes propres à stalmail (citation, transfert, signature) restent, pas celles de l'interface.
+    if (opts.editor && el.hasAttribute('class')) {
+      const keep = [...el.classList].filter((c) => /^stalmail-|^cmp-sig$/.test(c));
+      if (keep.length) el.setAttribute('class', keep.join(' '));
+      else el.removeAttribute('class');
     }
     if (el.tagName === 'A') {
       el.setAttribute('target', '_blank');
@@ -81,7 +89,9 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitize
       }
     }
   });
-  const clean = purify.sanitize(html, { FORBID_TAGS: FORBID, FORBID_ATTR: ['srcset', 'action', 'formaction'], ADD_TAGS: ['style'], FORCE_BODY: true });
+  const clean = opts.editor
+    ? purify.sanitize(html, { FORBID_TAGS: [...FORBID, 'style'], FORBID_ATTR: ['srcset', 'action', 'formaction', 'id'] })
+    : purify.sanitize(html, { FORBID_TAGS: FORBID, FORBID_ATTR: ['srcset', 'action', 'formaction'], ADD_TAGS: ['style'], FORCE_BODY: true });
   return { html: clean, blocked };
 }
 

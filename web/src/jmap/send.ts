@@ -76,6 +76,13 @@ export async function cancelSend(c: Api, roles: Roles, s: Sent): Promise<void> {
   );
 }
 
+// « Annuler » depuis le toast : le message remis en Brouillons a été construit pour l'envoi (sans Cci) ;
+// il est remplacé par le brouillon d'origine, Cci comprises. Renvoie l'identifiant du brouillon à rouvrir.
+export async function undoSend(c: Api, roles: Roles, s: Sent, d: Draft): Promise<string> {
+  await cancelSend(c, roles, s);
+  return saveDraft(c, roles, d, s.emailId).catch(() => s.emailId);
+}
+
 // Pas de fetch(data:) : la CSP (default-src 'self') l'interdit dans le navigateur.
 function dataUrlToBlob(url: string): Blob {
   const comma = url.indexOf(',');
