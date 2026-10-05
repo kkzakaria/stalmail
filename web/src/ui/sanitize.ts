@@ -5,7 +5,7 @@ export interface SanitizeOptions { allowRemote: boolean; cid: (contentId: string
 export interface Sanitized { html: string; blocked: number }
 
 const REMOTE = /^(https?:)?\/\//i;
-const CSS_URL = /url\(\s*(['"]?)([\s\S]*?)\1\s*\)/gi;
+const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
 const FORBID = ['form', 'input', 'button', 'select', 'textarea', 'base', 'meta', 'link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'svg', 'math'];
 
 export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitized {

@@ -64,6 +64,7 @@ describe('CSS non analysable : rejeté et compté', () => {
     '<div style="background:\\75rl(https://evil.example/c.png)">x</div>',
     '<style>p{background:url("https://evil.exa\\\nmple/f.png")}</style><p>x</p>',
     '<style>@\\69mport "https://evil.example/e.css";</style><p>x</p>',
+    "<style>.j{background:url('data:image/png,x\n);} .k{background-image:url(https://evil.example/k.png)} .l{x:')}</style><p class=k>k</p>",
   ])('%s', (html) => {
     const r = clean(html);
     expect(r.html).not.toMatch(/evil\.example/);
