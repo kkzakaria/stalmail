@@ -8,6 +8,7 @@ import type { ThreadState } from '../jmap/store';
 import { t } from '../strings';
 import { Avatar, Tag, colorFor, nameOf, type Label } from './bits';
 import { Icon } from './icons';
+import { LabelMenu } from './LabelMenu';
 import { MessageBody, saveBlob, type Download } from './MessageBody';
 import { Popover, Sheet, below, type Point } from './Popover';
 
@@ -18,6 +19,7 @@ export interface ReaderProps {
   acts: ViewActions;
   download: Download;
   onAct: (a: Action, threadIds: string[]) => void;
+  onCreateLabel: (name: string, color: string, threadIds: string[]) => void;
   onBack: () => void;
 }
 
@@ -175,14 +177,16 @@ function OriginalModal({ email, download, onClose }: { email: FullEmail; downloa
   );
 }
 
-export function Reader({ thread, labels, touch, acts, download, onAct, onBack }: ReaderProps) {
+export function Reader({ thread, labels, touch, acts, download, onAct, onCreateLabel, onBack }: ReaderProps) {
   const [menu, setMenu] = useState<Point | null>(null);
+  const [labelAt, setLabelAt] = useState<Point | null>(null);
   const [orig, setOrig] = useState(false);
   const [failed, setFailed] = useState(false);
   const [remote, setRemote] = useState(false); // « Afficher les images » vaut pour le fil ouvert
   const moreBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     setMenu(null);
+    setLabelAt(null);
     setOrig(false);
     setRemote(false);
     setFailed(false);
@@ -271,7 +275,10 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onBack }:
               <div className="thread-head">
                 <h1 className="thread-subject">{last.subject || t.list.noSubject}</h1>
                 <div className="thread-meta">
-                  {tags.map((l) => <Tag key={l.id} label={l} />)}
+                  {tags.map((l) => <Tag key={l.id} label={l} onRemove={(id) => onAct({ type: 'label', id, on: false }, ids)} />)}
+                  <button type="button" className="add-label" aria-haspopup="dialog" aria-expanded={!!labelAt} onClick={(e) => setLabelAt(labelAt ? null : below(e.currentTarget, 234))}>
+                    <Icon name="tag" size={13} /> {tags.length ? t.reader.label : t.reader.addLabel}
+                  </button>
                   <span className="thread-n">{t.reader.count(emails.length)}</span>
                 </div>
               </div>
@@ -290,6 +297,14 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onBack }:
       ) : (
         <Popover at={menu} width={240} onClose={close}>{items}</Popover>
       ))}
+      {labelAt && (() => {
+        const lm = <LabelMenu labels={labels} active={tags.map((l) => l.id)} onToggle={(id, on) => onAct({ type: 'label', id, on }, ids)} onCreate={(n, c) => onCreateLabel(n, c, ids)} />;
+        return touch ? (
+          <Sheet title={t.reader.label} sub={last?.subject ?? ''} onClose={() => setLabelAt(null)}>{lm}</Sheet>
+        ) : (
+          <Popover at={labelAt} title={t.labels.apply} width={234} onClose={() => setLabelAt(null)}>{lm}</Popover>
+        );
+      })()}
       {orig && last && <OriginalModal email={last} download={download} onClose={() => setOrig(false)} />}
     </section>
   );

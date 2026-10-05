@@ -2068,3 +2068,7 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .recip-caret { transition: transform .15s; }
 .recip-caret.up { transform: rotate(180deg); }
 .msg-head:focus-visible { outline-offset: -2px; }
+
+/* ===== Plan 4a : étiquettes ===== */
+.label-menu .lm-dot { width: 10px; height: 10px; }
+.label-create .lc-create { height: 30px; font-size: 12.5px; }

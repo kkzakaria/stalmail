@@ -9,7 +9,10 @@ import { t } from '../strings';
 import { Avatar, Tag, colorFor, type Label } from './bits';
 import { DateFilter } from './DateFilter';
 import { Icon } from './icons';
+import { LabelMenu } from './LabelMenu';
+import { Popover, below, type Point } from './Popover';
 import type { User } from './Sidebar';
+import { SWIPE_TRIGGER, useSwipe } from './useSwipe';
 
 const SK_WIDTHS = [[34, 70, 88], [46, 58, 74], [28, 76, 62], [40, 52, 84], [52, 66, 70], [30, 80, 58], [44, 60, 90], [36, 72, 66], [48, 56, 78]];
 
@@ -39,21 +42,33 @@ interface RowProps {
   checked: boolean;
   focusable: boolean;
   selecting: boolean;
+  touch: boolean;
   acts: ViewActions;
   rowRef: (el: HTMLDivElement | null) => void;
   onOpen: (threadId: string) => void;
   onCheck: (threadId: string, range: boolean) => void;
   onAct: (a: Action, threadIds: string[]) => void;
+  onMenu: (threadId: string, at: Point) => void;
 }
 
-function Row({ item, labels, lead, selected, checked, focusable, selecting, acts, rowRef, onOpen, onCheck, onAct }: RowProps) {
+function Row({ item, labels, lead, selected, checked, focusable, selecting, touch, acts, rowRef, onOpen, onCheck, onAct, onMenu }: RowProps) {
   const unread = !item.keywords.$seen;
   const flagged = !!item.keywords.$flagged;
   const pinned = !!item.keywords.$pinned;
   const tags = labels.filter((l) => item.mailboxIds[l.id]);
   const count = item.emailIds.length;
   const ids = [item.threadId];
+  const sw = useSwipe({
+    enabled: touch,
+    onRight: () => onAct(acts.primary.a, ids),
+    onLeft: () => onAct(acts.del.a, ids),
+    onLongPress: (x, y) => onMenu(item.threadId, { x, y }),
+  });
   const click = (e: MouseEvent) => {
+    if (sw.consumed.current) {
+      sw.consumed.current = false;
+      return;
+    }
     if (selecting || e.shiftKey) {
       e.preventDefault();
       onCheck(item.threadId, e.shiftKey);
@@ -73,6 +88,11 @@ function Row({ item, labels, lead, selected, checked, focusable, selecting, acts
       tabIndex={focusable ? 0 : -1}
       data-thread={item.threadId}
       className={'row' + (unread ? ' unread' : '') + (selected ? ' sel' : '') + (checked ? ' checked' : '')}
+      {...sw.handlers}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        if (!touch) onMenu(item.threadId, { x: e.clientX, y: e.clientY });
+      }}
       onClick={click}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
@@ -81,7 +101,19 @@ function Row({ item, labels, lead, selected, checked, focusable, selecting, acts
         }
       }}
     >
-      <div className="row-fg">
+      {touch && (
+        <>
+          <div className={'row-swipe-bg arch' + (sw.dx > 0 ? ' live' : '') + (sw.dx > SWIPE_TRIGGER ? ' armed' : '')} aria-hidden="true">
+            <Icon name={acts.primary.icon} size={19} />
+            <span>{acts.primary.label}</span>
+          </div>
+          <div className={'row-swipe-bg del' + (sw.dx < 0 ? ' live' : '') + (sw.dx < -SWIPE_TRIGGER ? ' armed' : '')} aria-hidden="true">
+            <span>{acts.del.label}</span>
+            <Icon name="trash2" size={19} />
+          </div>
+        </>
+      )}
+      <div className="row-fg" style={touch ? { transform: `translateX(${sw.dx}px)`, transition: sw.snap ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none' } : undefined}>
         <div className="row-rail">
           <div className="rail-top">
             <button type="button" tabIndex={-1} className={'row-cb' + (checked ? ' on' : '')} aria-label={checked ? t.act.unselect : t.act.select} aria-pressed={checked} onClick={stop(() => onCheck(item.threadId, false))}>
@@ -121,6 +153,9 @@ function Row({ item, labels, lead, selected, checked, focusable, selecting, acts
           <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.primary.label} onClick={() => onAct(acts.primary.a, ids)}>
             <Icon name={acts.primary.icon} size={15} />
           </button>
+          <button type="button" tabIndex={-1} className="mini-btn" aria-label={t.act.label} onClick={(e) => onMenu(item.threadId, below(e.currentTarget, 248, 'right'))}>
+            <Icon name="tag" size={15} />
+          </button>
           <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
             <Icon name="trash2" size={15} />
           </button>
@@ -159,6 +194,8 @@ export interface MailListProps {
   onCheckAll: () => void;
   onClearChecks: () => void;
   onAct: (a: Action, threadIds: string[]) => void;
+  onMenu: (threadId: string, at: Point) => void;
+  onCreateLabel: (name: string, color: string, threadIds: string[]) => void;
   onOpenNav: () => void;
 }
 
@@ -170,6 +207,24 @@ export function MailList(p: MailListProps) {
   const filters = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<string, HTMLDivElement>());
   const [q, setQ] = useState(p.query);
+  const [bulkAt, setBulkAt] = useState<Point | null>(null);
+  const [hint, setHint] = useState(false);
+  useEffect(() => {
+    if (!p.touch) return setHint(false);
+    try {
+      setHint(!localStorage.getItem('stalmail.swipeHint'));
+    } catch {
+      setHint(false);
+    }
+  }, [p.touch]);
+  const dismissHint = () => {
+    setHint(false);
+    try {
+      localStorage.setItem('stalmail.swipeHint', '1');
+    } catch {
+      // stockage indisponible : l'astuce reviendra au prochain chargement
+    }
+  };
 
   // Recherche : la saisie suit la route, la route suit la saisie (300 ms).
   useEffect(() => {
@@ -223,9 +278,13 @@ export function MailList(p: MailListProps) {
   };
 
   const selecting = p.checked.size > 0;
+  useEffect(() => {
+    if (!selecting) setBulkAt(null);
+  }, [selecting]);
   const allSel = items.length > 0 && items.every((i) => p.checked.has(i.threadId));
   const sel = [...p.checked];
   const picked = items.filter((i) => p.checked.has(i.threadId));
+  const common = p.labels.filter((l) => picked.length > 0 && picked.every((i) => i.mailboxIds[l.id])).map((l) => l.id);
   const allRead = picked.every((i) => i.keywords.$seen);
   const allStar = picked.length > 0 && picked.every((i) => i.keywords.$flagged);
   const unread = items.filter((i) => !i.keywords.$seen).length;
@@ -282,6 +341,14 @@ export function MailList(p: MailListProps) {
               <button type="button" className={'icon-btn sm' + (allStar ? ' act-star on' : '')} aria-label={allStar ? t.act.unstar : t.act.star} onClick={() => p.onAct({ type: 'flag', on: !allStar }, sel)}>
                 <Icon name={allStar ? 'star-fill' : 'star'} size={17} />
               </button>
+              <button type="button" className={'icon-btn sm' + (bulkAt ? ' on-soft' : '')} aria-label={t.act.label} aria-haspopup="dialog" aria-expanded={!!bulkAt} onClick={(e) => setBulkAt(bulkAt ? null : below(e.currentTarget, 234, 'right'))}>
+                <Icon name="tag" size={17} />
+              </button>
+              {bulkAt && (
+                <Popover at={bulkAt} title={t.sel.labelTitle(p.checked.size)} width={234} onClose={() => setBulkAt(null)}>
+                  <LabelMenu labels={p.labels} active={common} onToggle={(id, on) => p.onAct({ type: 'label', id, on }, sel)} onCreate={(n, c) => p.onCreateLabel(n, c, sel)} />
+                </Popover>
+              )}
               <div className="sel-sep" />
               <button type="button" className="icon-btn sm" aria-label={t.sel.clear} onClick={p.onClearChecks}>
                 <Icon name="x" size={17} />
@@ -311,6 +378,16 @@ export function MailList(p: MailListProps) {
         {p.refreshing && <div className="list-progress" role="status" aria-label={t.list.refresh}><span /></div>}
       </div>
 
+      {hint && !selecting && (
+        <div className="swipe-hint">
+          <span className="sh-seg"><Icon name="archive" size={14} /> {t.swipe.hintArchive}</span>
+          <span className="sh-seg">{t.swipe.hintTrash} <Icon name="trash2" size={14} /></span>
+          <span className="sh-seg sh-lp">{t.swipe.hintLong}</span>
+          <button type="button" className="sh-x" aria-label={t.swipe.hide} onClick={dismissHint}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      )}
       <div className={'list-rows scroll' + (selecting ? ' selecting' : '')} ref={scroller} onScroll={onScroll}>
         {p.error ? (
           <div className="empty fade-in">
@@ -344,6 +421,7 @@ export function MailList(p: MailListProps) {
                   checked={p.checked.has(it.threadId)}
                   focusable={it.threadId === focusId}
                   selecting={selecting}
+                  touch={p.touch}
                   acts={p.acts}
                   rowRef={(el) => {
                     if (el) rows.current.set(it.threadId, el);
@@ -352,6 +430,7 @@ export function MailList(p: MailListProps) {
                   onOpen={p.onOpen}
                   onCheck={p.onCheck}
                   onAct={p.onAct}
+                  onMenu={p.onMenu}
                 />
               </Fragment>
             ))}

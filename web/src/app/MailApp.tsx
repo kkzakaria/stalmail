@@ -8,10 +8,12 @@ import { t } from '../strings';
 import { nameOf } from '../ui/bits';
 import { MailList } from '../ui/MailList';
 import { ConfirmModal } from '../ui/Modal';
+import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
+import { RowMenu } from '../ui/RowMenu';
 import { Sidebar } from '../ui/Sidebar';
 import { isMove, toastFor, viewActions } from './actions';
-import { labelsOf, loadLabelColors } from './labels';
+import { labelsOf, loadLabelColors, saveLabelColor } from './labels';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
@@ -29,7 +31,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const [theme, setTheme] = useState<Theme>(getTheme);
   const [navOpen, setNavOpen] = useState(false);
   const [confirm, setConfirm] = useState<{ kind: 'logout' } | { kind: 'destroy'; ids: string[] } | null>(null);
-  const [colors] = useState(loadLabelColors);
+  const [colors, setColors] = useState(loadLabelColors);
+  const [rowMenu, setRowMenu] = useState<{ threadId: string; at: Point } | null>(null);
   const [boot, setBoot] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const { toast, show, dismiss } = useToast();
@@ -115,6 +118,19 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     }
   };
 
+  // Étiquette créée depuis un menu : couleur choisie gardée sur cet appareil, appliquée aux fils visés.
+  const createLabel = async (name: string, color: string, ids: string[]) => {
+    try {
+      const id = await store.createLabel(name);
+      setColors((c) => saveLabelColor(c, id, color));
+      if (ids.length) await store.act({ type: 'label', id, on: true }, ids);
+      show(t.toast.labelCreated(name));
+    } catch {
+      show(t.toast.failed);
+    }
+  };
+  const menuItem = rowMenu ? s.list?.items.find((i) => i.threadId === rowMenu.threadId) : undefined;
+
   const refresh = async () => {
     setRefreshing(true);
     await store.sync();
@@ -184,10 +200,26 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
           onCheckAll={() => mv.toggleAll(order)}
           onClearChecks={mv.clearChecks}
           onAct={onAct}
+          onMenu={(threadId, at) => setRowMenu({ threadId, at })}
+          onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
           onOpenNav={() => setNavOpen(true)}
         />
-        <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onBack={closeThread} />
+        <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} />
       </div>
+      {rowMenu && menuItem && (
+        <RowMenu
+          item={menuItem}
+          labels={labels}
+          acts={acts}
+          touch={touch}
+          at={rowMenu.at}
+          onClose={() => setRowMenu(null)}
+          onOpen={openThread}
+          onSelect={(id) => mv.toggleCheck(id, order, false)}
+          onAct={onAct}
+          onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
+        />
+      )}
       <div className="toast-wrap" role="status" aria-live="polite">
         {toast && (
           <div className="toast">
