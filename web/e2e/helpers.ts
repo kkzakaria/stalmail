@@ -41,7 +41,7 @@ export async function logout(page: Page) {
   await page.getByRole('alertdialog').getByRole('button', { name: 'Se déconnecter' }).click();
 }
 
-export interface MailOptions { html?: string; messageId?: string; inReplyTo?: string }
+export interface MailOptions { html?: string; messageId?: string; inReplyTo?: string; attachment?: { name: string; content: string } }
 
 // Soumission authentifiée (465, comme un vrai client) : un envoi anonyme depuis un domaine fictif est classé en « Indésirables » par le filtre anti-spam.
 // Message-ID et Date toujours présents, comme un vrai client : Stalwart écarte une réponse sans Message-ID rattachée à un fil.
@@ -57,6 +57,7 @@ export function sendMail(to: string, subject: string, opts: MailOptions = {}) {
     'if o.get("inReplyTo"): m["In-Reply-To"] = "<" + o["inReplyTo"] + ">"; m["References"] = "<" + o["inReplyTo"] + ">"',
     'm.set_content("e2e")',
     'if o.get("html"): m.add_alternative(o["html"], subtype="html")',
+    'if o.get("attachment"): a = o["attachment"]; m.add_attachment(a["content"].encode(), maintype="application", subtype="octet-stream", filename=a["name"])',
     'c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE',
     's = smtplib.SMTP_SSL("127.0.0.1", 465, timeout=10, context=c)',
     's.user = os.environ["E2E_ALICE_EMAIL"]; s.password = os.environ["E2E_ALICE_PASSWORD"]; s.auth("PLAIN", s.auth_plain)',
@@ -79,11 +80,11 @@ export async function jmap(calls: Call[]): Promise<[string, Record<string, any>,
   return (await r.json()).methodResponses;
 }
 
-export interface ServerEmail { id: string; threadId: string; subject: string; mailboxIds: Record<string, boolean>; keywords: Record<string, boolean> }
+export interface ServerEmail { id: string; threadId: string; subject: string; mailboxIds: Record<string, boolean>; keywords: Record<string, boolean>; hasAttachment: boolean }
 export async function emailsBySubject(subject: string): Promise<ServerEmail[]> {
   const r = await jmap([
     ['Email/query', { filter: { subject } }, 'q'],
-    ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['id', 'threadId', 'subject', 'mailboxIds', 'keywords'] }, 'g'],
+    ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['id', 'threadId', 'subject', 'mailboxIds', 'keywords', 'hasAttachment'] }, 'g'],
   ]);
   return r[1][1].list;
 }

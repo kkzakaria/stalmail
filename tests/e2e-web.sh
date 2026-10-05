@@ -23,6 +23,13 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
     jq -cn "[[\"x:Account/set\",{create:{t:{\"@type\":\"User\",name:\"totp\",domainId:env.D,
       credentials:{\"0\":{\"@type\":\"Password\",secret:\"totp-e2e-password\",otpAuth:env.O}}}}},\"c\"]]" | stalwart_api >/dev/null'
 
+# La suite dépasse 25 messages par heure d'example.test vers alice : limite par défaut de Stalwart désactivée pour
+# l'installation de test seulement (prise en compte au redémarrage). Le produit garde la valeur par défaut.
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
+  q="[[\"x:MtaInboundThrottle/query\",{},\"q\"],[\"x:MtaInboundThrottle/get\",{\"#ids\":{\"resultOf\":\"q\",\"name\":\"x:MtaInboundThrottle/query\",\"path\":\"/ids\"}},\"g\"]]"
+  tid=$(echo "$q" | stalwart_api | jq -r ".methodResponses[1][1].list[] | select(.key.senderDomain and .key.rcpt) | .id")
+  T=$tid jq -cn "[[\"x:MtaInboundThrottle/set\",{update:{(env.T):{enable:false}}},\"s\"]]" | stalwart_api | jq -e ".methodResponses[0][1].updated" >/dev/null'
+docker compose -p "$COMPOSE_PROJECT_NAME" up -d --force-recreate --wait stalwart >/dev/null # restart n'attend pas la santé
 E2E_ALICE_PASSWORD=$(bash -c 'source ./install.sh; env_get ADMIN_EMAIL_PASSWORD')
 export E2E_BASE_URL=https://localhost E2E_INSTALL_DIR=$W E2E_ALICE_EMAIL=alice@example.test E2E_ALICE_PASSWORD
 export E2E_TOTP_EMAIL=totp@example.test E2E_TOTP_PASSWORD=totp-e2e-password E2E_TOTP_SECRET=$TOTP_SECRET

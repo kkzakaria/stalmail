@@ -85,6 +85,13 @@ describe('linkify (mails texte)', () => {
     ]));
 });
 
+describe('cid résolu en data:', () => {
+  it('l’URL data: renvoyée par cid est conservée', () => {
+    const h = sanitizeEmailHtml('<img alt="a" src="cid:logo@x">', { allowRemote: false, cid: () => 'data:image/png;base64,AAAA' }).html;
+    expect(h).toContain('src="data:image/png;base64,AAAA"');
+  });
+});
+
 describe('http:// après consentement, cid: encodés', () => {
   it('allowRemote : http:// et //hôte réécrits en https://, y compris en CSS', () => {
     const d = dom(clean('<img alt="1" src="http://cdn.example/a.png"><img alt="2" src="//cdn.example/b.png"><div style="background:url(http://cdn.example/c.png)">x</div>', true).html);
@@ -102,5 +109,30 @@ describe('http:// après consentement, cid: encodés', () => {
     expect(dom(clean('<img src="cid:logo%40x">').html).querySelector('img')?.getAttribute('src')).toBe('blob:https://m/logo');
     expect(dom(clean('<div style="background:url(cid:<logo@x>)">x</div>').html).querySelector('div')?.getAttribute('style')).toContain('blob:https://m/logo');
     expect(dom(clean('<img src="cid:%E0%A4%A">').html).querySelector('img')?.hasAttribute('src')).toBe(false);
+  });
+});
+
+describe('cid conservé', () => {
+  it('une URL cid: renvoyée par le rappel est conservée', () => {
+    expect(sanitizeEmailHtml('<img alt="a" src="cid:logo@x">', { allowRemote: false, cid: (id) => `cid:${id}` }).html).toContain('src="cid:logo@x"');
+  });
+});
+
+describe('éditeur (contenu inséré dans la page elle-même)', () => {
+  it('ni <style>, ni class, ni positionnement : le contenu reste dans l’éditeur', () => {
+    const h = sanitizeEmailHtml('<style>body{display:none}</style><div class="composer" style="position:fixed;inset:0;z-index:99999;color:red">x</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
+    expect(h).not.toMatch(/<style|class=|position|z-index|inset/i);
+    expect(h).toMatch(/color:\s*red/);
+  });
+  it('positionnement caché derrière un commentaire CSS : retiré aussi (liste blanche)', () => {
+    const h = sanitizeEmailHtml('<div style="color:red;/**/position:fixed;/**/z-index:9;font-weight:bold;text-align:center">x</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
+    expect(h).not.toMatch(/position|z-index/i);
+    expect(h).toMatch(/color: red/);
+    expect(h).toMatch(/font-weight: bold/);
+    expect(h).toMatch(/text-align: center/);
+  });
+  it('les classes de stalmail (citation, signature) restent', () => {
+    const h = sanitizeEmailHtml('<div class="stalmail-quote composer">q</div><div class="cmp-sig">s</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
+    expect(h).toBe('<div class="stalmail-quote">q</div><div class="cmp-sig">s</div>');
   });
 });

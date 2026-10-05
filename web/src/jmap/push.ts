@@ -60,7 +60,6 @@ export function startPush(deps: PushDeps) {
 
   async function run() {
     let failures = 0;
-    let attempts = 0;
     while (!stopped) {
       controller = new AbortController();
       let silence = 2 * DEFAULT_PING_MS;
@@ -72,7 +71,8 @@ export function startPush(deps: PushDeps) {
         const res = await deps.authed(url, { headers: { Accept: 'text/event-stream' }, signal: ctl.signal });
         if (!res.ok || !res.body) throw new Error(`push HTTP ${res.status}`);
         arm(silence);
-        if (attempts > 0) deps.onChange(); // rattrapage : toute connexion après une tentative précédente
+        // Rattrapage à chaque connexion : un changement survenu pendant l'ouverture du flux n'est pas notifié.
+        deps.onChange();
         const feed = createSseParser((e) => {
           failures = 0; // seul un évènement reçu prouve un flux sain (pas un 200 aussitôt fermé)
           if (e.event === 'ping') {
@@ -102,7 +102,6 @@ export function startPush(deps: PushDeps) {
       }
       if (watchdog !== null) clearTimer(watchdog);
       watchdog = null;
-      attempts++;
       if (stopped) break;
       const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** failures) * (0.5 + random() / 2);
       failures++;

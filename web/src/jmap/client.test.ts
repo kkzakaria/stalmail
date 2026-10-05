@@ -114,3 +114,33 @@ describe('download', () => {
     expect(call.auth).toBe('Bearer T');
   });
 });
+
+describe('upload et session', () => {
+  it('téléverse le contenu brut sur uploadUrl (origine du webmail), avec le Bearer et le type', async () => {
+    let sent: { url: string; type: string | null; body: unknown } | undefined;
+    const fetch = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/.well-known/jmap')) return json(SESSION);
+      sent = { url, type: new Headers(init.headers).get('Content-Type'), body: init.body };
+      return json({ accountId: 'acc1', blobId: 'B1', type: 'image/png', size: 3 });
+    }) as unknown as typeof globalThis.fetch;
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T']), fetch });
+    const blob = new Blob(['abc'], { type: 'image/png' });
+    expect(await c.upload(blob)).toMatchObject({ blobId: 'B1', type: 'image/png', size: 3 });
+    expect(sent).toMatchObject({ url: `${ORIGIN}/jmap/upload/acc1/`, type: 'image/png', body: blob });
+  });
+
+  it('maxSizeUpload lu dans les capacités, 50 Mo par défaut', async () => {
+    const withCaps = { ...SESSION, capabilities: { 'urn:ietf:params:jmap:core': { maxSizeUpload: 1234 } } };
+    const a = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(withCaps)).fetch });
+    expect((await a.loadSession()).maxSizeUpload).toBe(1234);
+    const b = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(SESSION)).fetch });
+    expect((await b.loadSession()).maxSizeUpload).toBe(50_000_000);
+  });
+
+  it('les requêtes annoncent la capacité d’envoi', async () => {
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : json({ methodResponses: [] })));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T']), fetch: s.fetch });
+    await c.request([]);
+    expect((s.seen.at(-1)!.body as { using: string[] }).using).toContain('urn:ietf:params:jmap:submission');
+  });
+});

@@ -12,6 +12,7 @@ export interface Shortcuts {
   trash(): void;
   star(): void;
   select(): void;
+  compose(): void;
 }
 
 const GO: Record<string, Folder> = { i: 'inbox', f: 'starred', e: 'sent', b: 'drafts', a: 'archive', j: 'junk', c: 'trash' };
@@ -37,7 +38,7 @@ export function useShortcuts(handlers: Shortcuts) {
       // AltGr (# sur AZERTY Windows) est signalé comme Ctrl+Alt : ce n'est pas un modificateur de raccourci.
       const modifier = e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState('AltGraph'));
       // Menus et fenêtres sans aria-modal : leurs touches restent à eux.
-      const inPopup = !!document.activeElement?.closest('.popover, .user-menu');
+      const inPopup = !!document.activeElement?.closest('.popover, .user-menu, .composer');
       if (e.repeat || inField() || inPopup || modifier || document.querySelector('[aria-modal="true"]')) return;
       if (awaitingG) {
         awaitingG = false;
@@ -79,6 +80,9 @@ export function useShortcuts(handlers: Shortcuts) {
         case 's':
         case 'S':
           return run(k.star);
+        case 'c':
+        case 'C':
+          return run(k.compose);
         case 'x':
         case 'X':
           return run(k.select);

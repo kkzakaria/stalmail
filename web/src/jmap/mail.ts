@@ -48,18 +48,21 @@ export interface FullEmail extends EmailState {
   from: Address[] | null;
   to: Address[] | null;
   cc: Address[] | null;
+  bcc: Address[] | null;
   replyTo: Address[] | null;
   sentAt: string | null;
   receivedAt: string;
   preview: string;
   hasAttachment: boolean;
   messageId: string[] | null;
+  inReplyTo: string[] | null;
+  references: string[] | null;
   htmlBody: BodyPart[];
   textBody: BodyPart[];
   attachments: BodyPart[];
   bodyValues: Record<string, { value: string; isTruncated: boolean }>;
 }
-export const BODY_PROPS = [...LIST_PROPS, 'cc', 'replyTo', 'sentAt', 'blobId', 'size', 'messageId', 'htmlBody', 'textBody', 'attachments', 'bodyValues'];
+export const BODY_PROPS = [...LIST_PROPS, 'cc', 'bcc', 'replyTo', 'sentAt', 'blobId', 'size', 'messageId', 'inReplyTo', 'references', 'htmlBody', 'textBody', 'attachments', 'bodyValues'];
 export const PAGE = 50;
 export const MAX_BODY_BYTES = 262_144;
 

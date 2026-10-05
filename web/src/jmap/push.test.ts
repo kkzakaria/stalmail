@@ -50,7 +50,7 @@ describe('startPush', () => {
     stream.push('event: state\ndata: {"@type":"StateChange","changed":{"a":{"Email":"s1"}}}\n\n');
     await tick();
     expect(urls[0]).toBe('https://m/jmap/eventsource/?types=Email,Mailbox&closeafter=no&ping=30');
-    expect(changes).toBe(1);
+    expect(changes).toBe(2); // rattrapage à la connexion + évènement state
     push.stop();
   });
 
@@ -71,7 +71,15 @@ describe('startPush', () => {
     s1.end(); // fin du flux (redémarrage du serveur)
     for (let i = 0; i < 5; i++) await tick();
     expect(delays).toEqual([1000]);
-    expect(changes).toBe(1); // rattrapage après reconnexion
+    expect(changes).toBe(2); // rattrapage à chaque connexion (première, puis reconnexion)
+    push.stop();
+  });
+
+  it('rattrape dès la première connexion (changement survenu pendant l’ouverture du flux)', async () => {
+    let changes = 0;
+    const push = startPush({ url: () => 'u', authed: async () => new Response(controlledStream().body), onChange: () => changes++, sleep: () => new Promise(() => {}) });
+    await tick();
+    expect(changes).toBe(1);
     push.stop();
   });
 

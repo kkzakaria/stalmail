@@ -1,0 +1,61 @@
+import { expect, test, type Page } from '@playwright/test';
+import { emailsBySubject, env, expectInbox, roleId, row, signIn } from './helpers';
+
+const alice = () => env('E2E_ALICE_EMAIL');
+
+async function start(page: Page, delay: '0' | '10') {
+  await page.addInitScript((d) => localStorage.setItem('stalmail.sendDelay', d), delay);
+  await signIn(page, alice(), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+}
+
+async function write(page: Page, subject: string) {
+  await page.getByRole('button', { name: 'Nouveau message' }).first().click();
+  const c = page.getByRole('dialog', { name: 'Rédaction' });
+  await c.getByLabel('À', { exact: true }).fill(alice());
+  await c.getByLabel('Objet').fill(subject);
+  await c.getByRole('textbox', { name: 'Corps du message' }).fill('Bonjour depuis stalmail');
+  return c;
+}
+
+test('rédiger et envoyer : le message arrive et une copie va dans Envoyés (spec §8.2 scénario 3)', async ({ page }) => {
+  await start(page, '0');
+  const subject = `envoi ${Date.now()}`;
+  const c = await write(page, subject);
+  await c.getByRole('button', { name: 'Envoyer' }).click();
+  await expect(c).toHaveCount(0);
+  await expect(page.getByRole('status').getByText('Message envoyé')).toBeVisible();
+  await expect(row(page, subject)).toBeVisible({ timeout: 20_000 });
+  const sent = (await roleId('sent'))!;
+  await expect.poll(async () => (await emailsBySubject(subject)).some((e) => e.mailboxIds[sent] && !e.keywords.$draft)).toBe(true);
+});
+
+test('annuler pendant le délai : rien n’est envoyé, le brouillon revient dans l’éditeur', async ({ page }) => {
+  test.setTimeout(90_000);
+  await start(page, '10');
+  const subject = `annulé ${Date.now()}`;
+  const c = await write(page, subject);
+  await c.getByRole('button', { name: 'Envoyer' }).click();
+  await expect(page.getByRole('status').getByText('Message programmé — envoi dans 10 s')).toBeVisible();
+  await page.getByRole('status').getByRole('button', { name: 'Annuler' }).click();
+  await expect(page.getByRole('dialog', { name: 'Rédaction' }).getByLabel('Objet')).toHaveValue(subject);
+  await page.waitForTimeout(15_000); // au-delà du délai : le serveur n'a rien livré
+  const drafts = (await roleId('drafts'))!;
+  const inbox = (await roleId('inbox'))!;
+  const emails = await emailsBySubject(subject);
+  expect(emails.some((e) => e.mailboxIds[inbox])).toBe(false);
+  expect(emails.some((e) => e.mailboxIds[drafts] && e.keywords.$draft)).toBe(true);
+});
+
+test('brouillon enregistré automatiquement, rouvert depuis Brouillons', async ({ page }) => {
+  await start(page, '0');
+  const subject = `brouillon ${Date.now()}`;
+  const c = await write(page, subject);
+  const drafts = (await roleId('drafts'))!;
+  await expect.poll(async () => (await emailsBySubject(subject)).some((e) => e.mailboxIds[drafts]), { timeout: 15_000 }).toBe(true);
+  await c.getByRole('button', { name: 'Fermer' }).click();
+  await expect(page.getByRole('status').getByText('Brouillon enregistré')).toBeVisible();
+  await page.getByRole('navigation', { name: 'Dossiers' }).getByRole('button', { name: 'Brouillons' }).click();
+  await row(page, subject).click();
+  await expect(page.getByRole('dialog', { name: 'Rédaction' }).getByLabel('Objet')).toHaveValue(subject);
+});
