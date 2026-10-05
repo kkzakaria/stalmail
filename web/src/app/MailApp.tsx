@@ -1,11 +1,15 @@
 // Application de messagerie (spec §7) : route ↔ store, push, actions optimistes avec annulation, modales, toasts.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Client } from '../jmap/client';
-import type { Action, ListItem, ListParams, View } from '../jmap/mail';
+import { emailInit, type ComposeInit } from '../jmap/compose';
+import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
+import { deleteDraft, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, type Identity } from '../jmap/send';
 import { startPush } from '../jmap/push';
 import { useStore, type Store } from '../jmap/store';
 import { t } from '../strings';
 import { nameOf } from '../ui/bits';
+import { Composer } from '../ui/Composer';
+import { Icon } from '../ui/icons';
 import { MailList } from '../ui/MailList';
 import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
@@ -18,6 +22,7 @@ import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
 import { useMedia } from './useMedia';
+import { useSend } from './useSend';
 import { useShortcuts } from './useShortcuts';
 import { useToast } from './useToast';
 
@@ -37,6 +42,14 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const [boot, setBoot] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const { toast, show, dismiss } = useToast();
+  const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
+  const [identity, setIdentity] = useState<Identity | null>(null);
+  const identityLoad = useRef<Promise<Identity | null> | null>(null);
+  const openCompose = useCallback((init: ComposeInit) => setCompose({ key: Date.now(), init }), []);
+  const send = useSend(client, store, show, openCompose);
+  // Un cache d'images intégrées par éditeur ouvert.
+  const inline = useMemo(() => inliner(client.upload), [client, compose?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const newMessage = useCallback(() => openCompose({ to: '', cc: '', bcc: '', subject: '', html: '', attachments: [], inReplyTo: null, references: null }), [openCompose]);
   const view = viewOf(route);
   const viewKey = view ? JSON.stringify(view) : '';
   const threadId = threadOf(route);
@@ -76,6 +89,26 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     if (threadId) void store.openThread(threadId);
     else store.closeThread();
   }, [s.status, threadId, store]);
+
+  // Identité d'envoi : celle de l'adresse de connexion (écart n° 7) ; chargée une fois, attendue par l'éditeur si besoin.
+  const ensureIdentity = useCallback(
+    () =>
+      (identityLoad.current ??= loadIdentities(client).then(
+        (list) => {
+          const i = pickIdentity(list, client.session()?.username ?? '');
+          setIdentity(i);
+          return i;
+        },
+        () => {
+          identityLoad.current = null;
+          return null;
+        },
+      )),
+    [client],
+  );
+  useEffect(() => {
+    if (s.status === 'ready') void ensureIdentity();
+  }, [s.status, ensureIdentity]);
 
   // Ouvrir pousse une entrée d'historique (le retour ferme la lecture) ; passer d'un fil à l'autre la remplace.
   const openThread = useCallback((id: string) => navigate(withThread(route, id), { replace: !!threadId, state: { opened: true } }), [route, threadId]);
@@ -126,6 +159,17 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       setColors((c) => saveLabelColor(c, id, color));
       if (ids.length) await store.act({ type: 'label', id, on: true }, ids);
       show(t.toast.labelCreated(name));
+    } catch {
+      show(t.toast.failed);
+    }
+  };
+  // Dossier Brouillons : ouvrir une ligne rouvre le brouillon dans l'éditeur (écart n° 6).
+  const inDrafts = route.name === 'folder' && route.folder === 'drafts';
+  const openDraft = async (threadId: string) => {
+    const row = s.list?.items.find((i) => i.threadId === threadId);
+    if (!row) return;
+    try {
+      openCompose(emailInit(await loadEmail(client, row.id)));
     } catch {
       show(t.toast.failed);
     }
@@ -189,6 +233,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       const id = current();
       if (id) mv.toggleCheck(id, order, false);
     },
+    compose: () => {
+      if (!compose) newMessage();
+    },
   });
 
   return (
@@ -212,6 +259,10 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
           }}
           onClose={() => setNavOpen(false)}
           onLogout={() => setConfirm({ kind: 'logout' })}
+          onCompose={() => {
+            setNavOpen(false);
+            newMessage();
+          }}
         />
         <MailList
           title={title}
@@ -236,7 +287,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
           onDate={mv.setDate}
           onSort={() => mv.setSort((d) => (d === 'desc' ? 'asc' : 'desc'))}
           onRefresh={() => void refresh()}
-          onOpen={openThread}
+          onOpen={(id) => (inDrafts ? void openDraft(id) : openThread(id))}
           onMore={() => void store.loadMore()}
           onCheck={(id, range) => mv.toggleCheck(id, order, range)}
           onCheckAll={() => mv.toggleAll(order)}
@@ -247,6 +298,33 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
           onOpenNav={() => setNavOpen(true)}
         />
         <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} />
+        {compose ? (
+          <Composer
+            key={compose.key}
+            init={compose.init}
+            identity={identity}
+            ensureIdentity={ensureIdentity}
+            maxUpload={client.session()?.maxSizeUpload ?? 50_000_000}
+            upload={client.upload}
+            inline={inline}
+            saveDraft={(d, previousId) => saveDraft(client, rolesOf(s.mailboxes), d, previousId)}
+            deleteDraft={(id) => deleteDraft(client, id)}
+            onSend={async (d, draftId) => {
+              const i = identity ?? (await ensureIdentity());
+              return i ? send(i.id, d, draftId) : false;
+            }}
+            onClose={(saved) => {
+              setCompose(null);
+              if (saved) show(t.compose.draftSaved);
+            }}
+            onError={(msg) => show(msg)}
+          />
+        ) : (
+          <button type="button" className="fab" aria-label={t.compose.new} onClick={newMessage}>
+            <Icon name="compose" size={19} />
+            <span className="fab-label">{t.compose.new}</span>
+          </button>
+        )}
       </div>
       {rowMenu && menuItem && (
         <RowMenu

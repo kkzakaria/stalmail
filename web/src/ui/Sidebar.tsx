@@ -87,7 +87,7 @@ function NavLabels({ labels, active, onPick }: { labels: Label[]; active: string
   );
 }
 
-export function Sidebar({ user, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout }: {
+export function Sidebar({ user, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose }: {
   user: User;
   mailboxes: Mailbox[];
   labels: Label[];
@@ -99,6 +99,7 @@ export function Sidebar({ user, mailboxes, labels, route, open, loading, theme, 
   onNavigate: (r: Route) => void;
   onClose: () => void;
   onLogout: () => void;
+  onCompose: () => void;
 }) {
   const [menu, setMenu] = useState(false);
   // Transition du tiroir activée après le premier rendu (sinon glissement parasite au chargement).
@@ -136,6 +137,9 @@ export function Sidebar({ user, mailboxes, labels, route, open, loading, theme, 
             />
           )}
         </div>
+        <button type="button" className="compose-btn" onClick={onCompose}>
+          <Icon name="compose" size={17} /> {t.compose.new}
+        </button>
         <div className="nav-scroll scroll">
           <nav className="nav-section" aria-label={t.nav.folders}>
             {FOLDERS.map((f) => {
