@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import type { Invocation } from './client';
+import type { Draft } from './compose';
+import { cancelSend, deleteDraft, fromOf, inliner, loadIdentities, pickIdentity, saveDraft, sendDraft } from './send';
+
+type Args = Record<string, any>;
+type Res = Record<string, unknown> | ['error', Record<string, unknown>];
+
+function fake(h: Record<string, (a: Args, id: string) => Res>) {
+  const log: { method: string; args: Args; id: string }[] = [];
+  return {
+    log,
+    calls: (m: string) => log.filter((l) => l.method === m),
+    request: async (calls: Invocation[]) =>
+      calls.map(([m, args, id]): Invocation => {
+        log.push({ method: m, args: args as Args, id });
+        const r = h[m](args as Args, id);
+        return Array.isArray(r) ? [r[0], r[1], id] : [m, r, id];
+      }),
+  };
+}
+const ROLES = { drafts: 'dr', sent: 'se', inbox: 'in' };
+const D: Draft = { from: { email: 'alice@x.fr' }, to: [{ email: 'bob@x.fr' }], cc: [], bcc: [{ email: 'c@x.fr' }], subject: 'S', html: '<p>h</p>', text: 'h', attachments: [], inline: [], inReplyTo: null, references: null };
+
+describe('identités', () => {
+  const list = [
+    { id: 'p', name: 'alice@x.fr', email: 'postmaster@x.fr', replyTo: null, htmlSignature: '', textSignature: '' },
+    { id: 'a', name: 'alice@x.fr', email: 'Alice@x.fr', replyTo: null, htmlSignature: '', textSignature: '' },
+  ];
+  it('chargement, choix par adresse de connexion, nom seulement s’il diffère de l’adresse', async () => {
+    const c = fake({ 'Identity/get': () => ({ list }) });
+    expect(await loadIdentities(c)).toEqual(list);
+    expect(pickIdentity(list, 'alice@x.fr')?.id).toBe('a');
+    expect(pickIdentity(list, 'autre@x.fr')?.id).toBe('p');
+    expect(pickIdentity([], 'x')).toBeNull();
+    expect(fromOf(list[1])).toEqual({ email: 'Alice@x.fr' });
+    expect(fromOf({ ...list[1], name: 'Alice Martin' })).toEqual({ name: 'Alice Martin', email: 'Alice@x.fr' });
+  });
+});
+
+describe('brouillons', () => {
+  it('enregistrement : nouveau brouillon dans Brouillons, ancien détruit dans le même appel', async () => {
+    const c = fake({ 'Email/set': () => ({ created: { d: { id: 'n2' } }, destroyed: ['n1'] }) });
+    expect(await saveDraft(c, ROLES, D, 'n1')).toBe('n2');
+    const a = c.calls('Email/set')[0].args;
+    expect(a.destroy).toEqual(['n1']);
+    expect(a.create.d).toMatchObject({ mailboxIds: { dr: true }, keywords: { $draft: true, $seen: true }, bcc: [{ email: 'c@x.fr' }] });
+  });
+  it('un ancien brouillon déjà disparu ne fait pas échouer l’enregistrement', async () => {
+    const c = fake({ 'Email/set': () => ({ created: { d: { id: 'n2' } }, notDestroyed: { n1: { type: 'notFound' } } }) });
+    expect(await saveDraft(c, ROLES, D, 'n1')).toBe('n2');
+  });
+  it('suppression', async () => {
+    const c = fake({ 'Email/set': () => ({ destroyed: ['n1'] }) });
+    await deleteDraft(c, 'n1');
+    expect(c.calls('Email/set')[0].args).toEqual({ destroy: ['n1'] });
+  });
+});
+
+describe('envoi', () => {
+  it('un lot : message (sans Cci), soumission avec enveloppe HOLDFOR, rangement dans Envoyés, brouillon détruit', async () => {
+    const c = fake({
+      'Email/set': () => ({ created: { m: { id: 'E' } }, destroyed: ['n1'] }),
+      'EmailSubmission/set': () => ({ created: { s: { id: 'S', undoStatus: 'pending' } } }),
+    });
+    expect(await sendDraft(c, ROLES, 'id-a', D, 10, 'n1')).toEqual({ emailId: 'E', submissionId: 'S' });
+    const e = c.calls('Email/set')[0].args;
+    expect(e.destroy).toEqual(['n1']);
+    expect(e.create.m).not.toHaveProperty('bcc');
+    expect(c.calls('EmailSubmission/set')[0].args).toEqual({
+      create: { s: { identityId: 'id-a', emailId: '#m', envelope: { mailFrom: { email: 'alice@x.fr', parameters: { HOLDFOR: '10' } }, rcptTo: [{ email: 'bob@x.fr', parameters: null }, { email: 'c@x.fr', parameters: null }] } } },
+      onSuccessUpdateEmail: { '#s': { 'mailboxIds/dr': null, 'mailboxIds/se': true, 'keywords/$draft': null } },
+    });
+  });
+  it('soumission refusée : le message créé est détruit et l’erreur remonte', async () => {
+    const c = fake({
+      'Email/set': (a) => (a.create ? { created: { m: { id: 'E' } } } : { destroyed: ['E'] }),
+      'EmailSubmission/set': () => ({ notCreated: { s: { type: 'forbiddenFrom' } } }),
+    });
+    await expect(sendDraft(c, ROLES, 'id-a', D, 0)).rejects.toMatchObject({ type: 'forbiddenFrom' });
+    expect(c.calls('Email/set').at(-1)!.args).toEqual({ destroy: ['E'] });
+  });
+  it('annulation : soumission annulée puis message remis en Brouillons', async () => {
+    const c = fake({ 'EmailSubmission/set': () => ({ updated: { S: null } }), 'Email/set': () => ({ updated: { E: null } }) });
+    await cancelSend(c, ROLES, { emailId: 'E', submissionId: 'S' });
+    expect(c.calls('EmailSubmission/set')[0].args).toEqual({ update: { S: { undoStatus: 'canceled' } } });
+    expect(c.calls('Email/set')[0].args).toEqual({ update: { E: { 'mailboxIds/se': null, 'mailboxIds/dr': true, 'keywords/$draft': true } } });
+  });
+  it('annulation trop tardive : erreur, le message reste dans Envoyés', async () => {
+    const c = fake({ 'EmailSubmission/set': () => ({ notUpdated: { S: { type: 'cannotUnsend' } } }), 'Email/set': () => ({}) });
+    await expect(cancelSend(c, ROLES, { emailId: 'E', submissionId: 'S' })).rejects.toMatchObject({ type: 'cannotUnsend' });
+    expect(c.calls('Email/set')).toHaveLength(0);
+  });
+});
+
+describe('images intégrées', () => {
+  it('data: → cid:, téléversée une seule fois (même image, appels successifs)', async () => {
+    const ups: Blob[] = [];
+    const inline = inliner(async (b) => (ups.push(b), { blobId: `B${ups.length}`, type: b.type }));
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    const first = await inline(`<p>a</p><img src="${png}"><img src="${png}"><img src="https://x.fr/y.png">`);
+    expect(ups).toHaveLength(1);
+    expect(first.inline).toHaveLength(1);
+    expect(first.inline[0]).toMatchObject({ blobId: 'B1', type: 'image/png' });
+    expect(first.html).not.toContain('data:');
+    expect(first.html.match(/cid:/g)).toHaveLength(2);
+    const again = await inline(`<img src="${png}">`);
+    expect(ups).toHaveLength(1);
+    expect(again.inline[0].cid).toBe(first.inline[0].cid);
+  });
+});

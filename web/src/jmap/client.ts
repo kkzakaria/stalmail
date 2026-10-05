@@ -8,6 +8,7 @@ export interface JmapSession {
   eventSourceUrl: string;
   downloadUrl: string;
   uploadUrl: string;
+  maxSizeUpload: number;
   accountId: string;
   username: string;
 }
@@ -61,6 +62,7 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       eventSourceUrl: localize(s.eventSourceUrl, deps.origin),
       downloadUrl: localize(s.downloadUrl, deps.origin),
       uploadUrl: localize(s.uploadUrl, deps.origin),
+      maxSizeUpload: Number(s.capabilities?.['urn:ietf:params:jmap:core']?.maxSizeUpload) || 50_000_000,
       accountId,
       username: s.username,
     };
@@ -74,7 +76,7 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission'],
         methodCalls: calls.map(([m, args, id]) => [m, { accountId: s.accountId, ...args }, id]),
       }),
     });
@@ -92,7 +94,16 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
     return res.blob();
   }
 
-  return { loadSession, request, authed, download, session: () => session,
+  // Pièces jointes et images de l'éditeur (spec §7.3) : contenu brut sur uploadUrl, avec le Bearer.
+  async function upload(blob: Blob): Promise<{ blobId: string; type: string; size: number }> {
+    const s = session ?? (await loadSession());
+    const url = s.uploadUrl.replace('{accountId}', encodeURIComponent(s.accountId));
+    const res = await authed(url, { method: 'POST', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob });
+    if (!res.ok) throw new JmapError('upload', `HTTP ${res.status}`);
+    return res.json();
+  }
+
+  return { loadSession, request, authed, download, upload, session: () => session,
     reset() {
       gen++;
       session = null;
