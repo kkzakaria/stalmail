@@ -27,6 +27,7 @@ function fakeServer(emails: Item[]) {
   let version = 1;
   let fail = false;
   let gate: Promise<void> | null = null;
+  let created: string[] = [];
   const inBox = (box: string) => [...db.values()].filter((e) => e.mailboxIds[box]).map((e) => e.id);
   const threadOf = (tid: string) => [...db.values()].filter((e) => e.threadId === tid).map((e) => e.id);
   const h: Record<string, (a: Args, id: string) => Res> = {
@@ -84,13 +85,19 @@ function fakeServer(emails: Item[]) {
       return { updated: Object.fromEntries(Object.keys(update).map((k) => [k, null])), destroyed: a.destroy ?? [] };
     },
     'Mailbox/changes': () => noChange('M1'),
-    'Email/changes': (a) => (a.sinceState === `E${version}` ? noChange(a.sinceState) : { ...noChange(`E${version}`), updated: ['x'] }),
+    'Email/changes': (a) => (a.sinceState === `E${version}` ? noChange(a.sinceState) : { ...noChange(`E${version}`), updated: ['x'], created: created.splice(0) }),
   };
   return {
     db,
     h,
     calls: (m: string) => log.filter((l) => l.method === m),
     bump: () => void version++,
+    // Message livré par le serveur (signalé comme créé au prochain Email/changes).
+    arrive(e: Item) {
+      db.set(e.id, e);
+      created.push(e.id);
+      version++;
+    },
     setFail: (on: boolean) => void (fail = on),
     hold() {
       let open!: () => void;
@@ -118,6 +125,28 @@ async function ready(srv: ReturnType<typeof fakeServer>, params = folder('inbox'
   return s;
 }
 const threads = (s: ReturnType<typeof createStore>) => s.getState().list!.items.map((i) => i.threadId);
+
+describe('nouveaux messages (notifications)', () => {
+  it('signalés après synchronisation : seulement ceux arrivés non lus en réception', async () => {
+    const srv = fakeServer([item(1)]);
+    const s = await ready(srv);
+    const seen: string[][] = [];
+    const off = s.onNewMail((list) => seen.push(list.map((e) => e.id)));
+    srv.arrive(item(2, { subject: 'Bonjour' }));
+    srv.arrive(item(3, { keywords: { $seen: true } })); // déjà lu ailleurs
+    srv.arrive(item(4, { mailboxIds: { jk: true } })); // indésirable
+    srv.arrive(item(5, { mailboxIds: { dr: true }, keywords: { $draft: true } })); // brouillon
+    await s.sync();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(seen).toEqual([['e2']]);
+    expect(srv.calls('Email/get').at(-1)!.args).toMatchObject({ ids: ['e2', 'e3', 'e4', 'e5'] });
+    off();
+    srv.arrive(item(6));
+    await s.sync();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(seen).toHaveLength(1);
+  });
+});
 
 describe('étiquettes (réglages)', () => {
   it('renommer : Mailbox/set puis boîtes relues ; nom déjà pris → erreur', async () => {

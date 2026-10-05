@@ -20,7 +20,8 @@ import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
 import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, saveLabelColor } from './labels';
-import { applyAppearance, usePrefs } from './prefs';
+import { chime, summary, systemNotify } from './notify';
+import { applyAppearance, getPrefs, usePrefs } from './prefs';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
@@ -44,7 +45,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const [rowMenu, setRowMenu] = useState<{ threadId: string; at: Point } | null>(null);
   const [boot, setBoot] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const { toast, show, dismiss } = useToast();
+  const { toast, show, offer, dismiss } = useToast();
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const identityLoad = useRef<Promise<Identity | null> | null>(null);
@@ -90,6 +91,20 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       push?.stop();
     };
   }, [store, client, boot]);
+
+  // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
+  useEffect(
+    () =>
+      store.onNewMail((list) => {
+        const open = (threadId?: string) => navigate(threadId ? { name: 'folder', folder: 'inbox', threadId } : { name: 'folder', folder: 'inbox' });
+        const one = list.length === 1 ? list[0].threadId : undefined;
+        offer(summary(list).title, { label: one ? t.notify.open : t.notify.see, run: () => open(one) });
+        const p = getPrefs();
+        if (p.notify) systemNotify(list, open);
+        if (p.sound) chime();
+      }),
+    [store, offer],
+  );
 
   const params = useMemo<ListParams | null>(() => (view ? { view, chip: mv.chip, date: mv.date, sort: mv.sort } : null), [viewKey, mv.chip, mv.date, mv.sort]); // eslint-disable-line react-hooks/exhaustive-deps
 

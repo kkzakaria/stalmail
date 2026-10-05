@@ -1,6 +1,7 @@
 // Réglages (spec §7.4 ; portage de design/mail-settings.jsx) : catégories à gauche, panneau à droite,
 // sur mobile liste puis panneau (« drill »). Compte : stocké sur le serveur ; appareil : localStorage.
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { canNotify } from '../app/notify';
 import { ACCENTS, DENSITIES, LIST_WIDTH, setPrefs, usePrefs } from '../app/prefs';
 import type { Theme } from '../app/theme';
 import { sendDelay, setSendDelay } from '../app/useSend';
@@ -17,6 +18,7 @@ export const SECTIONS = [
   { id: 'labels', icon: 'tag', group: 'account' },
   { id: 'privacy', icon: 'lock', group: 'account' },
   { id: 'appearance', icon: 'sun', group: 'device' },
+  { id: 'notifications', icon: 'bell', group: 'device' },
 ] as const;
 export type Section = (typeof SECTIONS)[number]['id'];
 export const sectionOf = (s: string): Section => SECTIONS.find((x) => x.id === s)?.id ?? SECTIONS[0].id;
@@ -374,6 +376,34 @@ function Labels({ labels, ops }: { labels: Label[]; ops: LabelOps }) {
   );
 }
 
+// L'autorisation du navigateur est demandée au moment d'activer (geste de l'utilisateur, exigé par Safari).
+function Notifications({ onToast }: { onToast: (msg: string) => void }) {
+  const p = usePrefs();
+  const supported = canNotify();
+  const toggle = async (on: boolean) => {
+    if (!on) return setPrefs({ notify: false });
+    const perm = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
+    if (perm === 'granted') setPrefs({ notify: true });
+    else onToast(t.settings.notifyDenied);
+  };
+  return (
+    <>
+      <Card title={t.settings.device} last>
+        <Row title={t.settings.notifySystem} desc={supported ? t.settings.notifySystemDesc : t.settings.notifyUnsupported}>
+          {supported && <Switch label={t.settings.notifySystem} on={p.notify && Notification.permission === 'granted'} onChange={(v) => void toggle(v)} />}
+        </Row>
+        <Row title={t.settings.sound}>
+          <Switch label={t.settings.sound} on={p.sound} onChange={(sound) => setPrefs({ sound })} />
+        </Row>
+      </Card>
+      <div className="set-note">
+        <Icon name="bell" size={16} />
+        <span>{t.settings.iosNote}</span>
+      </div>
+    </>
+  );
+}
+
 // Espace compte de Stalwart (mot de passe, validation en deux étapes) : adresse fournie par le frontal (/config.json).
 function useAccountUrl() {
   const [url, setUrl] = useState<string | null>(null);
@@ -459,6 +489,8 @@ export function Settings(p: SettingsProps) {
         return <Privacy />;
       case 'appearance':
         return <Appearance theme={p.theme} onTheme={p.onTheme} />;
+      case 'notifications':
+        return <Notifications onToast={p.onToast} />;
     }
   };
   return (

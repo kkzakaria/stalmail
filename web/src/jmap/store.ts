@@ -17,6 +17,7 @@ import {
   setResult,
   threadCalls,
   type Action,
+  type Address,
   type EmailState,
   type FullEmail,
   type ListItem,
@@ -37,6 +38,8 @@ export interface ListState {
 export interface ThreadState { id: string; emails: FullEmail[]; status: 'loading' | 'ready' | 'error' }
 export interface StoreState { status: 'idle' | 'loading' | 'ready' | 'error'; error?: string; mailboxes: Mailbox[]; list: ListState | null; thread: ThreadState | null }
 export type Undo = () => Promise<void>;
+export interface NewMail { id: string; threadId: string; from: Address[] | null; subject: string | null }
+const ANNOUNCE_MAX = 50; // après une longue coupure, on n'énumère pas des centaines d'arrivées
 interface Changes { newState: string; created: string[]; updated: string[]; destroyed: string[]; hasMoreChanges: boolean }
 
 export type Store = ReturnType<typeof createStore>;
@@ -45,6 +48,7 @@ const LABEL_PAGE = 500;
 export function createStore(client: Pick<Client, 'request'>) {
   let state: StoreState = { status: 'idle', mailboxes: [], list: null, thread: null };
   const listeners = new Set<() => void>();
+  const newMail = new Set<(list: NewMail[]) => void>();
   const cache = new Map<string, ListState>();
   const states: { Mailbox?: string; Email?: string } = {};
   let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
@@ -319,6 +323,19 @@ export function createStore(client: Pick<Client, 'request'>) {
     void sync();
   }
 
+  // Arrivées (spec §7.4 Notifications) : emails créés depuis le dernier état, non lus, en réception.
+  async function announce(ids: string[]) {
+    const inbox = roles().inbox;
+    if (!inbox || !newMail.size) return;
+    try {
+      const r = await client.request([['Email/get', { ids: ids.slice(-ANNOUNCE_MAX), properties: ['id', 'threadId', 'from', 'subject', 'mailboxIds', 'keywords'] }, 'n']]);
+      const list = result<{ list: (NewMail & EmailState)[] }>(r, 'n').list.filter((e) => e.mailboxIds[inbox] && !e.keywords.$seen && !e.keywords.$draft);
+      if (list.length) newMail.forEach((l) => l(list.map(({ id, threadId, from, subject }) => ({ id, threadId, from, subject }))));
+    } catch {
+      // annonce perdue : la liste, elle, est à jour
+    }
+  }
+
   async function syncOnce() {
     if (!states.Mailbox) return load();
     if (pending > 0) return; // reprise à la fin de l'action (finally → sync)
@@ -349,6 +366,7 @@ export function createStore(client: Pick<Client, 'request'>) {
       // États avancés seulement une fois les rechargements réussis : sinon le prochain sync rejoue la différence.
       states.Mailbox = mailboxState;
       if (ec && ok) states.Email = ec.newState;
+      if (ec && ok && ec.created.length) void announce(ec.created);
       if (ok && (mc.hasMoreChanges || ec?.hasMoreChanges)) again = true; // sinon : boucle serrée tant que les rechargements échouent
     } catch (e) {
       if (g !== gen) return;
@@ -385,6 +403,10 @@ export function createStore(client: Pick<Client, 'request'>) {
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
+    },
+    onNewMail(listener: (list: NewMail[]) => void) {
+      newMail.add(listener);
+      return () => void newMail.delete(listener);
     },
     load,
     showList,
