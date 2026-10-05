@@ -1,57 +1,69 @@
-// Cache JMAP (spec §6) : boîtes + liste de la réception, synchronisés par /changes.
-// ponytail: liste invalidée et rechargée en entier à chaque changement d'Email ; fusion fine au plan 4 si besoin.
+// Cache JMAP du courrier (spec §6) : boîtes, liste courante (cache par paramètres), fil ouvert.
+// Synchronisation par /changes ; actions optimistes ; « Annuler » renvoie au serveur l'état relu avant l'action.
 import { useSyncExternalStore } from 'react';
-import { JmapError, result, type Client } from './client';
+import { JmapError, result, type Client, type Invocation } from './client';
+import {
+  applyPatch,
+  inView,
+  listCalls,
+  listConditions,
+  listKey,
+  MAILBOX_PROPS,
+  PAGE,
+  parseList,
+  patchFor,
+  rolesOf,
+  setResult,
+  threadCalls,
+  type Action,
+  type EmailState,
+  type FullEmail,
+  type ListItem,
+  type ListParams,
+  type Mailbox,
+  type Patch,
+} from './mail';
 
-export interface Mailbox { id: string; name: string; role: string | null; unreadEmails: number; totalEmails: number }
-export interface EmailSummary {
-  id: string;
-  threadId: string;
-  subject: string;
-  from: { name?: string; email: string }[] | null;
-  receivedAt: string;
-  preview: string;
-  keywords: Record<string, boolean>;
+export interface ListState {
+  key: string;
+  params: ListParams;
+  items: ListItem[];
+  next: number; // position de la prochaine page des « autres »
+  total: number; // nombre total des « autres » (calculateTotal)
+  status: 'loading' | 'ready' | 'error';
+  loadingMore: boolean;
 }
-export interface StoreState { status: 'idle' | 'loading' | 'ready' | 'error'; mailboxes: Mailbox[]; inbox: EmailSummary[]; error?: string }
-
-const MAILBOX_PROPS = ['id', 'name', 'role', 'unreadEmails', 'totalEmails'];
-const EMAIL_PROPS = ['id', 'threadId', 'subject', 'from', 'receivedAt', 'preview', 'keywords'];
+export interface ThreadState { id: string; emails: FullEmail[]; status: 'loading' | 'ready' | 'error' }
+export interface StoreState { status: 'idle' | 'loading' | 'ready' | 'error'; error?: string; mailboxes: Mailbox[]; list: ListState | null; thread: ThreadState | null }
+export type Undo = () => Promise<void>;
 interface Changes { newState: string; created: string[]; updated: string[]; destroyed: string[]; hasMoreChanges: boolean }
 
 export type Store = ReturnType<typeof createStore>;
 
 export function createStore(client: Pick<Client, 'request'>) {
-  let state: StoreState = { status: 'idle', mailboxes: [], inbox: [] };
-  const states: { Mailbox?: string; Email?: string } = {};
+  let state: StoreState = { status: 'idle', mailboxes: [], list: null, thread: null };
   const listeners = new Set<() => void>();
+  const cache = new Map<string, ListState>();
+  const states: { Mailbox?: string; Email?: string } = {};
+  let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
+  let pending = 0; // actions en cours : la synchronisation attend leur fin
   let syncing: Promise<void> | null = null;
   let again = false;
-  let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
+
   const set = (patch: Partial<StoreState>) => {
     state = { ...state, ...patch };
     listeners.forEach((l) => l());
   };
+  const setList = (l: ListState) => {
+    cache.set(l.key, l);
+    if (state.list?.key === l.key) set({ list: l });
+  };
+  const roles = () => rolesOf(state.mailboxes);
+  const empty = (params: ListParams, status: ListState['status']): ListState => ({ key: listKey(params), params, items: [], next: 0, total: 0, status, loadingMore: false });
 
   async function loadMailboxes() {
     const r = await client.request([['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm']]);
-    const { list, state: s } = result<{ list: Mailbox[]; state: string }>(r, 'm');
-    return { list, state: s };
-  }
-
-  async function loadInbox(mailboxes: Mailbox[]) {
-    const inbox = mailboxes.find((m) => m.role === 'inbox');
-    // Sans boîte de réception on récupère quand même l'état Email (ids: []) pour que /changes reste utilisable.
-    const r = await client.request(
-      inbox
-        ? [
-            ['Email/query', { filter: { inMailbox: inbox.id }, sort: [{ property: 'receivedAt', isAscending: false }], collapseThreads: true, limit: 50 }, 'q'],
-            ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: EMAIL_PROPS }, 'g'],
-          ]
-        : [['Email/get', { ids: [], properties: EMAIL_PROPS }, 'g']],
-    );
-    const { list, state: s } = result<{ list: EmailSummary[]; state: string }>(r, 'g');
-    return { list, state: s };
+    return result<{ list: Mailbox[]; state: string }>(r, 'm');
   }
 
   async function load() {
@@ -59,52 +71,239 @@ export function createStore(client: Pick<Client, 'request'>) {
     set({ status: 'loading', error: undefined });
     try {
       const mb = await loadMailboxes();
-      const em = await loadInbox(mb.list);
       if (g !== gen) return;
       states.Mailbox = mb.state;
-      states.Email = em.state;
-      set({ status: 'ready', mailboxes: mb.list, inbox: em.list });
+      set({ status: 'ready', mailboxes: mb.list });
     } catch (e) {
-      if (g !== gen) return;
-      set({ status: 'error', error: e instanceof Error ? e.message : String(e) });
+      if (g === gen) set({ status: 'error', error: e instanceof Error ? e.message : String(e) });
     }
   }
 
-  async function syncOnce() {
-    if (!states.Mailbox || !states.Email) return load();
+  async function fetchPage(params: ListParams, position: number, limit: number) {
+    const c = listConditions(params, roles());
+    if (!c) return { items: [] as ListItem[], total: 0, fetched: 0, emailState: undefined };
+    const p = parseList(await client.request(listCalls(c, params.sort, position, limit)), position);
+    return { items: [...p.pinned, ...p.others], total: p.total, fetched: p.fetched, emailState: p.emailState };
+  }
+
+  // Recharge le début de la liste (au moins autant de fils que déjà chargés). false : échec, l'ancienne liste reste.
+  async function refreshList(params: ListParams): Promise<boolean> {
+    const g = gen;
+    const key = listKey(params);
+    try {
+      const p = await fetchPage(params, 0, Math.max(PAGE, cache.get(key)?.next ?? 0));
+      if (g !== gen) return false;
+      states.Email ??= p.emailState;
+      setList({ key, params, items: p.items, next: p.fetched, total: p.total, status: 'ready', loadingMore: false });
+      return true;
+    } catch {
+      if (g !== gen) return false;
+      const cur = cache.get(key);
+      if (!cur || cur.status !== 'ready') setList(empty(params, 'error'));
+      return false;
+    }
+  }
+
+  async function showList(params: ListParams) {
+    const key = listKey(params);
+    if (state.list?.key === key) return;
+    set({ list: cache.get(key) ?? empty(params, 'loading') });
+    await refreshList(params);
+  }
+
+  async function retryList() {
+    const l = state.list;
+    if (!l) return;
+    setList({ ...l, status: 'loading' });
+    await refreshList(l.params);
+  }
+
+  async function loadMore() {
+    const l = state.list;
+    if (!l || l.status !== 'ready' || l.loadingMore || l.next >= l.total) return;
+    const g = gen;
+    setList({ ...l, loadingMore: true });
+    try {
+      const p = await fetchPage(l.params, l.next, PAGE);
+      if (g !== gen) return;
+      const cur = cache.get(l.key) ?? l;
+      const known = new Set(cur.items.map((i) => i.threadId)); // écart n° 2 : aussi d'une page à l'autre
+      setList({ ...cur, items: [...cur.items, ...p.items.filter((i) => !known.has(i.threadId))], next: cur.next + p.fetched, total: p.total, loadingMore: false });
+    } catch {
+      if (g === gen) setList({ ...(cache.get(l.key) ?? l), loadingMore: false });
+    }
+  }
+
+  async function reloadThread(id: string) {
     const g = gen;
     try {
-      const r = await client.request([
-        ['Mailbox/changes', { sinceState: states.Mailbox, maxChanges: 500 }, 'mc'],
-        ['Email/changes', { sinceState: states.Email, maxChanges: 500 }, 'ec'],
-      ]);
-      const mc = result<Changes>(r, 'mc');
-      const ec = result<Changes>(r, 'ec');
-      const changed = (c: Changes) => c.created.length + c.updated.length + c.destroyed.length > 0;
-      const mailboxChanged = changed(mc);
-      const emailChanged = changed(ec);
-      const next = { Mailbox: mc.newState, Email: ec.newState };
-      let { mailboxes, inbox } = state;
-      if (mailboxChanged) {
-        const mb = await loadMailboxes();
-        mailboxes = mb.list;
-        next.Mailbox = mb.state;
+      const r = await client.request(threadCalls(id));
+      if (g !== gen || state.thread?.id !== id) return;
+      const ids = result<{ list: { emailIds: string[] }[] }>(r, 't').list[0]?.emailIds ?? [];
+      const byId = new Map(result<{ list: FullEmail[] }>(r, 'e').list.map((e) => [e.id, e]));
+      const emails = ids.flatMap((x) => byId.get(x) ?? []);
+      set({ thread: { id, emails, status: emails.length ? 'ready' : 'error' } });
+    } catch {
+      if (g === gen && state.thread?.id === id && state.thread.status === 'loading') set({ thread: { id, emails: [], status: 'error' } });
+    }
+  }
+
+  async function openThread(id: string) {
+    if (state.thread?.id === id && state.thread.status !== 'error') return;
+    set({ thread: { id, emails: [], status: 'loading' } });
+    await reloadThread(id);
+    const t = state.thread;
+    if (t?.id === id && t.emails.some((e) => !e.keywords.$seen)) await act({ type: 'seen', on: true }, [id]).catch(() => undefined);
+  }
+
+  function closeThread() {
+    if (state.thread) set({ thread: null });
+  }
+
+  // Fils visés → emails, et email représentatif de chaque fil : la ligne de la liste, sinon le dernier email (écart n° 5).
+  function targets(threadIds: string[]) {
+    const emails = new Map<string, string[]>();
+    const t = state.thread;
+    if (t && threadIds.includes(t.id) && t.emails.length) emails.set(t.id, t.emails.map((e) => e.id));
+    const rows = new Map((state.list?.items ?? []).map((i) => [i.threadId, i]));
+    const leads = new Set<string>();
+    for (const id of threadIds) {
+      const row = rows.get(id);
+      if (row && !emails.has(id)) emails.set(id, row.emailIds);
+      const ids = emails.get(id);
+      if (ids?.length) leads.add(row?.id ?? ids[ids.length - 1]);
+    }
+    return { emailIds: [...emails.values()].flat(), leads };
+  }
+
+  function optimistic(a: Action, threadIds: string[], leads: Set<string>) {
+    const rl = roles();
+    const patch = <T extends EmailState>(e: T): T => {
+      const p = a.type === 'destroy' ? null : patchFor(a, e, rl, leads.has(e.id));
+      return p ? applyPatch(e, p) : e;
+    };
+    const l = state.list;
+    if (l)
+      setList({
+        ...l,
+        items: l.items.flatMap((i) => {
+          if (!threadIds.includes(i.threadId)) return [i];
+          if (a.type === 'destroy') return [];
+          const next = patch(i);
+          return inView(next, l.params.view, rl) ? [next] : [];
+        }),
+      });
+    const t = state.thread;
+    if (t && threadIds.includes(t.id)) set({ thread: { ...t, emails: t.emails.map(patch) } });
+  }
+
+  async function ensureArchive() {
+    if (roles().archive) return;
+    const r = await client.request([
+      ['Mailbox/set', { create: { ar: { name: 'Archive', role: 'archive' } } }, 's'],
+      ['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm'],
+    ]);
+    setResult(r, 's');
+    const mb = result<{ list: Mailbox[]; state: string }>(r, 'm');
+    states.Mailbox = mb.state;
+    set({ mailboxes: mb.list });
+  }
+
+  async function act(a: Action, threadIds: string[]): Promise<Undo | null> {
+    const { emailIds, leads } = targets(threadIds);
+    if (!emailIds.length) return null;
+    const g = gen;
+    const before = { list: state.list, thread: state.thread };
+    pending++;
+    optimistic(a, threadIds, leads);
+    try {
+      if (a.type === 'destroy') {
+        setResult(await client.request([['Email/set', { destroy: emailIds }, 'd']]), 'd');
+        return null;
       }
-      if (mailboxChanged || emailChanged) {
-        const em = await loadInbox(mailboxes);
-        inbox = em.list;
-        next.Email = em.state;
+      if (a.type === 'archive' || (a.type === 'label' && !a.on)) await ensureArchive();
+      const rl = roles();
+      const r = await client.request([['Email/get', { ids: emailIds, properties: ['mailboxIds', 'keywords'] }, 'g']]);
+      const update: Record<string, Patch> = {};
+      const snapshot: Record<string, Patch> = {};
+      for (const e of result<{ list: EmailState[] }>(r, 'g').list) {
+        const p = patchFor(a, e, rl, leads.has(e.id));
+        if (!p) continue;
+        update[e.id] = p;
+        snapshot[e.id] = { mailboxIds: e.mailboxIds, keywords: e.keywords };
+      }
+      if (!Object.keys(update).length) return null;
+      setResult(await client.request([['Email/set', { update }, 's']]), 's');
+      return async () => {
+        setResult(await client.request([['Email/set', { update: snapshot }, 'u']]), 'u');
+        await sync();
+      };
+    } catch (e) {
+      if (g === gen) {
+        if (before.list && state.list?.key === before.list.key) setList(before.list);
+        if (before.thread && state.thread?.id === before.thread.id) set({ thread: before.thread });
+      }
+      throw e;
+    } finally {
+      pending = Math.max(0, pending - 1);
+      if (g === gen) void sync();
+    }
+  }
+
+  async function createLabel(name: string): Promise<string> {
+    const r = await client.request([
+      ['Mailbox/set', { create: { l: { name } } }, 's'],
+      ['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm'],
+    ]);
+    const id = setResult(r, 's').created?.l?.id;
+    if (!id) throw new JmapError('notCreated', name);
+    const mb = result<{ list: Mailbox[]; state: string }>(r, 'm');
+    states.Mailbox = mb.state;
+    set({ mailboxes: mb.list });
+    return id;
+  }
+
+  async function syncOnce() {
+    if (!states.Mailbox) return load();
+    if (pending > 0) return; // reprise à la fin de l'action (finally → sync)
+    const g = gen;
+    try {
+      const calls: Invocation[] = [['Mailbox/changes', { sinceState: states.Mailbox, maxChanges: 500 }, 'mc']];
+      if (states.Email) calls.push(['Email/changes', { sinceState: states.Email, maxChanges: 500 }, 'ec']);
+      const r = await client.request(calls);
+      const mc = result<Changes>(r, 'mc');
+      const ec = states.Email ? result<Changes>(r, 'ec') : null;
+      const changed = (c: Changes | null) => !!c && c.created.length + c.updated.length + c.destroyed.length > 0;
+      let mailboxState = mc.newState;
+      if (changed(mc)) {
+        const mb = await loadMailboxes();
+        if (g !== gen) return;
+        mailboxState = mb.state;
+        set({ mailboxes: mb.list });
+      }
+      let ok = true;
+      if (changed(ec)) {
+        const l = state.list;
+        for (const k of [...cache.keys()]) if (k !== l?.key) cache.delete(k);
+        if (l) ok = await refreshList(l.params);
+        if (state.thread) await reloadThread(state.thread.id);
       }
       if (g !== gen) return;
       // États avancés seulement une fois les rechargements réussis : sinon le prochain sync rejoue la différence.
-      states.Mailbox = next.Mailbox;
-      states.Email = next.Email;
-      if (mailboxChanged || emailChanged) set({ mailboxes, inbox });
-      if (mc.hasMoreChanges || ec.hasMoreChanges) again = true;
+      states.Mailbox = mailboxState;
+      if (ec && ok) states.Email = ec.newState;
+      if (mc.hasMoreChanges || ec?.hasMoreChanges) again = true;
     } catch (e) {
       if (g !== gen) return;
-      if (e instanceof JmapError && e.type === 'cannotCalculateChanges') return load();
-      // Erreur transitoire (réseau, 5xx) : état conservé, le prochain événement push réessaie.
+      if (e instanceof JmapError && e.type === 'cannotCalculateChanges') {
+        delete states.Email;
+        cache.clear();
+        await load();
+        const l = state.list;
+        if (l) await refreshList(l.params);
+        if (state.thread) await reloadThread(state.thread.id);
+      }
+      // Erreur transitoire (réseau, 5xx) : état conservé, le prochain évènement push réessaie.
     }
   }
 
@@ -131,12 +330,21 @@ export function createStore(client: Pick<Client, 'request'>) {
       return () => void listeners.delete(listener);
     },
     load,
+    showList,
+    retryList,
+    loadMore,
+    openThread,
+    closeThread,
+    act,
+    createLabel,
     sync,
     reset() {
       gen++;
+      pending = 0;
+      cache.clear();
       delete states.Mailbox;
       delete states.Email;
-      set({ status: 'idle', mailboxes: [], inbox: [], error: undefined });
+      set({ status: 'idle', mailboxes: [], list: null, thread: null, error: undefined });
     },
   };
 }
