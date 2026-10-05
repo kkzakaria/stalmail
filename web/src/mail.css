@@ -2072,3 +2072,7 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 /* ===== Plan 4a : étiquettes ===== */
 .label-menu .lm-dot { width: 10px; height: 10px; }
 .label-create .lc-create { height: 30px; font-size: 12.5px; }
+
+/* ===== Plan 4a : focus visible (spec §7.5, absent du prototype) ===== */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row:focus-visible { outline-offset: -2px; }

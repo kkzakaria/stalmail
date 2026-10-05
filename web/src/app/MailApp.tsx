@@ -18,6 +18,7 @@ import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
 import { useMedia } from './useMedia';
+import { useShortcuts } from './useShortcuts';
 import { useToast } from './useToast';
 
 const viewOf = (r: Route): View | null =>
@@ -148,6 +149,47 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const leadOf = (i: ListItem) => (sentLike ? `${t.list.to} ${(i.to ?? []).map(nameOf).join(', ')}` : nameOf(i.from?.[0]));
   const order = (s.list?.items ?? []).map((i) => i.threadId);
   const onAct = (a: Action, ids: string[]) => void act(a, ids);
+
+  const items = s.list?.items ?? [];
+  // Conversation visée : celle qui est ouverte, sinon la ligne qui a le focus.
+  const current = () => threadId ?? (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-thread]')?.dataset.thread;
+  useShortcuts({
+    search: () => document.querySelector<HTMLInputElement>('.search input')?.focus(),
+    escape: () => {
+      mv.clearChecks();
+      setNavOpen(false);
+      setRowMenu(null);
+    },
+    go: (folder) => navigate({ name: 'folder', folder }),
+    step: (dir) => {
+      if (!order.length) return;
+      const i = order.indexOf(current() ?? '');
+      const next = order[i === -1 ? 0 : Math.max(0, Math.min(order.length - 1, i + dir))];
+      if (next !== threadId) openThread(next);
+    },
+    close: () => {
+      if (threadId) closeThread();
+    },
+    archive: () => {
+      const id = current();
+      if (id) onAct(acts.primary.a, [id]);
+    },
+    trash: () => {
+      const id = current();
+      if (id) onAct(acts.del.a, [id]);
+    },
+    star: () => {
+      const id = current();
+      if (!id) return;
+      const row = items.find((i) => i.threadId === id);
+      const flagged = row ? !!row.keywords.$flagged : !!s.thread?.emails.some((e) => e.keywords.$flagged);
+      onAct({ type: 'flag', on: !flagged }, [id]);
+    },
+    select: () => {
+      const id = current();
+      if (id) mv.toggleCheck(id, order, false);
+    },
+  });
 
   return (
     <div className="app-frame" data-screen="auto">
