@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Invocation } from './client';
 import type { Draft } from './compose';
-import { cancelSend, deleteDraft, undoSend, fromOf, inliner, loadIdentities, pickIdentity, saveDraft, sendDraft } from './send';
+import { deleteDraft, SendRefused, undoSend, fromOf, inliner, loadIdentities, pickIdentity, saveDraft, sendDraft } from './send';
 
 type Args = Record<string, any>;
 type Res = Record<string, unknown> | ['error', Record<string, unknown>];
@@ -73,23 +73,19 @@ describe('envoi', () => {
       onSuccessUpdateEmail: { '#s': { 'mailboxIds/dr': null, 'mailboxIds/se': true, 'keywords/$draft': null } },
     });
   });
-  it('soumission refusée : le message créé est détruit et l’erreur remonte', async () => {
+  it('soumission refusée : le message créé reste en Brouillons (seule copie serveur) et son identifiant remonte', async () => {
     const c = fake({
-      'Email/set': (a) => (a.create ? { created: { m: { id: 'E' } } } : { destroyed: ['E'] }),
+      'Email/set': () => ({ created: { m: { id: 'E' } }, destroyed: ['OLD'] }),
       'EmailSubmission/set': () => ({ notCreated: { s: { type: 'forbiddenFrom' } } }),
     });
-    await expect(sendDraft(c, ROLES, 'id-a', D, 0)).rejects.toMatchObject({ type: 'forbiddenFrom' });
-    expect(c.calls('Email/set').at(-1)!.args).toEqual({ destroy: ['E'] });
-  });
-  it('annulation : soumission annulée puis message remis en Brouillons', async () => {
-    const c = fake({ 'EmailSubmission/set': () => ({ updated: { S: null } }), 'Email/set': () => ({ updated: { E: null } }) });
-    await cancelSend(c, ROLES, { emailId: 'E', submissionId: 'S' });
-    expect(c.calls('EmailSubmission/set')[0].args).toEqual({ update: { S: { undoStatus: 'canceled' } } });
-    expect(c.calls('Email/set')[0].args).toEqual({ update: { E: { 'mailboxIds/se': null, 'mailboxIds/dr': true, 'keywords/$draft': true } } });
+    const err = await sendDraft(c, ROLES, 'id-a', D, 0, 'OLD').catch((e) => e);
+    expect(err).toBeInstanceOf(SendRefused);
+    expect(err).toMatchObject({ draftId: 'E', cause: { type: 'forbiddenFrom' } });
+    expect(c.calls('Email/set')).toHaveLength(1);
   });
   it('annulation trop tardive : erreur, le message reste dans Envoyés', async () => {
     const c = fake({ 'EmailSubmission/set': () => ({ notUpdated: { S: { type: 'cannotUnsend' } } }), 'Email/set': () => ({}) });
-    await expect(cancelSend(c, ROLES, { emailId: 'E', submissionId: 'S' })).rejects.toMatchObject({ type: 'cannotUnsend' });
+    await expect(undoSend(c, ROLES, { emailId: 'E', submissionId: 'S' }, D)).rejects.toMatchObject({ type: 'cannotUnsend' });
     expect(c.calls('Email/set')).toHaveLength(0);
   });
 });
@@ -98,9 +94,18 @@ describe('annulation depuis le toast', () => {
   it('le brouillon remis en place garde ses Cci (réenregistré depuis le brouillon d’origine)', async () => {
     const c = fake({ 'EmailSubmission/set': () => ({ updated: { S: null } }), 'Email/set': (a) => (a.create ? { created: { d: { id: 'N' } } } : { updated: { E: null } }) });
     expect(await undoSend(c, ROLES, { emailId: 'E', submissionId: 'S' }, D)).toEqual({ id: 'N', saved: true });
-    const save = c.calls('Email/set')[1].args;
+    expect(c.calls('EmailSubmission/set')[0].args).toEqual({ update: { S: { undoStatus: 'canceled' } } });
+    const save = c.calls('Email/set')[0].args;
     expect(save.destroy).toEqual(['E']);
     expect(save.create.d.bcc).toEqual([{ email: 'c@x.fr' }]);
+  });
+});
+
+describe('annulation : retour en Brouillons refusé', () => {
+  it('soumission bien annulée : pas de « trop tard », le brouillon d’origine remplace le message resté dans Envoyés', async () => {
+    const c = fake({ 'EmailSubmission/set': () => ({ updated: { S: null } }), 'Email/set': (a) => (a.create ? { created: { d: { id: 'N' } } } : { notUpdated: { E: { type: 'serverFail' } } }) });
+    expect(await undoSend(c, ROLES, { emailId: 'E', submissionId: 'S' }, D)).toEqual({ id: 'N', saved: true });
+    expect(c.calls('Email/set').at(-1)!.args.destroy).toEqual(['E']);
   });
 });
 

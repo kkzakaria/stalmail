@@ -4,7 +4,7 @@ import { useCallback } from 'react';
 import type { Client } from '../jmap/client';
 import { draftInit, type ComposeInit, type Draft } from '../jmap/compose';
 import { rolesOf } from '../jmap/mail';
-import { sendDraft, undoSend } from '../jmap/send';
+import { deleteDraft, sendDraft, SendRefused, undoSend } from '../jmap/send';
 import type { Store } from '../jmap/store';
 import { t } from '../strings';
 import type { ToastAction } from './useToast';
@@ -23,7 +23,7 @@ export function sendDelay(): number {
 
 export function useSend(client: Client, store: Store, show: (msg: string, action?: ToastAction, ms?: number) => void, reopen: (init: ComposeInit) => void) {
   return useCallback(
-    async (identityId: string, d: Draft, draftId?: string): Promise<boolean> => {
+    async (identityId: string, d: Draft, draftId?: string, keep?: (draftId: string) => void): Promise<boolean> => {
       const roles = rolesOf(store.getState().mailboxes);
       const delay = sendDelay();
       try {
@@ -36,7 +36,13 @@ export function useSend(client: Client, store: Store, show: (msg: string, action
             delay * 1000,
           );
         return true;
-      } catch {
+      } catch (e) {
+        // Soumission refusée : le message créé est la seule copie serveur ; l'éditeur le reprend comme brouillon,
+        // la réponse rapide (pas de brouillon, texte resté dans le champ) le supprime.
+        if (e instanceof SendRefused) {
+          if (keep) keep(e.draftId);
+          else void deleteDraft(client, e.draftId).catch(() => undefined);
+        }
         show(t.compose.failed);
         return false;
       }

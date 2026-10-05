@@ -318,9 +318,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             inline={inline}
             saveDraft={(d, previousId) => saveDraft(client, rolesOf(s.mailboxes), d, previousId)}
             deleteDraft={(id) => deleteDraft(client, id)}
-            onSend={async (d, draftId) => {
+            onSend={async (d, draftId, keep) => {
               const i = identity ?? (await ensureIdentity());
-              return i ? send(i.id, d, draftId) : false;
+              return i ? send(i.id, d, draftId, keep) : false;
             }}
             onClose={(saved) => {
               setCompose(null);

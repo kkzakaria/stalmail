@@ -61,15 +61,21 @@ export async function sendDraft(c: Api, roles: Roles, identityId: string, d: Dra
   try {
     return { emailId, submissionId: createdId(r, 's', 's') };
   } catch (e) {
-    // Soumission refusée : pas de message orphelin en Brouillons (l'éditeur, resté ouvert, réenregistre).
-    await c.request([['Email/set', { destroy: [emailId] }, 'x']]).catch(() => undefined);
-    throw e;
+    // Soumission refusée : le message créé reste en Brouillons (l'ancien brouillon est déjà détruit), seule copie serveur.
+    throw new SendRefused(emailId, e);
   }
 }
 
-// « Annuler » : soumission annulée (refusée si déjà partie), puis message remis en Brouillons.
-export async function cancelSend(c: Api, roles: Roles, s: Sent): Promise<void> {
+export class SendRefused extends Error {
+  constructor(readonly draftId: string, readonly cause: unknown) {
+    super('submission refused');
+  }
+}
+
+const cancelSubmission = async (c: Api, s: Sent) =>
   setResult(await c.request([['EmailSubmission/set', { update: { [s.submissionId]: { undoStatus: 'canceled' } } }, 'c']]), 'c');
+
+async function moveBack(c: Api, roles: Roles, s: Sent) {
   setResult(
     await c.request([['Email/set', { update: { [s.emailId]: { [`mailboxIds/${roles.sent}`]: null, [`mailboxIds/${roles.drafts}`]: true, 'keywords/$draft': true } } }, 'm']]),
     'm',
@@ -78,12 +84,15 @@ export async function cancelSend(c: Api, roles: Roles, s: Sent): Promise<void> {
 
 // « Annuler » depuis le toast : le message remis en Brouillons a été construit pour l'envoi (sans Cci) ;
 // il est remplacé par le brouillon d'origine, Cci comprises. Si ce remplacement échoue (saved: false), l'éditeur rouvert réenregistre.
+// Seul l'échec de l'annulation elle-même signifie « trop tard » : le brouillon d'origine remplace le message, où qu'il soit.
 export async function undoSend(c: Api, roles: Roles, s: Sent, d: Draft): Promise<{ id: string; saved: boolean }> {
-  await cancelSend(c, roles, s);
-  return saveDraft(c, roles, d, s.emailId).then(
-    (id) => ({ id, saved: true }),
-    () => ({ id: s.emailId, saved: false }),
-  );
+  await cancelSubmission(c, s);
+  try {
+    return { id: await saveDraft(c, roles, d, s.emailId), saved: true };
+  } catch {
+    await moveBack(c, roles, s).catch(() => undefined); // au mieux : hors d'Envoyés ; l'éditeur rouvert réenregistre
+    return { id: s.emailId, saved: false };
+  }
 }
 
 // Pas de fetch(data:) : la CSP (default-src 'self') l'interdit dans le navigateur.

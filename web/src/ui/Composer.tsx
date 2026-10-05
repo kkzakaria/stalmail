@@ -40,7 +40,7 @@ export interface ComposerProps {
   inline: (html: string) => Promise<{ html: string; inline: Inline[] }>;
   saveDraft: (d: Draft, previousId?: string) => Promise<string>;
   deleteDraft: (id: string) => Promise<void>;
-  onSend: (d: Draft, draftId?: string) => Promise<boolean>;
+  onSend: (d: Draft, draftId?: string, keep?: (draftId: string) => void) => Promise<boolean>;
   onClose: (saved: boolean) => void;
   onError: (msg: string) => void;
 }
@@ -206,13 +206,13 @@ export function Composer(p: ComposerProps) {
     try {
       await queue.current;
       const d = await draft();
-      if (d) ok = await props.current.onSend(d, draftId.current);
+      if (d) ok = await props.current.onSend(d, draftId.current, (id) => (draftId.current = id));
       else props.current.onError(t.compose.sendFailed);
     } catch {
       props.current.onError(t.compose.sendFailed);
     }
     if (ok) return props.current.onClose(false);
-    // Échec : l'éditeur reste ouvert ; saveDraft tolère un ancien brouillon disparu, on garde l'identifiant.
+    // Échec : l'éditeur reste ouvert et réenregistre (Cci comprises) par-dessus le brouillon courant — celui repris d'un envoi refusé le cas échéant.
     closed.current = false;
     setSending(false);
     touch();
