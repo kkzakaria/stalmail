@@ -2041,3 +2041,38 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .orig-actions .set-top-sp{flex:1}
 .orig-actions .btn-soft{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;flex:none}
 @media (max-width:640px){.orig-meta{grid-template-columns:1fr;gap:2px}.orig-meta dd{margin-bottom:8px}.orig-actions .btn-soft{padding:0 10px}}
+
+/* ===== Plan 4a : corps des messages ===== */
+.msg-frame { display: block; width: 100%; min-height: 60px; border: 0; border-radius: 8px; background: #fff; }
+.msg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-more { margin: 10px 0 0; }
+.attach .fi { background: var(--accent); }
+.attach .attach-tx { min-width: 0; }
+.attach .attach-dl { margin-left: auto; flex: none; }
+.msg-error { margin: 10px 0 0; color: var(--danger, #c0392b); font-size: 13px; }
+/* ===== Plan 4a : structure ===== */
+.list-toolbar h1.title { margin: 0; }
+.thread-subject { margin: 0; }
+.account .acct-caret { color: var(--muted); transition: transform .15s; }
+.account .acct-caret.up { transform: rotate(180deg); }
+.pop-scrim { position: fixed; inset: 0; z-index: 55; }
+.pop-check { margin-left: auto; color: var(--accent); }
+.search .search-ico { color: var(--muted); }
+.search .search-x { min-width: 24px; height: 24px; }
+.date-custom .dc-head { display: flex; align-items: center; }
+.empty .btn-soft { margin-top: 10px; }
+.rail-top .unread-dot { pointer-events: none; } /* sinon elle capte le clic de la case « Sélectionner » posée dessus */
+
+/* ===== Plan 4a : lecteur ===== */
+.thread-meta .thread-n { margin-left: auto; color: var(--muted); font-size: 12px; }
+.recip-caret { transition: transform .15s; }
+.recip-caret.up { transform: rotate(180deg); }
+.msg-head:focus-visible { outline-offset: -2px; }
+
+/* ===== Plan 4a : étiquettes ===== */
+.label-menu .lm-dot { width: 10px; height: 10px; }
+.label-create .lc-create { height: 30px; font-size: 12.5px; }
+
+/* ===== Plan 4a : focus visible (spec §7.5, absent du prototype) ===== */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row:focus-visible { outline-offset: -2px; }

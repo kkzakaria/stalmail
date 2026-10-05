@@ -1,0 +1,283 @@
+// Application de messagerie (spec §7) : route ↔ store, push, actions optimistes avec annulation, modales, toasts.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Client } from '../jmap/client';
+import type { Action, ListItem, ListParams, View } from '../jmap/mail';
+import { startPush } from '../jmap/push';
+import { useStore, type Store } from '../jmap/store';
+import { t } from '../strings';
+import { nameOf } from '../ui/bits';
+import { MailList } from '../ui/MailList';
+import { ConfirmModal } from '../ui/Modal';
+import type { Point } from '../ui/Popover';
+import { Reader } from '../ui/Reader';
+import { RowMenu } from '../ui/RowMenu';
+import { Sidebar } from '../ui/Sidebar';
+import { isMove, toastFor, viewActions } from './actions';
+import { labelsOf, loadLabelColors, saveLabelColor } from './labels';
+import { navigate, useRoute, withThread, type Route } from './route';
+import { applyTheme, getTheme, type Theme } from './theme';
+import { useMailView } from './useMailView';
+import { useMedia } from './useMedia';
+import { useShortcuts } from './useShortcuts';
+import { useToast } from './useToast';
+
+const viewOf = (r: Route): View | null =>
+  r.name === 'folder' ? { kind: 'folder', folder: r.folder } : r.name === 'label' ? { kind: 'label', id: r.id } : r.name === 'search' ? { kind: 'search', q: r.q } : null;
+const threadOf = (r: Route) => (r.name === 'folder' || r.name === 'label' || r.name === 'search' ? r.threadId : undefined);
+
+export function MailApp({ client, store, onLogout }: { client: Client; store: Store; onLogout: () => void }) {
+  const route = useRoute();
+  const s = useStore(store);
+  const touch = useMedia('(hover: none) and (pointer: coarse)');
+  const [theme, setTheme] = useState<Theme>(getTheme);
+  const [navOpen, setNavOpen] = useState(false);
+  const [confirm, setConfirm] = useState<{ kind: 'logout' } | { kind: 'destroy'; ids: string[] } | null>(null);
+  const [colors, setColors] = useState(loadLabelColors);
+  const [rowMenu, setRowMenu] = useState<{ threadId: string; at: Point } | null>(null);
+  const [boot, setBoot] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const { toast, show, dismiss } = useToast();
+  const view = viewOf(route);
+  const viewKey = view ? JSON.stringify(view) : '';
+  const threadId = threadOf(route);
+  const mv = useMailView(viewKey);
+  const labels = useMemo(() => labelsOf(s.mailboxes, colors), [s.mailboxes, colors]);
+  const acts = viewActions(route);
+  const username = client.session()?.username ?? '';
+  const user = { email: username, name: username.split('@')[0] }; // écart n° 7
+
+  // Réglages et Aide arrivent au plan 4c : d'ici là, retour à la réception.
+  useEffect(() => {
+    if (!viewKey) navigate({ name: 'folder', folder: 'inbox' }, { replace: true });
+  }, [viewKey]);
+
+  // Boîtes, puis push une fois la session connue (sans elle, l'URL d'évènements est vide).
+  useEffect(() => {
+    let push: { stop: () => void } | undefined;
+    let cancelled = false;
+    void store.load().then(() => {
+      if (cancelled || !client.session()) return;
+      push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
+    });
+    return () => {
+      cancelled = true;
+      push?.stop();
+    };
+  }, [store, client, boot]);
+
+  const params = useMemo<ListParams | null>(() => (view ? { view, chip: mv.chip, date: mv.date, sort: mv.sort } : null), [viewKey, mv.chip, mv.date, mv.sort]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (s.status === 'ready' && params) void store.showList(params);
+  }, [s.status, params, store]);
+
+  useEffect(() => {
+    if (s.status !== 'ready') return;
+    if (threadId) void store.openThread(threadId);
+    else store.closeThread();
+  }, [s.status, threadId, store]);
+
+  // Ouvrir pousse une entrée d'historique (le retour ferme la lecture) ; passer d'un fil à l'autre la remplace.
+  const openThread = useCallback((id: string) => navigate(withThread(route, id), { replace: !!threadId, state: { opened: true } }), [route, threadId]);
+  const closeThread = useCallback(() => {
+    if ((history.state as { opened?: boolean } | null)?.opened) history.back();
+    else navigate(withThread(route, undefined), { replace: true });
+  }, [route]);
+
+  const act = useCallback(
+    async (a: Action, ids: string[]) => {
+      if (!ids.length) return;
+      if (a.type === 'destroy') {
+        setConfirm({ kind: 'destroy', ids });
+        return;
+      }
+      if (isMove(a)) {
+        if (threadId && ids.includes(threadId)) closeThread();
+        mv.clearChecks(); // les lignes quittent la vue ; étiqueter ou marquer garde la sélection
+      }
+      try {
+        const undo = await store.act(a, ids);
+        const msg = toastFor(a, ids.length, labels);
+        if (!msg || (isMove(a) && !undo)) return;
+        show(msg, undo ? { label: t.toast.undo, run: () => void undo().catch(() => show(t.toast.undoFailed)) } : undefined);
+      } catch {
+        show(t.toast.failed);
+      }
+    },
+    [threadId, closeThread, mv, store, labels, show],
+  );
+
+  const destroy = async (ids: string[]) => {
+    setConfirm(null);
+    if (threadId && ids.includes(threadId)) closeThread();
+    mv.clearChecks();
+    try {
+      await store.act({ type: 'destroy' }, ids);
+      show(t.toast.destroy(ids.length));
+    } catch {
+      show(t.toast.failed);
+    }
+  };
+
+  // Étiquette créée depuis un menu : couleur choisie gardée sur cet appareil, appliquée aux fils visés.
+  const createLabel = async (name: string, color: string, ids: string[]) => {
+    try {
+      const id = await store.createLabel(name);
+      setColors((c) => saveLabelColor(c, id, color));
+      if (ids.length) await store.act({ type: 'label', id, on: true }, ids);
+      show(t.toast.labelCreated(name));
+    } catch {
+      show(t.toast.failed);
+    }
+  };
+  const menuItem = rowMenu ? s.list?.items.find((i) => i.threadId === rowMenu.threadId) : undefined;
+
+  const refresh = async () => {
+    setRefreshing(true);
+    await store.sync();
+    setRefreshing(false);
+  };
+
+  const onQuery = (q: string) => {
+    if (q.trim()) navigate({ name: 'search', q: q.trim() }, { replace: route.name === 'search' });
+    else if (route.name === 'search') navigate({ name: 'folder', folder: 'inbox' });
+  };
+
+  const title =
+    route.name === 'folder' ? t.folders[route.folder] : route.name === 'label' ? (labels.find((l) => l.id === route.id)?.name ?? '') : route.name === 'search' ? t.list.searchTitle(route.q) : '';
+  const sentLike = route.name === 'folder' && (route.folder === 'sent' || route.folder === 'drafts');
+  const leadOf = (i: ListItem) => (sentLike ? `${t.list.to} ${(i.to ?? []).map(nameOf).join(', ')}` : nameOf(i.from?.[0]));
+  const order = (s.list?.items ?? []).map((i) => i.threadId);
+  const onAct = (a: Action, ids: string[]) => void act(a, ids);
+
+  const items = s.list?.items ?? [];
+  // Conversation visée : celle qui est ouverte, sinon la ligne qui a le focus.
+  const current = () => threadId ?? (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-thread]')?.dataset.thread;
+  useShortcuts({
+    search: () => document.querySelector<HTMLInputElement>('.search input')?.focus(),
+    escape: () => {
+      mv.clearChecks();
+      setNavOpen(false);
+      setRowMenu(null);
+    },
+    go: (folder) => navigate({ name: 'folder', folder }),
+    step: (dir) => {
+      if (!order.length) return;
+      const i = order.indexOf(current() ?? '');
+      const next = order[i === -1 ? 0 : Math.max(0, Math.min(order.length - 1, i + dir))];
+      if (next !== threadId) openThread(next);
+    },
+    close: () => {
+      if (threadId) closeThread();
+    },
+    archive: () => {
+      const id = current();
+      if (id) onAct(acts.primary.a, [id]);
+    },
+    trash: () => {
+      const id = current();
+      if (id) onAct(acts.del.a, [id]);
+    },
+    star: () => {
+      const id = current();
+      if (!id) return;
+      const row = items.find((i) => i.threadId === id);
+      const flagged = row ? !!row.keywords.$flagged : !!s.thread?.emails.some((e) => e.keywords.$flagged);
+      onAct({ type: 'flag', on: !flagged }, [id]);
+    },
+    select: () => {
+      const id = current();
+      if (id) mv.toggleCheck(id, order, false);
+    },
+  });
+
+  return (
+    <div className="app-frame" data-screen="auto">
+      <div className={'app' + (threadId ? ' reading' : '') + (touch ? ' touch' : '') + (navOpen ? ' nav-open' : '')}>
+        <Sidebar
+          user={user}
+          mailboxes={s.mailboxes}
+          labels={labels}
+          route={route}
+          open={navOpen}
+          loading={s.status !== 'ready'}
+          theme={theme}
+          onTheme={(v) => {
+            applyTheme(v, true);
+            setTheme(v);
+          }}
+          onNavigate={(r) => {
+            setNavOpen(false);
+            navigate(r);
+          }}
+          onClose={() => setNavOpen(false)}
+          onLogout={() => setConfirm({ kind: 'logout' })}
+        />
+        <MailList
+          title={title}
+          list={s.list}
+          booting={s.status === 'idle' || s.status === 'loading'}
+          error={s.status === 'error' || s.list?.status === 'error'}
+          labels={labels}
+          leadOf={leadOf}
+          selectedId={threadId}
+          checked={mv.checked}
+          touch={touch}
+          acts={acts}
+          user={user}
+          query={route.name === 'search' ? route.q : ''}
+          chip={mv.chip}
+          date={mv.date}
+          sort={mv.sort}
+          refreshing={refreshing}
+          onRetry={() => (s.status === 'error' ? setBoot((b) => b + 1) : void store.retryList())}
+          onQuery={onQuery}
+          onChip={mv.setChip}
+          onDate={mv.setDate}
+          onSort={() => mv.setSort((d) => (d === 'desc' ? 'asc' : 'desc'))}
+          onRefresh={() => void refresh()}
+          onOpen={openThread}
+          onMore={() => void store.loadMore()}
+          onCheck={(id, range) => mv.toggleCheck(id, order, range)}
+          onCheckAll={() => mv.toggleAll(order)}
+          onClearChecks={mv.clearChecks}
+          onAct={onAct}
+          onMenu={(threadId, at) => setRowMenu({ threadId, at })}
+          onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
+          onOpenNav={() => setNavOpen(true)}
+        />
+        <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} />
+      </div>
+      {rowMenu && menuItem && (
+        <RowMenu
+          item={menuItem}
+          labels={labels}
+          acts={acts}
+          touch={touch}
+          at={rowMenu.at}
+          onClose={() => setRowMenu(null)}
+          onOpen={openThread}
+          onSelect={(id) => mv.toggleCheck(id, order, false)}
+          onAct={onAct}
+          onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
+        />
+      )}
+      <div className="toast-wrap" role="status" aria-live="polite">
+        {toast && (
+          <div className="toast">
+            <span className="toast-msg">{toast.msg}</span>
+            <button type="button" onClick={() => { toast.action?.run(); dismiss(); }}>
+              {toast.action?.label ?? t.toast.ok}
+            </button>
+          </div>
+        )}
+      </div>
+      {confirm?.kind === 'logout' && (
+        <ConfirmModal icon="logout" title={t.logout.title} text={t.logout.text} cancel={t.logout.cancel} confirm={t.logout.confirm} onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); onLogout(); }} />
+      )}
+      {confirm?.kind === 'destroy' && (
+        <ConfirmModal icon="trash2" title={t.destroy.title(confirm.ids.length)} text={t.destroy.text} cancel={t.destroy.cancel} confirm={t.destroy.confirm} onCancel={() => setConfirm(null)} onConfirm={() => void destroy(confirm.ids)} />
+      )}
+    </div>
+  );
+}

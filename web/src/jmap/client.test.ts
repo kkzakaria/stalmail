@@ -102,3 +102,15 @@ describe('result', () => {
     expect(s.seen.filter((x) => x.url.endsWith('/.well-known/jmap'))).toHaveLength(2);
   });
 });
+
+describe('download', () => {
+  it('remplit le gabarit downloadUrl (encodé) sur l’origine du webmail, avec le Bearer', async () => {
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : new Response('blob!')));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T']), fetch: s.fetch });
+    const blob = await c.download('B 1', 'a b.pdf', 'application/pdf');
+    expect(await blob.text()).toBe('blob!');
+    const call = s.seen.at(-1)!;
+    expect(call.url).toBe(`${ORIGIN}/jmap/download/acc1/B%201/a%20b.pdf?accept=application%2Fpdf`);
+    expect(call.auth).toBe('Bearer T');
+  });
+});

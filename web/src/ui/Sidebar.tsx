@@ -1,0 +1,162 @@
+// Barre latérale (portage de design/mail-views.jsx : Sidebar, NavLabels, ThemePicker, menu utilisateur).
+import { useEffect, useRef, useState } from 'react';
+import { FOLDERS, type Folder, type Route } from '../app/route';
+import type { Theme } from '../app/theme';
+import { useFocusTrap } from '../app/useFocusTrap';
+import type { Mailbox } from '../jmap/mail';
+import { t } from '../strings';
+import { Avatar, colorFor, type Label } from './bits';
+import { Icon } from './icons';
+
+const ICONS: Record<Folder, string> = { inbox: 'inbox', starred: 'star', sent: 'send', drafts: 'draft', archive: 'archive', junk: 'spam', trash: 'trash' };
+const NAV_LABELS_MAX = 5;
+
+export interface User { name: string; email: string }
+
+// Compteurs (écart n° 3) : conversations non lues en réception et en indésirables, nombre de brouillons.
+export function folderCount(f: Folder, mailboxes: Mailbox[]) {
+  const m = mailboxes.find((x) => x.role === f);
+  if (!m) return 0;
+  if (f === 'drafts') return m.totalEmails;
+  return f === 'inbox' || f === 'junk' ? m.unreadThreads : 0;
+}
+
+function UserMenu({ user, theme, onTheme, onClose, onLogout }: { user: User; theme: Theme; onTheme: (v: Theme) => void; onClose: () => void; onLogout: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFocusTrap(ref, onClose);
+  return (
+    <>
+      <div className="menu-scrim" onClick={onClose} />
+      <div ref={ref} tabIndex={-1} className="user-menu fade-in" role="dialog" aria-label={t.nav.accountMenu}>
+        <div className="um-acct">
+          <Avatar name={user.name} color={colorFor(user.email)} />
+          <div className="meta">
+            <b>{user.name}</b>
+            <span>{user.email}</span>
+          </div>
+        </div>
+        <div className="um-sep" />
+        <div className="theme-pick">
+          <div className="tp-label">{t.nav.theme}</div>
+          <div className="tp-options">
+            {(['light', 'dark'] as const).map((o) => (
+              <button key={o} type="button" className={'tp-opt' + (theme === o ? ' on' : '')} aria-pressed={theme === o} onClick={() => onTheme(o)}>
+                <span className="tp-swatch" data-theme={o}>
+                  <span className="tp-bar" />
+                  <span className="tp-dot" />
+                  <Icon name={o === 'light' ? 'sun' : 'moon'} size={15} className="tp-ico" />
+                </span>
+                <span className="tp-name">{t.nav[o]}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="um-sep" />
+        <button type="button" className="pop-item danger" onClick={onLogout}>
+          <Icon name="logout" size={16} className="ico" /> {t.nav.logout}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function NavLabels({ labels, active, onPick }: { labels: Label[]; active: string | null; onPick: (id: string) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const overflow = labels.length > NAV_LABELS_MAX;
+  let shown = expanded || !overflow ? labels : labels.slice(0, NAV_LABELS_MAX);
+  if (!expanded && active && !shown.some((l) => l.id === active)) {
+    const a = labels.find((l) => l.id === active);
+    if (a) shown = [...shown, a]; // l'étiquette ouverte reste visible
+  }
+  const hidden = labels.length - shown.length;
+  return (
+    <>
+      {shown.map((l) => (
+        <button key={l.id} type="button" className={'nav-item' + (active === l.id ? ' active' : '')} aria-current={active === l.id ? 'page' : undefined} onClick={() => onPick(l.id)}>
+          <span className="dot" style={{ background: l.color }} />
+          <span className="txt">{l.name}</span>
+        </button>
+      ))}
+      {overflow && (expanded || hidden > 0) && (
+        <button type="button" className="nav-item nav-more" aria-expanded={expanded} onClick={() => setExpanded((e) => !e)}>
+          <Icon name={expanded ? 'chevUp' : 'chevDown'} size={15} className="ico" />
+          <span className="txt">{expanded ? t.nav.less : t.nav.more(hidden)}</span>
+        </button>
+      )}
+    </>
+  );
+}
+
+export function Sidebar({ user, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout }: {
+  user: User;
+  mailboxes: Mailbox[];
+  labels: Label[];
+  route: Route;
+  open: boolean;
+  loading: boolean;
+  theme: Theme;
+  onTheme: (v: Theme) => void;
+  onNavigate: (r: Route) => void;
+  onClose: () => void;
+  onLogout: () => void;
+}) {
+  const [menu, setMenu] = useState(false);
+  // Transition du tiroir activée après le premier rendu (sinon glissement parasite au chargement).
+  const [anim, setAnim] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setAnim(true), 80);
+    return () => clearTimeout(id);
+  }, []);
+  const folder = route.name === 'folder' ? route.folder : null;
+  const label = route.name === 'label' ? route.id : null;
+  return (
+    <>
+      <div className={'nav-scrim' + (open ? ' show' : '')} onClick={onClose} />
+      <aside className={'nav' + (open ? ' open' : '') + (anim ? ' nav-anim' : '')} aria-label={t.nav.label}>
+        <div className="account-wrap">
+          <button type="button" className={'account' + (menu ? ' open' : '')} aria-label={t.nav.accountMenu} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+            <Avatar name={user.name} color={colorFor(user.email)} />
+            <div className="meta">
+              <b>{user.name}</b>
+              <span>{user.email}</span>
+            </div>
+            <Icon name="chevDown" size={15} className={'acct-caret' + (menu ? ' up' : '')} />
+          </button>
+          {menu && (
+            <UserMenu
+              user={user}
+              theme={theme}
+              onTheme={onTheme}
+              onClose={() => setMenu(false)}
+              onLogout={() => {
+                setMenu(false);
+                onClose();
+                onLogout();
+              }}
+            />
+          )}
+        </div>
+        <div className="nav-scroll scroll">
+          <nav className="nav-section" aria-label={t.nav.folders}>
+            {FOLDERS.map((f) => {
+              const n = folderCount(f, mailboxes);
+              return (
+                <button key={f} type="button" className={'nav-item' + (folder === f ? ' active' : '')} aria-current={folder === f ? 'page' : undefined} onClick={() => onNavigate({ name: 'folder', folder: f })}>
+                  <Icon name={ICONS[f]} size={17} className="ico" />
+                  <span className="txt">{t.folders[f]}</span>
+                  {n > 0 && (loading ? <span className="sk sk-count" /> : <span className="count">{n}</span>)}
+                </button>
+              );
+            })}
+          </nav>
+          {labels.length > 0 && (
+            <nav className="nav-section" aria-label={t.nav.labels}>
+              <div className="label">{t.nav.labels}</div>
+              <NavLabels labels={labels} active={label} onPick={(id) => onNavigate({ name: 'label', id })} />
+            </nav>
+          )}
+        </div>
+      </aside>
+    </>
+  );
+}
