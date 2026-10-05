@@ -32,7 +32,7 @@ export function useSend(client: Client, store: Store, show: (msg: string, action
         else
           show(
             t.compose.sending(delay),
-            { label: t.toast.undo, run: () => void undoSend(client, roles, sent, d).then((id) => reopen(draftInit(d, id)), () => show(t.compose.tooLate)) },
+            { label: t.toast.undo, run: () => void undoSend(client, roles, sent, d).then((r) => reopen({ ...draftInit(d, r.id), unsaved: !r.saved }), () => show(t.compose.tooLate)) },
             delay * 1000,
           );
         return true;

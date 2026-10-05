@@ -124,6 +124,13 @@ describe('éditeur (contenu inséré dans la page elle-même)', () => {
     expect(h).not.toMatch(/<style|class=|position|z-index|inset/i);
     expect(h).toMatch(/color:\s*red/);
   });
+  it('positionnement caché derrière un commentaire CSS : retiré aussi (liste blanche)', () => {
+    const h = sanitizeEmailHtml('<div style="color:red;/**/position:fixed;/**/z-index:9;font-weight:bold;text-align:center">x</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
+    expect(h).not.toMatch(/position|z-index/i);
+    expect(h).toMatch(/color: red/);
+    expect(h).toMatch(/font-weight: bold/);
+    expect(h).toMatch(/text-align: center/);
+  });
   it('les classes de stalmail (citation, signature) restent', () => {
     const h = sanitizeEmailHtml('<div class="stalmail-quote composer">q</div><div class="cmp-sig">s</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
     expect(h).toBe('<div class="stalmail-quote">q</div><div class="cmp-sig">s</div>');

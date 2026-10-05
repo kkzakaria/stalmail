@@ -82,6 +82,7 @@ export function Composer(p: ComposerProps) {
     const set = (html: string) => {
       if (body.current) body.current.innerHTML = html;
       if (p.init.to) body.current?.focus();
+      if (p.init.unsaved) touch();
     };
     // Images intégrées d'un brouillon rouvert : corps verrouillé pendant le téléchargement, rempli une seule fois ensuite.
     // Échec : les images restent référencées en cid: et sont reprises telles quelles à l'enregistrement (keepInline).

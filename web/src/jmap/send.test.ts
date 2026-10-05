@@ -97,10 +97,17 @@ describe('envoi', () => {
 describe('annulation depuis le toast', () => {
   it('le brouillon remis en place garde ses Cci (réenregistré depuis le brouillon d’origine)', async () => {
     const c = fake({ 'EmailSubmission/set': () => ({ updated: { S: null } }), 'Email/set': (a) => (a.create ? { created: { d: { id: 'N' } } } : { updated: { E: null } }) });
-    expect(await undoSend(c, ROLES, { emailId: 'E', submissionId: 'S' }, D)).toBe('N');
+    expect(await undoSend(c, ROLES, { emailId: 'E', submissionId: 'S' }, D)).toEqual({ id: 'N', saved: true });
     const save = c.calls('Email/set')[1].args;
     expect(save.destroy).toEqual(['E']);
     expect(save.create.d.bcc).toEqual([{ email: 'c@x.fr' }]);
+  });
+});
+
+describe('annulation : réenregistrement refusé', () => {
+  it('l’éditeur rouvert devra réenregistrer (saved: false), sur le message remis en Brouillons', async () => {
+    const c = fake({ 'EmailSubmission/set': () => ({ updated: { S: null } }), 'Email/set': (a) => (a.create ? { notCreated: { d: { type: 'overQuota' } } } : { updated: { E: null } }) });
+    expect(await undoSend(c, ROLES, { emailId: 'E', submissionId: 'S' }, D)).toEqual({ id: 'E', saved: false });
   });
 });
 

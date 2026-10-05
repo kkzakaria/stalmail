@@ -32,6 +32,7 @@ export interface ComposeInit {
   inReplyTo: string[] | null;
   references: string[] | null;
   draftId?: string;
+  unsaved?: boolean; // le brouillon sur le serveur ne reflète pas ce contenu (Cci perdues) : à réenregistrer
 }
 
 const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:".]{2,}$/;
