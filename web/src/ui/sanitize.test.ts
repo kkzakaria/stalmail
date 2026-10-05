@@ -57,6 +57,20 @@ describe('images et liens (spec §7.2)', () => {
   });
 });
 
+describe('CSS non analysable : rejeté et compté', () => {
+  it.each([
+    `<div style="background-image:image-set('https://evil.example/a.png' 1x)">x</div>`,
+    '<div style="background:-webkit-image-set(&quot;https://evil.example/b.png&quot; 1x)">x</div>',
+    '<div style="background:\\75rl(https://evil.example/c.png)">x</div>',
+    '<style>p{background:url("https://evil.exa\\\nmple/f.png")}</style><p>x</p>',
+    '<style>@\\69mport "https://evil.example/e.css";</style><p>x</p>',
+  ])('%s', (html) => {
+    const r = clean(html);
+    expect(r.html).not.toMatch(/evil\.example/);
+    expect(r.blocked).toBeGreaterThan(0);
+  });
+});
+
 describe('linkify (mails texte)', () => {
   it('découpe texte et liens, sans la ponctuation finale', () =>
     expect(linkify('voir https://a.example/x, et http://b.example.')).toEqual([

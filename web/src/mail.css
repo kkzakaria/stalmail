@@ -2049,3 +2049,4 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .attach .fi { background: var(--accent); }
 .attach .attach-tx { min-width: 0; }
 .attach .attach-dl { margin-left: auto; flex: none; }
+.msg-error { margin: 10px 0 0; color: var(--danger, #c0392b); font-size: 13px; }

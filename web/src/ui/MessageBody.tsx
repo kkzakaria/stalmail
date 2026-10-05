@@ -30,9 +30,11 @@ function bodyOf(e: FullEmail) {
 }
 
 // Iframe : sandbox sans allow-scripts ; allow-same-origin pour mesurer la hauteur du contenu (écart n° 4).
-function EmailFrame({ html }: { html: string }) {
+function EmailFrame({ html, allowRemote }: { html: string; allowRemote: boolean }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const doc = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;color:#1f2937;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}</style></head><body>${html}</body></html>`;
+  // CSP en filet de sécurité, indépendante de l'analyse du CSS : rien de distant avant consentement.
+  const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:${allowRemote ? ' https:' : ''}`;
+  const doc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${csp}"><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;color:#1f2937;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}</style></head><body>${html}</body></html>`;
   useEffect(() => {
     const f = ref.current;
     if (!f) return;
@@ -61,42 +63,61 @@ function EmailFrame({ html }: { html: string }) {
 export function MessageBody({ email, download, allowRemote, onAllowRemote }: { email: FullEmail; download: Download; allowRemote: boolean; onAllowRemote: () => void }) {
   const body = useMemo(() => bodyOf(email), [email]);
   const [full, setFull] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const [cids, setCids] = useState<Record<string, string>>({});
-  const inline = useMemo(() => email.attachments.filter((a) => a.cid && a.blobId), [email]);
   const files = useMemo(() => email.attachments.filter((a) => a.blobId && a.disposition !== 'inline'), [email]);
 
   // Images cid: (spec §7.2) : blobs téléchargés avec le Bearer, révoqués au démontage.
   useEffect(() => {
+    const inline = email.attachments.filter((a) => a.cid && a.blobId);
     if (!body.html || !inline.length) return;
     let alive = true;
     const urls: string[] = [];
-    void Promise.all(
+    void Promise.allSettled(
       inline.map(async (a) => {
         const u = URL.createObjectURL(await download(a.blobId!, a.name ?? 'image', a.type));
+        if (!alive) {
+          URL.revokeObjectURL(u);
+          return [] as const;
+        }
         urls.push(u);
         return [a.cid!.replace(/^<|>$/g, ''), u] as const;
       }),
-    )
-      .then((pairs) => alive && setCids(Object.fromEntries(pairs)))
-      .catch(() => undefined);
+    ).then((rs) => {
+      if (alive) setCids(Object.fromEntries(rs.flatMap((r) => (r.status === 'fulfilled' && r.value.length ? [r.value] : []))));
+    });
     return () => {
       alive = false;
       urls.forEach((u) => URL.revokeObjectURL(u));
     };
-  }, [email.id, body.html, inline, download]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- clé sur email.id : l'identité de l'objet change sans que les pièces changent
+  }, [email.id, body.html, download]);
 
   const source = full ?? body.text;
   const clean = useMemo(() => (body.html ? sanitizeEmailHtml(source, { allowRemote, cid: (id) => cids[id] }) : null), [body.html, source, allowRemote, cids]);
 
   const showAll = async () => {
-    const texts = await Promise.all(body.parts.map(async (p) => (p.blobId ? (await download(p.blobId, 'message', p.type)).text() : '')));
-    setFull(texts.join(body.html ? '' : '\n'));
+    try {
+      const texts = await Promise.all(body.parts.map(async (p) => (p.blobId ? (await download(p.blobId, 'message', p.type)).text() : '')));
+      setFull(texts.join(body.html ? '' : '\n'));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
   };
+  const save = (blobId: string, name: string, type: string) =>
+    download(blobId, name, type).then(
+      (b) => {
+        saveBlob(b, name);
+        setFailed(false);
+      },
+      () => setFailed(true),
+    );
 
   return (
     <>
       {clean ? (
-        <EmailFrame html={clean.html} />
+        <EmailFrame html={clean.html} allowRemote={allowRemote} />
       ) : (
         <div className="msg-text">{linkify(source).map((c, i) => ('href' in c ? <a key={i} href={c.href} target="_blank" rel="noopener noreferrer">{c.href}</a> : c.text))}</div>
       )}
@@ -110,6 +131,7 @@ export function MessageBody({ email, download, allowRemote, onAllowRemote }: { e
           {t.reader.showAll}
         </button>
       )}
+      {failed && <p className="msg-error" role="alert">{t.reader.downloadFailed}</p>}
       {files.length > 0 && (
         <div className="attach-row" aria-label={t.reader.attachments}>
           {files.map((a) => {
@@ -122,7 +144,7 @@ export function MessageBody({ email, download, allowRemote, onAllowRemote }: { e
                   <div className="fn">{name}</div>
                   <div className="fs">{formatSize(a.size)}</div>
                 </div>
-                <button type="button" className="icon-btn sm attach-dl" aria-label={t.reader.download(name)} onClick={() => void download(a.blobId!, name, a.type).then((b) => saveBlob(b, name))}>
+                <button type="button" className="icon-btn sm attach-dl" aria-label={t.reader.download(name)} onClick={() => void save(a.blobId!, name, a.type)}>
                   <Icon name="download" size={16} />
                 </button>
               </div>

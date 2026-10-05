@@ -5,13 +5,13 @@ export interface SanitizeOptions { allowRemote: boolean; cid: (contentId: string
 export interface Sanitized { html: string; blocked: number }
 
 const REMOTE = /^(https?:)?\/\//i;
-const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
+const CSS_URL = /url\(\s*(['"]?)([\s\S]*?)\1\s*\)/gi;
 const FORBID = ['form', 'input', 'button', 'select', 'textarea', 'base', 'meta', 'link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'svg', 'math'];
 
 export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitized {
   let blocked = 0;
   const purify = DOMPurify(window); // instance dédiée : les hooks ne fuient pas d'un mail à l'autre
-  const css = (s: string) =>
+  const rewrite = (s: string) =>
     s
       .replace(/@import[^;]*;?/gi, () => {
         blocked++;
@@ -27,13 +27,26 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitize
         blocked++;
         return 'none';
       });
+  // Ce que les regex ne savent pas analyser (échappements, image-set, @import résiduel) est rejeté en bloc.
+  const css = (s: string) => {
+    const r = rewrite(s);
+    if (/\\|image-set\(|@import/i.test(r)) {
+      blocked++;
+      return '';
+    }
+    return r;
+  };
   purify.addHook('uponSanitizeElement', (node, data) => {
     if (data.tagName === 'style' && node.textContent) node.textContent = css(node.textContent);
   });
   purify.addHook('afterSanitizeAttributes', (node) => {
     const el = node as Element;
     const style = el.getAttribute('style');
-    if (style) el.setAttribute('style', css(style));
+    if (style) {
+      const c = css(style);
+      if (c) el.setAttribute('style', c);
+      else el.removeAttribute('style');
+    }
     if (el.tagName === 'A') {
       el.setAttribute('target', '_blank');
       el.setAttribute('rel', 'noopener noreferrer');
