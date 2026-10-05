@@ -16,7 +16,7 @@ export function Inbox({ store, client, onLogout }: { store: Store; client: Clien
     let cancelled = false;
     // Push seulement une fois la session chargée (sinon l'URL est vide) ; « Réessayer » relance aussi le push.
     loadRef.current = () =>
-      store.load().then(async () => { await store.showList(INBOX);
+      store.load().then(async () => { if (store.getState().status === 'ready') await store.showList(INBOX);
         if (push || cancelled || !client.session()) return;
         push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
       });

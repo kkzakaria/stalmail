@@ -221,3 +221,64 @@ describe('store', () => {
     expect(s.getState()).toMatchObject({ status: 'idle', list: null, mailboxes: [] });
   });
 });
+
+// Retient la première requête dont la méthode est « method » jusqu’à l’appel de la fonction renvoyée.
+function holdMethod(srv: ReturnType<typeof fakeServer>) {
+  const holds = new Map<string, Promise<void>>();
+  return {
+    client: { request: (calls: Invocation[]) => (holds.get(calls[0][0]) ?? Promise.resolve()).then(() => srv.request(calls)) },
+    hold(method: string) {
+      let open!: () => void;
+      holds.set(method, new Promise<void>((r) => (open = r)));
+      return () => {
+        holds.delete(method);
+        open();
+      };
+    },
+  };
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe('store : concurrence', () => {
+  it('une action de l’ancienne session ne décompte pas les actions de la nouvelle', async () => {
+    const srv = fakeServer([item(1), item(2)]);
+    const h = holdMethod(srv);
+    const s = createStore(h.client);
+    await s.load();
+    await s.showList(folder('inbox'));
+    const release1 = h.hold('Email/get');
+    const old = s.act({ type: 'flag', on: true }, ['t1']);
+    s.reset();
+    await s.load();
+    await s.showList(folder('inbox'));
+    const release2 = h.hold('Email/get');
+    const fresh = s.act({ type: 'flag', on: true }, ['t2']);
+    release1();
+    await old;
+    await s.sync();
+    expect(srv.calls('Email/changes')).toHaveLength(0); // l’action de la nouvelle session est toujours en cours
+    release2();
+    await fresh;
+  });
+
+  it('une synchronisation en vol ne réaffiche pas une ligne retirée par une action en cours', async () => {
+    const srv = fakeServer([item(1), item(2)]);
+    const h = holdMethod(srv);
+    const s = createStore(h.client);
+    await s.load();
+    await s.showList(folder('inbox'));
+    srv.bump();
+    const releaseSync = h.hold('Mailbox/changes');
+    const syncing = s.sync();
+    const releaseSet = h.hold('Email/set');
+    const done = s.act({ type: 'trash' }, ['t2']);
+    await tick();
+    expect(threads(s)).toEqual(['t1']);
+    releaseSync();
+    await tick();
+    expect(threads(s)).toEqual(['t1']); // pas de rechargement avant la fin de l’action
+    releaseSet();
+    await done;
+    await syncing;
+  });
+});

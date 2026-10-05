@@ -245,8 +245,10 @@ export function createStore(client: Pick<Client, 'request'>) {
       }
       throw e;
     } finally {
-      pending = Math.max(0, pending - 1);
-      if (g === gen) void sync();
+      if (g === gen) {
+        pending--; // une action d'une session précédente a été remise à zéro par reset()
+        void sync();
+      }
     }
   }
 
@@ -271,13 +273,14 @@ export function createStore(client: Pick<Client, 'request'>) {
       const calls: Invocation[] = [['Mailbox/changes', { sinceState: states.Mailbox, maxChanges: 500 }, 'mc']];
       if (states.Email) calls.push(['Email/changes', { sinceState: states.Email, maxChanges: 500 }, 'ec']);
       const r = await client.request(calls);
+      if (pending > 0) return; // une action a démarré pendant la requête : son état optimiste ne doit pas être écrasé
       const mc = result<Changes>(r, 'mc');
       const ec = states.Email ? result<Changes>(r, 'ec') : null;
       const changed = (c: Changes | null) => !!c && c.created.length + c.updated.length + c.destroyed.length > 0;
       let mailboxState = mc.newState;
       if (changed(mc)) {
         const mb = await loadMailboxes();
-        if (g !== gen) return;
+        if (g !== gen || pending > 0) return;
         mailboxState = mb.state;
         set({ mailboxes: mb.list });
       }
