@@ -82,7 +82,17 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
     return (await res.json()).methodResponses;
   }
 
-  return { loadSession, request, authed, session: () => session,
+  // Pieces jointes, images cid:, source du message (spec §7.2) : gabarit downloadUrl, avec le Bearer.
+  async function download(blobId: string, name: string, type: string): Promise<Blob> {
+    const s = session ?? (await loadSession());
+    const fill: Record<string, string> = { accountId: s.accountId, blobId, name, type };
+    const url = s.downloadUrl.replace(/\{(accountId|blobId|name|type)\}/g, (_, k: string) => encodeURIComponent(fill[k]));
+    const res = await authed(url);
+    if (!res.ok) throw new JmapError('download', `HTTP ${res.status}`);
+    return res.blob();
+  }
+
+  return { loadSession, request, authed, download, session: () => session,
     reset() {
       gen++;
       session = null;
