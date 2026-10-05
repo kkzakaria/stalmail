@@ -138,7 +138,7 @@ describe('images intégrées', () => {
   it('data: non image ou mal formée : retirée sans téléversement ni erreur', async () => {
     const ups: Blob[] = [];
     const inline = inliner(async (b) => (ups.push(b), { blobId: 'B', type: b.type }));
-    const r = await inline('<img src="data:text/html,<b>x</b>"><img src="data:image/png;base64,%%%">');
+    const r = await inline('<img src="data:text/html,<b>x</b>"><img src="data:image/png;base64,%%%"><img src="data:image/svg+xml,<svg/>">');
     expect(ups).toHaveLength(0);
     expect(r.inline).toHaveLength(0);
     expect(r.html).not.toContain('data:');

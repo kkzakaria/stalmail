@@ -122,10 +122,12 @@ function dataUrlToBlob(url: string): Blob {
   }
   return new Blob([decodeURIComponent(data)], { type });
 }
+// Formats affichés par tous les clients ; SVG exclu (inoffensif dans <img>, mais mal pris en charge et détournable).
+const INLINE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const imageBlob = (src: string): Blob | null => {
   try {
     const b = dataUrlToBlob(src);
-    return /^image\//i.test(b.type) ? b : null;
+    return INLINE_TYPES.includes(b.type.toLowerCase()) ? b : null;
   } catch {
     return null; // data: mal formée
   }
