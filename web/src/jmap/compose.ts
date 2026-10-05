@@ -28,6 +28,7 @@ export interface ComposeInit {
   subject: string;
   html: string;
   attachments: Attachment[];
+  inline: Inline[]; // images intégrées d'un brouillon rouvert (cid → blob), rechargées par l'éditeur
   inReplyTo: string[] | null;
   references: string[] | null;
   draftId?: string;
@@ -171,7 +172,7 @@ export function replyDraft(e: FullEmail, mode: 'reply' | 'replyAll', text: strin
 
 export function replyInit(e: FullEmail, mode: 'reply' | 'replyAll', text: string, me: string, date: string): ComposeInit {
   const { to, cc } = replyRecipients(e, mode, me);
-  return { to: formatRecipients(to), cc: formatRecipients(cc), bcc: '', subject: replySubject(e.subject, mode), html: textToHtml(text) + quoteOf(e, mode, date).html, attachments: [], ...threadHeaders(e) };
+  return { to: formatRecipients(to), cc: formatRecipients(cc), bcc: '', subject: replySubject(e.subject, mode), html: textToHtml(text) + quoteOf(e, mode, date).html, attachments: [], inline: [], ...threadHeaders(e) };
 }
 
 const fileAttachments = (e: FullEmail): Attachment[] =>
@@ -180,11 +181,11 @@ const fileAttachments = (e: FullEmail): Attachment[] =>
     .map((a) => ({ blobId: a.blobId!, name: a.name ?? 'piece-jointe', type: a.type, size: a.size }));
 
 export function forwardInit(e: FullEmail, date: string): ComposeInit {
-  return { to: '', cc: '', bcc: '', subject: replySubject(e.subject, 'forward'), html: quoteOf(e, 'forward', date).html, attachments: fileAttachments(e), inReplyTo: null, references: null };
+  return { to: '', cc: '', bcc: '', subject: replySubject(e.subject, 'forward'), html: quoteOf(e, 'forward', date).html, attachments: fileAttachments(e), inline: [], inReplyTo: null, references: null };
 }
 
 export function draftInit(d: Draft, draftId?: string): ComposeInit {
-  return { to: formatRecipients(d.to), cc: formatRecipients(d.cc), bcc: formatRecipients(d.bcc), subject: d.subject, html: d.html, attachments: d.attachments, inReplyTo: d.inReplyTo, references: d.references, draftId };
+  return { to: formatRecipients(d.to), cc: formatRecipients(d.cc), bcc: formatRecipients(d.bcc), subject: d.subject, html: d.html, attachments: d.attachments, inline: d.inline, inReplyTo: d.inReplyTo, references: d.references, draftId };
 }
 
 // Brouillon existant rouvert dans l'éditeur (écart n° 6).
@@ -199,6 +200,7 @@ export function emailInit(e: FullEmail): ComposeInit {
     subject: e.subject ?? '',
     html,
     attachments: fileAttachments(e),
+    inline: e.attachments.filter((a) => a.cid && a.blobId).map((a) => ({ blobId: a.blobId!, type: a.type, cid: a.cid!.replace(/^<|>$/g, '') })),
     inReplyTo: e.inReplyTo,
     references: e.references,
     draftId: e.id,

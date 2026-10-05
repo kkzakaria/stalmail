@@ -85,6 +85,13 @@ describe('linkify (mails texte)', () => {
     ]));
 });
 
+describe('cid résolu en data:', () => {
+  it('l’URL data: renvoyée par cid est conservée', () => {
+    const h = sanitizeEmailHtml('<img alt="a" src="cid:logo@x">', { allowRemote: false, cid: () => 'data:image/png;base64,AAAA' }).html;
+    expect(h).toContain('src="data:image/png;base64,AAAA"');
+  });
+});
+
 describe('http:// après consentement, cid: encodés', () => {
   it('allowRemote : http:// et //hôte réécrits en https://, y compris en CSS', () => {
     const d = dom(clean('<img alt="1" src="http://cdn.example/a.png"><img alt="2" src="//cdn.example/b.png"><div style="background:url(http://cdn.example/c.png)">x</div>', true).html);

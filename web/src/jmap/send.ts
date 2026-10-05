@@ -92,7 +92,6 @@ function dataUrlToBlob(url: string): Blob {
 }
 
 // Images collées ou insérées (data:) → pièces intégrées cid: (spec §7.3), téléversées une seule fois par éditeur.
-// ponytail: les images cid: d'un brouillon rouvert sont perdues (l'assainissement retire leur src) ; à traiter si l'usage le demande.
 export function inliner(upload: (b: Blob) => Promise<{ blobId: string; type: string }>) {
   const cache = new Map<string, Inline>();
   return async (html: string): Promise<{ html: string; inline: Inline[] }> => {

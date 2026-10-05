@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildEmail,
+  draftInit,
   emailInit,
   envelopeFor,
   formatRecipients,
@@ -140,6 +141,12 @@ describe('initialisations', () => {
   });
   it('emailInit : brouillon rouvert (destinataires formatés, Cci, identifiant)', () => {
     const init = emailInit(email({ bcc: [{ email: 'secret@x.fr' }], htmlBody: [{ partId: '1', blobId: 'b', size: 1, name: null, type: 'text/html', charset: null, disposition: null, cid: null }], bodyValues: { '1': { value: '<p>x</p>', isTruncated: false } } }));
-    expect(init).toMatchObject({ to: `${ME}, Carla <carla@x.fr>`, cc: 'dan@x.fr', bcc: 'secret@x.fr', html: '<p>x</p>', draftId: 'e1' });
+    expect(init).toMatchObject({ to: `${ME}, Carla <carla@x.fr>`, cc: 'dan@x.fr', bcc: 'secret@x.fr', html: '<p>x</p>', draftId: 'e1', inline: [] });
+  });
+  it('emailInit : images intégrées (cid sans <>) reprises ; draftInit garde d.inline', () => {
+    const att = { partId: null, blobId: 'B1', size: 5, name: null, type: 'image/png', charset: null, disposition: 'inline', cid: '<logo@x>' };
+    expect(emailInit(email({ attachments: [att] })).inline).toEqual([{ blobId: 'B1', type: 'image/png', cid: 'logo@x' }]);
+    const inline = [{ blobId: 'B2', type: 'image/png', cid: 'c2' }];
+    expect(draftInit({ ...replyDraft(email({}), 'reply', 't', { email: ME }, ME, 'd'), inline }, 'id').inline).toEqual(inline);
   });
 });

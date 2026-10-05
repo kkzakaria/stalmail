@@ -49,7 +49,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const send = useSend(client, store, show, openCompose);
   // Un cache d'images intégrées par éditeur ouvert.
   const inline = useMemo(() => inliner(client.upload), [client, compose?.key]); // eslint-disable-line react-hooks/exhaustive-deps
-  const newMessage = useCallback(() => openCompose({ to: '', cc: '', bcc: '', subject: '', html: '', attachments: [], inReplyTo: null, references: null }), [openCompose]);
+  const newMessage = useCallback(() => openCompose({ to: '', cc: '', bcc: '', subject: '', html: '', attachments: [], inline: [], inReplyTo: null, references: null }), [openCompose]);
   const view = viewOf(route);
   const viewKey = view ? JSON.stringify(view) : '';
   const threadId = threadOf(route);
@@ -306,6 +306,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             ensureIdentity={ensureIdentity}
             maxUpload={client.session()?.maxSizeUpload ?? 50_000_000}
             upload={client.upload}
+            download={client.download}
             inline={inline}
             saveDraft={(d, previousId) => saveDraft(client, rolesOf(s.mailboxes), d, previousId)}
             deleteDraft={(id) => deleteDraft(client, id)}

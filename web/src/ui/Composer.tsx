@@ -7,6 +7,7 @@ import { htmlToText, parseRecipients, type Attachment, type ComposeInit, type Dr
 import { fromOf, type Identity } from '../jmap/send';
 import { t } from '../strings';
 import { Icon } from './icons';
+import type { Download } from './MessageBody';
 import { sanitizeEmailHtml } from './sanitize';
 
 const EMOJIS = ['😊', '😄', '😉', '🙏', '👍', '👌', '🔥', '✨', '🎉', '✅', '❤️', '🙌', '📎', '📅', '📧', '🚀', '🙃', '😅', '👀', '💡'];
@@ -21,11 +22,20 @@ const ALIGNS = [
 const clean = (html: string) => sanitizeEmailHtml(html, { allowRemote: false, cid: () => undefined }).html;
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+const readDataUrl = (f: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(f);
+  });
+
 export interface ComposerProps {
   init: ComposeInit;
   identity: Identity | null;
   ensureIdentity: () => Promise<Identity | null>;
   maxUpload: number;
+  download: Download;
   upload: (b: Blob) => Promise<{ blobId: string; type: string; size: number }>;
   inline: (html: string) => Promise<{ html: string; inline: Inline[] }>;
   saveDraft: (d: Draft, previousId?: string) => Promise<string>;
@@ -59,6 +69,7 @@ export function Composer(p: ComposerProps) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const closed = useRef(false);
   const dirty = useRef(false);
+  const failedSave = useRef(false); // une seule alerte par série d'échecs d'enregistrement
   // Les enregistrements différés lisent toujours l'état et les props courants (pas ceux du rendu qui les a programmés).
   const latest = useRef({ to, cc, bcc, subject, attachments });
   latest.current = { to, cc, bcc, subject, attachments };
@@ -68,7 +79,20 @@ export function Composer(p: ComposerProps) {
   useEffect(() => {
     if (body.current) body.current.innerHTML = clean(p.init.html);
     if (p.init.to) body.current?.focus();
-    return () => clearTimeout(timer.current);
+    // Images intégrées d'un brouillon rouvert : téléchargées puis réinsérées en data: (le cid: est retiré par l'assainissement).
+    let off = false;
+    if (p.init.inline.length)
+      void Promise.all(p.init.inline.map(async (i) => [i.cid, await readDataUrl(await p.download(i.blobId, 'image', i.type))] as const)).then(
+        (list) => {
+          const map = new Map(list);
+          if (!off && body.current) body.current.innerHTML = sanitizeEmailHtml(p.init.html, { allowRemote: false, cid: (id) => map.get(id) }).html;
+        },
+        () => p.onError(t.compose.imagesFailed),
+      );
+    return () => {
+      off = true;
+      clearTimeout(timer.current);
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const recipients = () => {
@@ -111,10 +135,15 @@ export function Composer(p: ComposerProps) {
       dirty.current = false;
       try {
         const d = await draft();
-        if (d) draftId.current = await props.current.saveDraft(d, draftId.current);
+        if (d) {
+          draftId.current = await props.current.saveDraft(d, draftId.current);
+          failedSave.current = false;
+        }
         else dirty.current = true; // identité introuvable : nouvel essai à la prochaine modification
       } catch {
         dirty.current = true;
+        if (!failedSave.current) props.current.onError(t.compose.draftFailed);
+        failedSave.current = true;
       }
     });
     return queue.current;
@@ -130,6 +159,8 @@ export function Composer(p: ComposerProps) {
     clearTimeout(timer.current);
     if (dirty.current) await save();
     await queue.current;
+    // Fermer avec une modification non enregistrée : l'éditeur reste ouvert, l'erreur est signalée.
+    if (dirty.current && !isEmpty()) return;
     closed.current = true;
     props.current.onClose(!!draftId.current);
   }
@@ -152,11 +183,17 @@ export function Composer(p: ComposerProps) {
     setSending(true);
     clearTimeout(timer.current);
     closed.current = true; // plus d'enregistrement automatique pendant l'envoi
-    await queue.current;
-    const d = await draft();
-    if (d && (await props.current.onSend(d, draftId.current))) return props.current.onClose(false);
-    // Échec : l'ancien brouillon a pu être détruit ; on réenregistre depuis l'éditeur, resté ouvert.
-    draftId.current = undefined;
+    let ok = false;
+    try {
+      await queue.current;
+      const d = await draft();
+      if (d) ok = await props.current.onSend(d, draftId.current);
+      else props.current.onError(t.compose.sendFailed);
+    } catch {
+      props.current.onError(t.compose.sendFailed);
+    }
+    if (ok) return props.current.onClose(false);
+    // Échec : l'éditeur reste ouvert ; saveDraft tolère un ancien brouillon disparu, on garde l'identifiant.
     closed.current = false;
     setSending(false);
     touch();
@@ -192,14 +229,6 @@ export function Composer(p: ComposerProps) {
     const url = window.prompt(t.compose.linkPrompt, 'https://');
     if (url && /^(https?:|mailto:)/i.test(url)) exec('createLink', url);
   }
-
-  const readDataUrl = (f: Blob) =>
-    new Promise<string>((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result));
-      r.onerror = () => reject(r.error);
-      r.readAsDataURL(f);
-    });
 
   async function onPickImage(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
