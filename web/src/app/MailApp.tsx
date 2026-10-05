@@ -54,6 +54,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const [canSend, setCanSend] = useState(true); // faux sur une boîte partagée sans identité d'envoi
   const canSendRef = useRef(true);
   canSendRef.current = canSend;
+  const identityRef = useRef<Identity | null>(null);
+  identityRef.current = identity;
   const identityLoad = useRef<Promise<Identity | null> | null>(null);
   const composeOpen = useRef(false);
   composeOpen.current = !!compose;
@@ -77,6 +79,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const acts = viewActions(route);
   const session = client.session();
   const username = session?.username ?? '';
+  const renderAccount = session?.accountId;
   const account = session?.accounts.find((a) => a.id === session.accountId);
   const shared = !!session && session.accountId !== session.primaryAccountId;
   // Nom affiché : celui du profil s'il est renseigné, sinon la partie locale de l'adresse (écart n° 7 du plan 4a).
@@ -164,6 +167,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   // Changer de compte (comptes de groupe, boîtes partagées) : tout est rechargé pour ce compte.
   const switchAccount = (a: JmapAccount) => {
     if (composeOpen.current) return show(t.compose.alreadyOpen);
+    mv.clearChecks(); // les ids de fils se recoupent d'un compte à l'autre
+    setRowMenu(null);
     client.setAccount(a.id);
     rememberAccount(a.id);
     store.reset();
@@ -183,8 +188,11 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
 
   // Profil et signature : enregistrés sur le serveur, l'identité locale suit (expéditeur, signature de l'éditeur).
   const saveIdentity = async (patch: IdentityPatch) => {
+    // Appel tardif d'un ancien compte (fermeture de l'éditeur de signature) : ignoré, les ids se recoupent.
+    const acct = client.session()?.accountId;
+    if (renderAccount !== acct) return false;
     const i = identity ?? (await ensureIdentity());
-    if (!i) return false;
+    if (!i || client.session()?.accountId !== acct || (identityRef.current && i.id !== identityRef.current.id)) return false;
     try {
       await updateIdentity(client, i.id, patch);
       setIdentity((cur) => (cur && cur.id === i.id ? { ...cur, ...patch } : cur));
@@ -280,8 +288,11 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const openDraft = async (threadId: string) => {
     const row = s.list?.items.find((i) => i.threadId === threadId);
     if (!row) return;
+    const acct = client.session()?.accountId;
     try {
-      openCompose(emailInit(await loadEmail(client, row.id)));
+      const init = emailInit(await loadEmail(client, row.id));
+      if (client.session()?.accountId !== acct) return; // compte changé pendant le chargement
+      openCompose(init);
     } catch {
       show(t.toast.failed);
     }
@@ -443,7 +454,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
               onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
               onOpenNav={() => setNavOpen(true)}
             />
-            <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={username} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} />
+            <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} />
           </>
         )}
         {compose ? (
