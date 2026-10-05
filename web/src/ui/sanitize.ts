@@ -1,0 +1,77 @@
+// Assainissement du HTML des mails (spec §7.2) : DOMPurify, ressources distantes bloquées, liens externes.
+import DOMPurify from 'dompurify';
+
+export interface SanitizeOptions { allowRemote: boolean; cid: (contentId: string) => string | undefined }
+export interface Sanitized { html: string; blocked: number }
+
+const REMOTE = /^(https?:)?\/\//i;
+const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
+const FORBID = ['form', 'input', 'button', 'select', 'textarea', 'base', 'meta', 'link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'svg', 'math'];
+
+export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitized {
+  let blocked = 0;
+  const purify = DOMPurify(window); // instance dédiée : les hooks ne fuient pas d'un mail à l'autre
+  const css = (s: string) =>
+    s
+      .replace(/@import[^;]*;?/gi, () => {
+        blocked++;
+        return '';
+      })
+      .replace(CSS_URL, (m, _q: string, url: string) => {
+        if (/^data:image\//i.test(url)) return m;
+        if (/^cid:/i.test(url)) {
+          const u = opts.cid(url.slice(4));
+          return u ? `url("${u}")` : 'none';
+        }
+        if (REMOTE.test(url) && opts.allowRemote) return m;
+        blocked++;
+        return 'none';
+      });
+  purify.addHook('uponSanitizeElement', (node, data) => {
+    if (data.tagName === 'style' && node.textContent) node.textContent = css(node.textContent);
+  });
+  purify.addHook('afterSanitizeAttributes', (node) => {
+    const el = node as Element;
+    const style = el.getAttribute('style');
+    if (style) el.setAttribute('style', css(style));
+    if (el.tagName === 'A') {
+      el.setAttribute('target', '_blank');
+      el.setAttribute('rel', 'noopener noreferrer');
+    }
+    el.removeAttribute('srcset');
+    for (const attr of ['src', 'background', 'poster']) {
+      const v = el.getAttribute(attr);
+      if (v === null) continue;
+      if (/^cid:/i.test(v)) {
+        const u = opts.cid(v.slice(4).replace(/^<|>$/g, ''));
+        if (u) el.setAttribute(attr, u);
+        else el.removeAttribute(attr);
+      } else if (REMOTE.test(v)) {
+        if (!opts.allowRemote) {
+          el.removeAttribute(attr);
+          blocked++;
+        }
+      } else if (!/^data:image\//i.test(v)) {
+        el.removeAttribute(attr); // chemins relatifs et autres schémas : rien à charger
+      }
+    }
+  });
+  const clean = purify.sanitize(html, { FORBID_TAGS: FORBID, FORBID_ATTR: ['srcset', 'action', 'formaction'], ADD_TAGS: ['style'], FORCE_BODY: true });
+  return { html: clean, blocked };
+}
+
+export type Chunk = { text: string } | { href: string };
+const URL_RE = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]]/gi;
+
+export function linkify(text: string): Chunk[] {
+  const out: Chunk[] = [];
+  let last = 0;
+  for (const m of text.matchAll(URL_RE)) {
+    const i = m.index ?? 0;
+    if (i > last) out.push({ text: text.slice(last, i) });
+    out.push({ href: m[0] });
+    last = i + m[0].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
+}
