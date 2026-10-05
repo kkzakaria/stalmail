@@ -5,6 +5,17 @@ export interface SanitizeOptions { allowRemote: boolean; cid: (contentId: string
 export interface Sanitized { html: string; blocked: number }
 
 const REMOTE = /^(https?:)?\/\//i;
+// Identifiant cid: sans <…>, décodé (« cid:logo%40x ») ; valeur brute si le décodage échoue.
+const cidOf = (ref: string) => {
+  const id = ref.slice(4).replace(/^<|>$/g, '');
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
+  }
+};
+// L'iframe n'autorise que https: après consentement : http:// et //hôte y sont réécrits.
+const toHttps = (u: string) => u.replace(/^(?:https?:)?\/\//i, 'https://');
 const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
 const FORBID = ['form', 'input', 'button', 'select', 'textarea', 'base', 'meta', 'link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'svg', 'math'];
 
@@ -20,10 +31,10 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitize
       .replace(CSS_URL, (m, _q: string, url: string) => {
         if (/^data:image\//i.test(url)) return m;
         if (/^cid:/i.test(url)) {
-          const u = opts.cid(url.slice(4));
+          const u = opts.cid(cidOf(url));
           return u ? `url("${u}")` : 'none';
         }
-        if (REMOTE.test(url) && opts.allowRemote) return m;
+        if (REMOTE.test(url) && opts.allowRemote) return /^https:/i.test(url) ? m : `url("${toHttps(url).replace(/["\\]/g, '')}")`;
         blocked++;
         return 'none';
       });
@@ -56,14 +67,14 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitize
       const v = el.getAttribute(attr);
       if (v === null) continue;
       if (/^cid:/i.test(v)) {
-        const u = opts.cid(v.slice(4).replace(/^<|>$/g, ''));
+        const u = opts.cid(cidOf(v));
         if (u) el.setAttribute(attr, u);
         else el.removeAttribute(attr);
       } else if (REMOTE.test(v)) {
         if (!opts.allowRemote) {
           el.removeAttribute(attr);
           blocked++;
-        }
+        } else el.setAttribute(attr, toHttps(v));
       } else if (!/^data:image\//i.test(v)) {
         el.removeAttribute(attr); // chemins relatifs et autres schémas : rien à charger
       }

@@ -82,3 +82,23 @@ describe('linkify (mails texte)', () => {
       { text: '.' },
     ]));
 });
+
+describe('http:// après consentement, cid: encodés', () => {
+  it('allowRemote : http:// et //hôte réécrits en https://, y compris en CSS', () => {
+    const d = dom(clean('<img alt="1" src="http://cdn.example/a.png"><img alt="2" src="//cdn.example/b.png"><div style="background:url(http://cdn.example/c.png)">x</div>', true).html);
+    expect(d.querySelector('img[alt="1"]')?.getAttribute('src')).toBe('https://cdn.example/a.png');
+    expect(d.querySelector('img[alt="2"]')?.getAttribute('src')).toBe('https://cdn.example/b.png');
+    expect(d.querySelector('div')?.getAttribute('style')).toContain('https://cdn.example/c.png');
+    expect(d.querySelector('div')?.getAttribute('style')).not.toContain('http://');
+  });
+  it('sans consentement : http:// retiré et compté', () => {
+    const r = clean('<img alt="1" src="http://cdn.example/a.png">');
+    expect(dom(r.html).querySelector('img')?.hasAttribute('src')).toBe(false);
+    expect(r.blocked).toBe(1);
+  });
+  it('cid: encodé en pourcentage, et url(cid:<…>) en CSS', () => {
+    expect(dom(clean('<img src="cid:logo%40x">').html).querySelector('img')?.getAttribute('src')).toBe('blob:https://m/logo');
+    expect(dom(clean('<div style="background:url(cid:<logo@x>)">x</div>').html).querySelector('div')?.getAttribute('style')).toContain('blob:https://m/logo');
+    expect(dom(clean('<img src="cid:%E0%A4%A">').html).querySelector('img')?.hasAttribute('src')).toBe(false);
+  });
+});

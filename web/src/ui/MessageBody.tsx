@@ -17,6 +17,16 @@ export function saveBlob(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+// Clé de la table cid : sans <…>, décodée comme dans l'assainisseur.
+function decodeCid(cid: string) {
+  const id = cid.replace(/^<|>$/g, '');
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
+  }
+}
+
 function bodyOf(e: FullEmail) {
   const html = e.htmlBody.some((p) => p.type === 'text/html');
   const parts = html ? e.htmlBody : e.textBody;
@@ -29,12 +39,16 @@ function bodyOf(e: FullEmail) {
   };
 }
 
+// Document de l'iframe : CSP en premier élément du head, filet de sécurité indépendant de l'analyse du CSS.
+export function frameDoc(html: string, allowRemote: boolean): string {
+  const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:${allowRemote ? ' https:' : ''}; form-action 'none'; base-uri 'none'`;
+  return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${csp}"><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;color:#1f2937;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}</style></head><body>${html}</body></html>`;
+}
+
 // Iframe : sandbox sans allow-scripts ; allow-same-origin pour mesurer la hauteur du contenu (écart n° 4).
 function EmailFrame({ html, allowRemote }: { html: string; allowRemote: boolean }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  // CSP en filet de sécurité, indépendante de l'analyse du CSS : rien de distant avant consentement.
-  const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:${allowRemote ? ' https:' : ''}`;
-  const doc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${csp}"><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;color:#1f2937;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}</style></head><body>${html}</body></html>`;
+  const doc = frameDoc(html, allowRemote);
   useEffect(() => {
     const f = ref.current;
     if (!f) return;
@@ -81,7 +95,7 @@ export function MessageBody({ email, download, allowRemote, onAllowRemote }: { e
           return [] as const;
         }
         urls.push(u);
-        return [a.cid!.replace(/^<|>$/g, ''), u] as const;
+        return [decodeCid(a.cid!), u] as const;
       }),
     ).then((rs) => {
       if (alive) setCids(Object.fromEntries(rs.flatMap((r) => (r.status === 'fulfilled' && r.value.length ? [r.value] : []))));
