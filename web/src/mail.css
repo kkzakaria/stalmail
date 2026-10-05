@@ -2062,3 +2062,9 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .date-custom .dc-head { display: flex; align-items: center; }
 .empty .btn-soft { margin-top: 10px; }
 .rail-top .unread-dot { pointer-events: none; } /* sinon elle capte le clic de la case « Sélectionner » posée dessus */
+
+/* ===== Plan 4a : lecteur ===== */
+.thread-meta .thread-n { margin-left: auto; color: var(--muted); font-size: 12px; }
+.recip-caret { transition: transform .15s; }
+.recip-caret.up { transform: rotate(180deg); }
+.msg-head:focus-visible { outline-offset: -2px; }

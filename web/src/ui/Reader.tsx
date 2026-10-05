@@ -1,11 +1,15 @@
-// Lecteur de conversation : état vide ici, lecteur complet à la tâche 6 (même interface).
+// Lecteur de conversation (portage de design/mail-views.jsx : Reader, MessageItem, OriginalModal, ReaderSkeleton).
+import { useEffect, useRef, useState } from 'react';
 import type { ViewActions } from '../app/actions';
-import type { Action } from '../jmap/mail';
+import { fullDate } from '../app/format';
+import { useFocusTrap } from '../app/useFocusTrap';
+import type { Action, Address, FullEmail } from '../jmap/mail';
 import type { ThreadState } from '../jmap/store';
 import { t } from '../strings';
-import type { Label } from './bits';
+import { Avatar, Tag, colorFor, nameOf, type Label } from './bits';
 import { Icon } from './icons';
-import type { Download } from './MessageBody';
+import { MessageBody, saveBlob, type Download } from './MessageBody';
+import { Popover, Sheet, below, type Point } from './Popover';
 
 export interface ReaderProps {
   thread: ThreadState | null;
@@ -17,16 +21,271 @@ export interface ReaderProps {
   onBack: () => void;
 }
 
-export function Reader(_props: ReaderProps) {
+const fileName = (subject: string | null) =>
+  `${(subject || 'message').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'message'}.eml`;
+const addrs = (list: Address[] | null) => (list ?? []).map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)).join(', ');
+
+function ReaderSkeleton() {
   return (
-    <section className="reader">
-      <div className="empty">
-        <div>
-          <div className="glyph"><Icon name="mailOpen" size={28} /></div>
-          <h3>{t.reader.empty}</h3>
-          <p>{t.reader.emptyHint}</p>
+    <div className="sk-reader" role="status" aria-label={t.reader.loading}>
+      <div className="msg sk-msg">
+        <div className="sk-msg-head">
+          <span className="sk sk-av" />
+          <div className="sk-msg-who">
+            <span className="sk" style={{ width: '38%', height: 11 }} />
+            <span className="sk sk-soft" style={{ width: '24%', height: 9 }} />
+          </div>
+          <span className="sk" style={{ width: 40, height: 9 }} />
+        </div>
+        <div className="sk-msg-body">
+          {[96, 88, 92, 54].map((w, i) => <span key={i} className="sk" style={{ width: `${w}%` }} />)}
         </div>
       </div>
+    </div>
+  );
+}
+
+function Recipients({ k, list }: { k: string; list: Address[] | null }) {
+  if (!list?.length) return null;
+  return (
+    <div className="recip-row">
+      <span className="rk">{k}</span>
+      <span className="rv">
+        {list.map((r, i) => (
+          <span key={i} className="recip-chip">
+            {nameOf(r)}
+            {r.name ? <span className="rem">{r.email}</span> : null}
+          </span>
+        ))}
+      </span>
+    </div>
+  );
+}
+
+function MessageItem({ email, defaultOpen, download, remote, onRemote }: { email: FullEmail; defaultOpen: boolean; download: Download; remote: boolean; onRemote: () => void }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [details, setDetails] = useState(false);
+  const from = email.from?.[0];
+  const recips = [...(email.to ?? []), ...(email.cc ?? [])];
+  const summary = recips.slice(0, 2).map(nameOf).join(', ') + (recips.length > 2 ? ` +${recips.length - 2}` : '');
+  const toggle = () => setOpen((o) => !o);
+  return (
+    <article className={'msg' + (open ? '' : ' collapsed')} aria-label={nameOf(from)}>
+      <div
+        className="msg-head"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={toggle}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        <Avatar name={nameOf(from)} color={colorFor(from?.email ?? '')} />
+        <div className="who">
+          <div className="nm">
+            {nameOf(from)} <span>{open && from?.name ? from.email : ''}</span>
+          </div>
+          {open ? (
+            <div className="to-wrap">
+              <button type="button" className="to to-toggle" aria-expanded={details} onKeyDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setDetails((d) => !d); }}>
+                {t.reader.to} {summary}
+                <Icon name="chevDown" size={13} className={'recip-caret' + (details ? ' up' : '')} />
+              </button>
+              {details && (
+                <div className="recip-detail" onClick={(e) => e.stopPropagation()}>
+                  <Recipients k={t.reader.from} list={email.from} />
+                  <Recipients k={t.reader.toFull} list={email.to} />
+                  <Recipients k={t.reader.cc} list={email.cc} />
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="preview">{email.preview}</div>
+          )}
+        </div>
+        <time className="when" dateTime={email.receivedAt}>{fullDate(email.receivedAt)}</time>
+      </div>
+      {open && (
+        <div className="msg-body">
+          <MessageBody email={email} download={download} allowRemote={remote} onAllowRemote={onRemote} />
+        </div>
+      )}
+    </article>
+  );
+}
+
+function OriginalModal({ email, download, onClose }: { email: FullEmail; download: Download; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFocusTrap(ref, onClose);
+  const [raw, setRaw] = useState<string | null>(null);
+  const file = fileName(email.subject);
+  useEffect(() => {
+    let alive = true;
+    download(email.blobId, file, 'message/rfc822')
+      .then((b) => b.text())
+      .then((s) => alive && setRaw(s), () => alive && setRaw(''));
+    return () => {
+      alive = false;
+    };
+  }, [email.blobId, file, download]);
+  return (
+    <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={ref} className="modal orig-modal" role="dialog" aria-modal="true" aria-label={t.reader.originalTitle}>
+        <div className="orig-head">
+          <div className="orig-t">
+            <Icon name="code" size={18} />
+            <b>{t.reader.originalTitle}</b>
+          </div>
+          <button type="button" className="icon-btn" aria-label={t.reader.close} onClick={onClose}>
+            <Icon name="x" size={18} />
+          </button>
+        </div>
+        <div className="orig-body scroll">
+          <dl className="orig-meta">
+            <dt>{t.reader.msgId}</dt>
+            <dd className="mono">{email.messageId?.[0] ?? ''}</dd>
+            <dt>{t.reader.date}</dt>
+            <dd>{fullDate(email.sentAt ?? email.receivedAt)}</dd>
+            <dt>{t.reader.from}</dt>
+            <dd>{addrs(email.from)}</dd>
+            <dt>{t.reader.toFull}</dt>
+            <dd>{addrs(email.to)}</dd>
+            <dt>{t.reader.subject}</dt>
+            <dd>{email.subject}</dd>
+          </dl>
+          <pre className="orig-raw">{raw ?? t.reader.loading}</pre>
+        </div>
+        <div className="modal-actions orig-actions">
+          <button type="button" className="btn-soft" disabled={!raw} onClick={() => void navigator.clipboard?.writeText(raw ?? '')}>
+            <Icon name="copy" size={15} /> {t.reader.copy}
+          </button>
+          <button type="button" className="btn-soft" disabled={!raw} onClick={() => saveBlob(new Blob([raw ?? ''], { type: 'message/rfc822' }), file)}>
+            <Icon name="download" size={15} /> {t.reader.downloadEml}
+          </button>
+          <span className="set-top-sp" />
+          <button type="button" className="btn-primary" onClick={onClose}>{t.reader.close}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function Reader({ thread, labels, touch, acts, download, onAct, onBack }: ReaderProps) {
+  const [menu, setMenu] = useState<Point | null>(null);
+  const [orig, setOrig] = useState(false);
+  const [remote, setRemote] = useState(false); // « Afficher les images » vaut pour le fil ouvert
+  const moreBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    setMenu(null);
+    setOrig(false);
+    setRemote(false);
+  }, [thread?.id]);
+
+  if (!thread) {
+    return (
+      <section className="reader">
+        <div className="empty">
+          <div>
+            <div className="glyph"><Icon name="mailOpen" size={28} /></div>
+            <h3>{t.reader.empty}</h3>
+            <p>{t.reader.emptyHint}</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const emails = thread.emails;
+  const last: FullEmail | undefined = emails[emails.length - 1];
+  const ids = [thread.id];
+  const flagged = emails.some((e) => e.keywords.$flagged);
+  const pinned = emails.some((e) => e.keywords.$pinned);
+  const tags = labels.filter((l) => emails.some((e) => e.mailboxIds[l.id]));
+  const spam = acts.spam;
+  const close = () => setMenu(null);
+  const items = last && (
+    <>
+      <button type="button" className="pop-item" onClick={() => { close(); onAct({ type: 'seen', on: false }, ids); onBack(); }}>
+        <Icon name="mail" size={16} className="ico" /> {t.act.unread}
+      </button>
+      <div className="um-sep" />
+      <button type="button" className="pop-item" onClick={() => { close(); const f = fileName(last.subject); void download(last.blobId, f, 'message/rfc822').then((b) => saveBlob(b, f), () => undefined); }}>
+        <Icon name="download" size={16} className="ico" /> {t.reader.downloadEml}
+      </button>
+      <button type="button" className="pop-item" onClick={() => { close(); setOrig(true); }}>
+        <Icon name="code" size={16} className="ico" /> {t.reader.original}
+      </button>
+    </>
+  );
+
+  return (
+    <section className="reader" aria-label={last?.subject || t.reader.loading}>
+      <div className="reader-bar">
+        <button type="button" className="icon-btn sm" aria-label={t.reader.back} onClick={onBack}>
+          <Icon name="chevLeft" size={18} />
+        </button>
+        <button type="button" className="icon-btn sm act-pos" aria-label={acts.primary.label} onClick={() => onAct(acts.primary.a, ids)}>
+          <Icon name={acts.primary.icon} size={17} />
+        </button>
+        <button type="button" className="icon-btn sm act-danger" aria-label={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
+          <Icon name="trash2" size={17} />
+        </button>
+        {spam && (
+          <button type="button" className="icon-btn sm act-danger" aria-label={spam.label} onClick={() => onAct(spam.a, ids)}>
+            <Icon name="spam" size={17} />
+          </button>
+        )}
+        <span className="sp" />
+        <button type="button" className={'icon-btn sm act-pin' + (pinned ? ' on' : '')} aria-label={pinned ? t.act.unpin : t.act.pin} aria-pressed={pinned} onClick={() => onAct({ type: 'pin', on: !pinned }, ids)}>
+          <Icon name={pinned ? 'pinOff' : 'pin'} size={17} />
+        </button>
+        <button type="button" className={'icon-btn sm act-star' + (flagged ? ' on' : '')} aria-label={flagged ? t.act.unstar : t.act.star} aria-pressed={flagged} onClick={() => onAct({ type: 'flag', on: !flagged }, ids)}>
+          <Icon name={flagged ? 'star-fill' : 'star'} size={17} />
+        </button>
+        <button ref={moreBtn} type="button" className={'icon-btn sm' + (menu ? ' on-soft' : '')} aria-label={t.reader.more} aria-haspopup="dialog" aria-expanded={!!menu} onClick={() => setMenu(menu ? null : below(moreBtn.current!, 240, 'right'))}>
+          <Icon name="moreV" size={17} />
+        </button>
+      </div>
+
+      <div className="reader-scroll scroll">
+        <div className="reader-inner">
+          {thread.status === 'loading' ? (
+            <ReaderSkeleton />
+          ) : thread.status === 'error' || !last ? (
+            <div className="empty">
+              <div>
+                <h3>{t.reader.notFound}</h3>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="thread-head">
+                <h1 className="thread-subject">{last.subject || t.list.noSubject}</h1>
+                <div className="thread-meta">
+                  {tags.map((l) => <Tag key={l.id} label={l} />)}
+                  <span className="thread-n">{t.reader.count(emails.length)}</span>
+                </div>
+              </div>
+              <div className="rows-in">
+                {emails.map((e, i) => (
+                  <MessageItem key={e.id} email={e} defaultOpen={i === emails.length - 1 || !e.keywords.$seen} download={download} remote={remote} onRemote={() => setRemote(true)} />
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {menu && items && (touch ? (
+        <Sheet title={t.reader.more} onClose={close}>{items}</Sheet>
+      ) : (
+        <Popover at={menu} width={240} onClose={close}>{items}</Popover>
+      ))}
+      {orig && last && <OriginalModal email={last} download={download} onClose={() => setOrig(false)} />}
     </section>
   );
 }
