@@ -77,3 +77,15 @@ test('brouillon rouvert puis vidé : supprimé à la fermeture (issue #12)', asy
   await expect(d).toHaveCount(0);
   await expect.poll(async () => (await emailsBySubject(subject)).length, { timeout: 15_000 }).toBe(0);
 });
+
+test('destinataire non valide, puis un seul éditeur à la fois', async ({ page }) => {
+  await start(page, '0');
+  await page.getByRole('button', { name: 'Nouveau message' }).first().click();
+  const c = page.getByRole('dialog', { name: 'Rédaction' });
+  await c.getByLabel('À', { exact: true }).fill('pas une adresse');
+  await c.getByRole('button', { name: 'Envoyer' }).click();
+  await expect(c.getByText('Adresse non valide : pas une adresse')).toBeVisible();
+  await page.getByRole('complementary', { name: 'Navigation' }).getByRole('button', { name: 'Nouveau message' }).click();
+  await expect(page.getByRole('status').getByText('Un message est déjà en cours de rédaction')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Rédaction' })).toHaveCount(1);
+});
