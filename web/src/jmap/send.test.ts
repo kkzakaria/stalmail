@@ -40,12 +40,18 @@ describe('identités', () => {
 });
 
 describe('brouillons', () => {
-  it('enregistrement : nouveau brouillon dans Brouillons, ancien détruit dans le même appel', async () => {
-    const c = fake({ 'Email/set': () => ({ created: { d: { id: 'n2' } }, destroyed: ['n1'] }) });
+  it('enregistrement : nouveau brouillon dans Brouillons, ancien détruit seulement ensuite', async () => {
+    const c = fake({ 'Email/set': (a) => (a.create ? { created: { d: { id: 'n2' } } } : { destroyed: ['n1'] }) });
     expect(await saveDraft(c, ROLES, D, 'n1')).toBe('n2');
     const a = c.calls('Email/set')[0].args;
-    expect(a.destroy).toEqual(['n1']);
+    expect(a).not.toHaveProperty('destroy');
+    expect(c.calls('Email/set')[1].args).toEqual({ destroy: ['n1'] });
     expect(a.create.d).toMatchObject({ mailboxIds: { dr: true }, keywords: { $draft: true, $seen: true }, bcc: [{ email: 'c@x.fr' }] });
+  });
+  it('création refusée : l’ancien brouillon n’est pas touché', async () => {
+    const c = fake({ 'Email/set': () => ({ notCreated: { d: { type: 'overQuota' } } }) });
+    await expect(saveDraft(c, ROLES, D, 'n1')).rejects.toMatchObject({ type: 'overQuota' });
+    expect(c.calls('Email/set')).toHaveLength(1);
   });
   it('un ancien brouillon déjà disparu ne fait pas échouer l’enregistrement', async () => {
     const c = fake({ 'Email/set': () => ({ created: { d: { id: 'n2' } }, notDestroyed: { n1: { type: 'notFound' } } }) });
@@ -66,7 +72,8 @@ describe('envoi', () => {
     });
     expect(await sendDraft(c, ROLES, 'id-a', D, 10, 'n1')).toEqual({ emailId: 'E', submissionId: 'S' });
     const e = c.calls('Email/set')[0].args;
-    expect(e.destroy).toEqual(['n1']);
+    expect(e).not.toHaveProperty('destroy');
+    expect(c.calls('Email/set')[1].args).toEqual({ destroy: ['n1'] });
     expect(e.create.m).not.toHaveProperty('bcc');
     expect(c.calls('EmailSubmission/set')[0].args).toEqual({
       create: { s: { identityId: 'id-a', emailId: '#m', envelope: { mailFrom: { email: 'alice@x.fr', parameters: { HOLDFOR: '10' } }, rcptTo: [{ email: 'bob@x.fr', parameters: null }, { email: 'c@x.fr', parameters: null }] } } },
@@ -81,7 +88,7 @@ describe('envoi', () => {
     const err = await sendDraft(c, ROLES, 'id-a', D, 0, 'OLD').catch((e) => e);
     expect(err).toBeInstanceOf(SendRefused);
     expect(err).toMatchObject({ draftId: 'E', cause: { type: 'forbiddenFrom' } });
-    expect(c.calls('Email/set')).toHaveLength(1);
+    expect(c.calls('Email/set').map((l) => l.args.destroy)).toEqual([undefined, ['OLD']]); // E jamais détruit
   });
   it('annulation trop tardive : erreur, le message reste dans Envoyés', async () => {
     const c = fake({ 'EmailSubmission/set': () => ({ notUpdated: { S: { type: 'cannotUnsend' } } }), 'Email/set': () => ({}) });
@@ -95,8 +102,8 @@ describe('annulation depuis le toast', () => {
     const c = fake({ 'EmailSubmission/set': () => ({ updated: { S: null } }), 'Email/set': (a) => (a.create ? { created: { d: { id: 'N' } } } : { updated: { E: null } }) });
     expect(await undoSend(c, ROLES, { emailId: 'E', submissionId: 'S' }, D)).toEqual({ id: 'N', saved: true });
     expect(c.calls('EmailSubmission/set')[0].args).toEqual({ update: { S: { undoStatus: 'canceled' } } });
-    const save = c.calls('Email/set')[0].args;
-    expect(save.destroy).toEqual(['E']);
+    const [save, drop] = c.calls('Email/set').map((l) => l.args);
+    expect(drop).toEqual({ destroy: ['E'] });
     expect(save.create.d.bcc).toEqual([{ email: 'c@x.fr' }]);
   });
 });
@@ -118,6 +125,14 @@ describe('annulation : réenregistrement refusé', () => {
 
 describe('images intégrées', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it('data: non image ou mal formée : retirée sans téléversement ni erreur', async () => {
+    const ups: Blob[] = [];
+    const inline = inliner(async (b) => (ups.push(b), { blobId: 'B', type: b.type }));
+    const r = await inline('<img src="data:text/html,<b>x</b>"><img src="data:image/png;base64,%%%">');
+    expect(ups).toHaveLength(0);
+    expect(r.inline).toHaveLength(0);
+    expect(r.html).not.toContain('data:');
+  });
   it('data: → cid:, téléversée une seule fois (même image, appels successifs)', async () => {
     vi.stubGlobal('fetch', () => Promise.reject(new Error('fetch interdit par la CSP')));
     const ups: Blob[] = [];

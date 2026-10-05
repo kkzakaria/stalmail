@@ -27,11 +27,17 @@ function createdId(r: Invocation[], callId: string, key: string): string {
   return id;
 }
 
-// Un Email est immuable : le nouveau brouillon remplace l'ancien dans le même Email/set.
+// Un Email est immuable : le nouveau brouillon remplace l'ancien, détruit seulement une fois le nouveau créé
+// (dans le même Email/set, la destruction aurait lieu même si la création échoue).
 export async function saveDraft(c: Api, roles: Roles, d: Draft, previousId?: string): Promise<string> {
-  const r = await c.request([['Email/set', { create: { d: buildEmail(d, roles.drafts!, true) }, ...(previousId && { destroy: [previousId] }) }, 's']]);
-  return createdId(r, 's', 'd');
+  const r = await c.request([['Email/set', { create: { d: buildEmail(d, roles.drafts!, true) } }, 's']]);
+  const id = createdId(r, 's', 'd');
+  if (previousId) await dropPrevious(c, previousId);
+  return id;
 }
+
+// Ancien brouillon remplacé : un échec ne fait que laisser un doublon, jamais perdre le contenu.
+const dropPrevious = (c: Api, id: string) => c.request([['Email/set', { destroy: [id] }, 'x']]).catch(() => undefined);
 
 export async function deleteDraft(c: Api, id: string) {
   setResult(await c.request([['Email/set', { destroy: [id] }, 's']]), 's');
@@ -47,7 +53,7 @@ export async function loadEmail(c: Api, id: string): Promise<FullEmail> {
 // Envoi différé côté serveur (écart n° 1) : HOLDFOR dans l'enveloppe ; la copie va dans Envoyés dès la soumission acceptée.
 export async function sendDraft(c: Api, roles: Roles, identityId: string, d: Draft, delay: number, draftId?: string): Promise<Sent> {
   const r = await c.request([
-    ['Email/set', { create: { m: buildEmail(d, roles.drafts!, false) }, ...(draftId && { destroy: [draftId] }) }, 'e'],
+    ['Email/set', { create: { m: buildEmail(d, roles.drafts!, false) } }, 'e'],
     [
       'EmailSubmission/set',
       {
@@ -58,6 +64,7 @@ export async function sendDraft(c: Api, roles: Roles, identityId: string, d: Dra
     ],
   ]);
   const emailId = createdId(r, 'e', 'm');
+  if (draftId) await dropPrevious(c, draftId); // le message créé (envoyé, ou repris en brouillon si refusé) le remplace
   try {
     return { emailId, submissionId: createdId(r, 's', 's') };
   } catch (e) {
@@ -109,6 +116,14 @@ function dataUrlToBlob(url: string): Blob {
   }
   return new Blob([decodeURIComponent(data)], { type });
 }
+const imageBlob = (src: string): Blob | null => {
+  try {
+    const b = dataUrlToBlob(src);
+    return /^image\//i.test(b.type) ? b : null;
+  } catch {
+    return null; // data: mal formée
+  }
+};
 
 // Images collées ou insérées (data:) → pièces intégrées cid: (spec §7.3), téléversées une seule fois par éditeur.
 export function inliner(upload: (b: Blob) => Promise<{ blobId: string; type: string }>) {
@@ -120,7 +135,11 @@ export function inliner(upload: (b: Blob) => Promise<{ blobId: string; type: str
       const src = img.getAttribute('src')!;
       let inl = cache.get(src);
       if (!inl) {
-        const blob = dataUrlToBlob(src);
+        const blob = imageBlob(src);
+        if (!blob) {
+          img.removeAttribute('src');
+          continue;
+        }
         const up = await upload(blob);
         inl = { blobId: up.blobId, type: up.type || blob.type, cid: `${crypto.randomUUID()}@stalmail` };
         cache.set(src, inl);
