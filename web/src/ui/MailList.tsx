@@ -172,9 +172,11 @@ export function MailList(p: MailListProps) {
   const [q, setQ] = useState(p.query);
 
   // Recherche : la saisie suit la route, la route suit la saisie (300 ms).
-  useEffect(() => setQ(p.query), [p.query]);
   useEffect(() => {
-    if (q === p.query) return;
+    setQ((cur) => (cur.trim() === p.query ? cur : p.query));
+  }, [p.query]);
+  useEffect(() => {
+    if (q.trim() === p.query) return;
     const id = setTimeout(() => p.onQuery(q), 300);
     return () => clearTimeout(id);
   }, [q]); // eslint-disable-line react-hooks/exhaustive-deps

@@ -1,5 +1,5 @@
 // État de la vue liste (spec §7) : filtre rapide, période, tri, cases cochées — remis à zéro au changement de dossier.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { Chip, DateFilter } from '../jmap/mail';
 
 export function useMailView(viewKey: string) {
@@ -8,18 +8,16 @@ export function useMailView(viewKey: string) {
   const [sort, setSort] = useState<'desc' | 'asc'>('desc');
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
   const last = useRef<string | null>(null);
-  const first = useRef(true);
+  const [key, setKey] = useState(viewKey);
 
-  useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+  // Remise à zéro pendant le rendu : la requête du nouveau dossier ne part jamais avec l'ancien filtre.
+  if (key !== viewKey) {
+    setKey(viewKey);
     setChip('all');
     setDate({ id: 'all' });
     setChecked(new Set());
     last.current = null;
-  }, [viewKey]);
+  }
 
   // Maj+clic : plage depuis la dernière case cochée, dans l'ordre affiché.
   const toggleCheck = useCallback((id: string, order: string[], range: boolean) => {
