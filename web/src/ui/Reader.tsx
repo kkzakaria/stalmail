@@ -26,7 +26,7 @@ export interface ReaderProps {
   me: string;
   identity: Identity | null;
   onQuickSend: (d: Draft) => Promise<boolean>;
-  onCompose: (init: ComposeInit) => void;
+  onCompose: (init: ComposeInit) => boolean;
 }
 
 const fileName = (subject: string | null) =>
@@ -336,7 +336,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
                     <Icon name={replyMode === 'replyAll' ? 'replyAll' : 'reply'} size={15} />
                     {replyMode === 'replyAll' ? t.compose.replyAllTitle : t.compose.replyTitle}
                     {replyMode === 'reply' && <b className="qr-who"> {nameOf(replyRecipients(last, 'reply', me).to[0])}</b>}
-                    <button type="button" className="icon-btn sm qr-expand" aria-label={t.compose.openEditor} onClick={() => { onCompose(replyInit(last, replyMode, replyText, me, quoteDate)); closeReply(); }}>
+                    <button type="button" className="icon-btn sm qr-expand" aria-label={t.compose.openEditor} onClick={() => { if (onCompose(replyInit(last, replyMode, replyText, me, quoteDate))) closeReply(); }}>
                       <Icon name="expand" size={15} />
                     </button>
                     <button type="button" className="icon-btn sm" aria-label={t.compose.cancelReply} onClick={closeReply}>

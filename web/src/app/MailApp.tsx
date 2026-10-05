@@ -47,9 +47,12 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const identityLoad = useRef<Promise<Identity | null> | null>(null);
   const composeOpen = useRef(false);
   composeOpen.current = !!compose;
+  // Un seul éditeur à la fois ; false si refusé (l'appelant garde alors sa saisie).
   const openCompose = useCallback((init: ComposeInit) => {
-    if (composeOpen.current) show(t.compose.alreadyOpen);
-    else setCompose({ key: Date.now(), init });
+    if (composeOpen.current) return show(t.compose.alreadyOpen), false;
+    composeOpen.current = true;
+    setCompose({ key: Date.now(), init });
+    return true;
   }, [show]);
   const send = useSend(client, store, show, openCompose);
   // Un cache d'images intégrées par éditeur ouvert.
