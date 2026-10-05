@@ -1,13 +1,18 @@
 // Réglages (spec §7.4 ; portage de design/mail-settings.jsx) : catégories à gauche, panneau à droite,
 // sur mobile liste puis panneau (« drill »). Compte : stocké sur le serveur ; appareil : localStorage.
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { ACCENTS, DENSITIES, LIST_WIDTH, setPrefs, usePrefs } from '../app/prefs';
 import type { Theme } from '../app/theme';
 import { sendDelay, setSendDelay } from '../app/useSend';
+import { htmlToText, parseRecipients } from '../jmap/compose';
+import { fromOf, type Identity, type IdentityPatch } from '../jmap/send';
 import { t } from '../strings';
+import { Avatar, colorFor } from './bits';
 import { Icon } from './icons';
+import { sanitizeEmailHtml } from './sanitize';
 
 export const SECTIONS = [
+  { id: 'profile', icon: 'user', group: 'account' },
   { id: 'compose', icon: 'signature', group: 'account' },
   { id: 'privacy', icon: 'lock', group: 'account' },
   { id: 'appearance', icon: 'sun', group: 'device' },
@@ -101,22 +106,138 @@ function Appearance({ theme, onTheme }: { theme: Theme; onTheme: (v: Theme) => v
   );
 }
 
-function Compose() {
+type Save = (patch: IdentityPatch) => Promise<boolean>;
+const clean = (html: string) => sanitizeEmailHtml(html, { allowRemote: false, cid: () => undefined, editor: true }).html;
+const SIG_IMAGE_MAX = 100_000; // la signature est stockée dans l'identité, recopiée dans chaque message
+
+function Profile({ identity, onSave, onToast }: { identity: Identity; onSave: Save; onToast: (msg: string) => void }) {
+  const current = { name: fromOf(identity).name ?? '', replyTo: identity.replyTo?.[0]?.email ?? '' };
+  const [name, setName] = useState(current.name);
+  const [replyTo, setReplyTo] = useState(current.replyTo);
+  const [error, setError] = useState<string | null>(null);
+  const commitName = () => {
+    const n = name.trim();
+    if (n !== current.name) void onSave({ name: n || identity.email }); // vide : nom par défaut de Stalwart (l'adresse)
+  };
+  const commitReplyTo = () => {
+    const v = replyTo.trim();
+    if (v === current.replyTo) return setError(null);
+    const r = parseRecipients(v);
+    if (v && (r.valid.length !== 1 || r.invalid.length)) return setError(t.settings.replyToInvalid);
+    setError(null);
+    void onSave({ replyTo: v ? [{ email: r.valid[0].email }] : null });
+  };
+  const enter = (e: { key: string; currentTarget: HTMLInputElement }) => e.key === 'Enter' && e.currentTarget.blur();
+  return (
+    <>
+      <div className="set-id">
+        <Avatar name={current.name || identity.email} color={colorFor(identity.email)} size="lg" />
+        <div className="set-id-meta">
+          <div className="set-id-name">
+            <span>{current.name || identity.email.split('@')[0]}</span>
+          </div>
+          <div className="set-id-mail">{identity.email}</div>
+        </div>
+      </div>
+      <Card title={t.settings.identity} last>
+        <Row title={t.settings.name} desc={t.settings.nameDesc}>
+          <input className="set-input" aria-label={t.settings.name} value={name} placeholder={t.settings.namePlaceholder} onChange={(e) => setName(e.target.value)} onBlur={commitName} onKeyDown={enter} />
+        </Row>
+        <Row title={t.settings.address} desc={t.settings.addressDesc}>
+          <div className="set-copy">
+            <span>{identity.email}</span>
+            <button type="button" className="icon-btn sm" aria-label={t.settings.copy} onClick={() => void navigator.clipboard?.writeText(identity.email).then(() => onToast(t.settings.copied), () => undefined)}>
+              <Icon name="copy" size={15} />
+            </button>
+          </div>
+        </Row>
+        <Row title={t.settings.replyTo} desc={error ?? t.settings.replyToDesc}>
+          <input className="set-input" type="email" aria-label={t.settings.replyTo} aria-invalid={!!error} value={replyTo} placeholder={identity.email} onChange={(e) => setReplyTo(e.target.value)} onBlur={commitReplyTo} onKeyDown={enter} />
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+const readDataUrl = (f: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(f);
+  });
+
+// Signature riche (portage de SigEditor) : enregistrée dans l'identité en quittant l'éditeur, HTML assaini.
+function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: Save; onToast: (msg: string) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const saved = useRef(identity.htmlSignature);
+  useEffect(() => {
+    if (ref.current) ref.current.innerHTML = clean(identity.htmlSignature);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const commit = () => {
+    const raw = ref.current?.innerHTML ?? '';
+    const html = htmlToText(raw).trim() || ref.current?.querySelector('img') ? clean(raw) : ''; // vide : pas de signature
+    if (html === saved.current) return;
+    saved.current = html;
+    void onSave({ htmlSignature: html, textSignature: htmlToText(html).trim() });
+  };
+  const exec = (cmd: string, value?: string) => {
+    ref.current?.focus();
+    document.execCommand(cmd, false, value);
+  };
+  const keep = (e: { preventDefault: () => void }) => e.preventDefault(); // le clic sur la barre garde la sélection
+  const addLink = () => {
+    const url = window.prompt(t.compose.linkPrompt, 'https://');
+    if (url && /^(https?:|mailto:)/i.test(url.trim()) && url.trim() !== 'https://') exec('createLink', url.trim());
+  };
+  const addImage = async (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > SIG_IMAGE_MAX) return onToast(t.settings.sigImageTooBig);
+    exec('insertImage', await readDataUrl(f).catch(() => ''));
+    commit();
+  };
+  return (
+    <div className="sig-editor">
+      <div className="sig-toolbar">
+        <button type="button" className="tb-btn" aria-label={t.compose.bold} onMouseDown={keep} onClick={() => exec('bold')}><Icon name="bold" size={16} /></button>
+        <button type="button" className="tb-btn" aria-label={t.compose.italic} onMouseDown={keep} onClick={() => exec('italic')}><Icon name="italic" size={16} /></button>
+        <button type="button" className="tb-btn" aria-label={t.compose.underline} onMouseDown={keep} onClick={() => exec('underline')}><Icon name="underline" size={16} /></button>
+        <span className="tb-sep" />
+        <button type="button" className="tb-btn" aria-label={t.compose.link} onMouseDown={keep} onClick={addLink}><Icon name="link" size={16} /></button>
+        <button type="button" className="tb-btn" aria-label={t.compose.image} onMouseDown={keep} onClick={() => fileRef.current?.click()}><Icon name="image" size={16} /></button>
+        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => void addImage(e)} />
+      </div>
+      <div ref={ref} className="rte sig-rte" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={t.settings.signature} data-placeholder={t.settings.sigPlaceholder} onBlur={commit} />
+    </div>
+  );
+}
+
+function Compose({ identity, onSave, onToast }: { identity: Identity; onSave: Save; onToast: (msg: string) => void }) {
   const [delay, setDelay] = useState(sendDelay);
   return (
-    <Card title={t.settings.send} last>
-      <Row title={t.settings.sendDelay} desc={t.settings.sendDelayDesc}>
-        <Seg
-          label={t.settings.sendDelay}
-          value={delay}
-          options={[0, 10, 30].map((v) => ({ value: v, label: t.settings.delays[v] }))}
-          onChange={(v) => {
-            setSendDelay(v);
-            setDelay(v);
-          }}
-        />
-      </Row>
-    </Card>
+    <>
+      <Card title={t.settings.signature}>
+        <Row stacked title={t.settings.signature} desc={t.settings.signatureDesc}>
+          <SigEditor identity={identity} onSave={onSave} onToast={onToast} />
+        </Row>
+      </Card>
+      <Card title={t.settings.send} last>
+        <Row title={t.settings.sendDelay} desc={t.settings.sendDelayDesc}>
+          <Seg
+            label={t.settings.sendDelay}
+            value={delay}
+            options={[0, 10, 30].map((v) => ({ value: v, label: t.settings.delays[v] }))}
+            onChange={(v) => {
+              setSendDelay(v);
+              setDelay(v);
+            }}
+          />
+        </Row>
+      </Card>
+    </>
   );
 }
 
@@ -166,9 +287,18 @@ function Privacy() {
   );
 }
 
+const Loading = () => (
+  <Card last>
+    <Row title={t.settings.loading} />
+  </Card>
+);
+
 export interface SettingsProps {
   section: string;
   email: string;
+  identity: Identity | null;
+  onSaveIdentity: Save;
+  onToast: (msg: string) => void;
   theme: Theme;
   onTheme: (v: Theme) => void;
   onSection: (s: Section) => void;
@@ -182,9 +312,12 @@ export function Settings(p: SettingsProps) {
   const meta = t.settings.sections[cat];
   const group = SECTIONS.find((s) => s.id === cat)!.group;
   const panel = () => {
+    const id = p.identity;
     switch (cat) {
+      case 'profile':
+        return id ? <Profile key={id.id} identity={id} onSave={p.onSaveIdentity} onToast={p.onToast} /> : <Loading />;
       case 'compose':
-        return <Compose />;
+        return id ? <Compose key={id.id} identity={id} onSave={p.onSaveIdentity} onToast={p.onToast} /> : <Loading />;
       case 'privacy':
         return <Privacy />;
       case 'appearance':

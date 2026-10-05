@@ -9,6 +9,7 @@ export interface Attachment { blobId: string; name: string; type: string; size: 
 export interface Inline { blobId: string; type: string; cid: string }
 export interface Draft {
   from: Address;
+  replyTo?: Address[] | null; // adresse de réponse du profil (Identity.replyTo)
   to: Address[];
   cc: Address[];
   bcc: Address[];
@@ -146,6 +147,7 @@ export function buildEmail(d: Draft, mailboxId: string, forDraft: boolean) {
     mailboxIds: { [mailboxId]: true },
     keywords: { $draft: true, $seen: true },
     from: [d.from],
+    ...(d.replyTo?.length && { replyTo: d.replyTo }),
     ...(d.to.length && { to: d.to }),
     ...(d.cc.length && { cc: d.cc }),
     ...(forDraft && d.bcc.length && { bcc: d.bcc }), // écart n° 2 : Cci seulement dans l'enveloppe à l'envoi

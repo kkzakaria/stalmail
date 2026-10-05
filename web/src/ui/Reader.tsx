@@ -251,7 +251,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
     inFlight.current = true;
     setReplying(true);
     const id = thread.id;
-    const ok = await onQuickSend(replyDraft(last, replyMode, replyText.trim(), fromOf(identity), me, quoteDate));
+    const ok = await onQuickSend({ ...replyDraft(last, replyMode, replyText.trim(), fromOf(identity), me, quoteDate), replyTo: identity.replyTo });
     inFlight.current = false;
     setReplying(false);
     if (!ok) return;

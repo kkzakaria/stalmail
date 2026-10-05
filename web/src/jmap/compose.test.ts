@@ -112,6 +112,10 @@ describe('buildEmail / envelopeFor', () => {
     });
     expect(e).toMatchObject({ inReplyTo: ['m1'], references: ['m0', 'm1'] });
   });
+  it('adresse de réponse du profil reprise ; absente si le profil n’en a pas', () => {
+    expect(buildEmail(draft({ replyTo: [{ email: 'reponses@x.fr' }] }), 'dr', false).replyTo).toEqual([{ email: 'reponses@x.fr' }]);
+    expect(buildEmail(draft({ replyTo: null }), 'dr', false)).not.toHaveProperty('replyTo');
+  });
   it('Cci : gardé dans le brouillon, jamais dans le message envoyé', () => {
     const d = draft({ bcc: [{ email: 'secret@x.fr' }] });
     expect(buildEmail(d, 'dr', true).bcc).toEqual([{ email: 'secret@x.fr' }]);

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { env, expectInbox, row, sendMail, signIn } from './helpers';
+import { env, expectInbox, jmap, row, sendMail, signIn } from './helpers';
 
 test.beforeEach(async ({ page }) => {
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
@@ -37,6 +37,66 @@ test('réglages de l’appareil : accent, densité et délai d’envoi gardés a
   const frame = page.frameLocator('iframe[title="Contenu du message"]');
   await expect(frame.locator('img[alt="distante"]')).toHaveAttribute('src', 'https://example.com/x.png');
   await expect(page.getByRole('button', { name: 'Afficher les images' })).toHaveCount(0);
+});
+
+// Identité d'alice remise par défaut (nom = adresse) : les autres scénarios ne dépendent pas de ce test.
+async function resetIdentity() {
+  const ids = (await jmap([['Identity/get', {}, 'g']]))[0][1].list.filter((i: { email: string }) => i.email === env('E2E_ALICE_EMAIL'));
+  const update = Object.fromEntries(ids.map((i: { id: string; email: string }) => [i.id, { name: i.email, replyTo: null, htmlSignature: '', textSignature: '' }]));
+  await jmap([['Identity/set', { update }, 's']]);
+}
+
+test('profil et signature : enregistrés sur le serveur, repris à l’envoi', async ({ page }) => {
+  test.setTimeout(60_000);
+  const subject = `profil ${Date.now()}`;
+  try {
+    await page.evaluate(() => localStorage.setItem('stalmail.sendDelay', '0'));
+    await page.getByRole('button', { name: 'Menu du compte' }).click();
+    await page.getByRole('button', { name: 'Réglages' }).click();
+    await expect(page).toHaveURL(/\/settings\/profile$/);
+    const name = page.getByLabel('Nom affiché');
+    await name.fill('Alice Martin');
+    await name.press('Enter');
+    await expect(page.getByRole('status').getByText('Réglage enregistré')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Menu du compte' })).toContainText('Alice Martin');
+    const reply = page.getByLabel('Adresse de réponse');
+    await reply.fill('pas-une-adresse');
+    await reply.press('Enter');
+    await expect(page.getByText('Cette adresse n’est pas valide.')).toBeVisible();
+    await reply.fill('reponses@example.test');
+    await reply.press('Enter');
+    await expect(page.getByText('Cette adresse n’est pas valide.')).toHaveCount(0);
+
+    await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Rédaction/ }).click();
+    const sig = page.getByRole('textbox', { name: 'Signature' });
+    await sig.fill('Alice — Studio Martin');
+    await sig.blur();
+    await expect(page.getByRole('status').getByText('Réglage enregistré')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Fermer les réglages' }).click();
+    await page.getByRole('button', { name: 'Nouveau message' }).first().click();
+    const c = page.getByRole('dialog', { name: 'Rédaction' });
+    await c.getByLabel('À', { exact: true }).fill(env('E2E_ALICE_EMAIL'));
+    await c.getByLabel('Objet').fill(subject);
+    await c.getByRole('textbox', { name: 'Corps du message' }).fill('Bonjour');
+    await c.getByRole('button', { name: 'Signature' }).click();
+    await expect(c.getByText('Alice — Studio Martin')).toBeVisible();
+    await c.getByRole('button', { name: 'Envoyer' }).click();
+    await expect(page.getByRole('status').getByText('Message envoyé')).toBeVisible();
+
+    await expect
+      .poll(async () => {
+        const r = await jmap([
+          ['Email/query', { filter: { subject } }, 'q'],
+          ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['from', 'replyTo', 'preview'] }, 'g'],
+        ]);
+        const e = r[1][1].list[0];
+        return e && [e.from[0].name, e.replyTo?.[0]?.email, e.preview.includes('Alice — Studio Martin')];
+      })
+      .toEqual(['Alice Martin', 'reponses@example.test', true]);
+  } finally {
+    await resetIdentity();
+  }
 });
 
 test('aide : ? ouvre, recherche sans accents, version affichée, Échap revient à la réception', async ({ page }) => {

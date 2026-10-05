@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Client } from '../jmap/client';
 import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
-import { deleteDraft, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, type Identity } from '../jmap/send';
+import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
 import { startPush } from '../jmap/push';
 import { useStore, type Store } from '../jmap/store';
 import { t } from '../strings';
@@ -68,7 +68,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const labels = useMemo(() => labelsOf(s.mailboxes, colors), [s.mailboxes, colors]);
   const acts = viewActions(route);
   const username = client.session()?.username ?? '';
-  const user = { email: username, name: username.split('@')[0] }; // écart n° 7
+  // Nom affiché : celui du profil s'il est renseigné, sinon la partie locale de l'adresse (écart n° 7 du plan 4a).
+  const user = { email: username, name: (identity && fromOf(identity).name) || username.split('@')[0] };
 
   // Réglages et Aide occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
   const mode = route.name === 'settings' || route.name === 'help' ? route.name : null;
@@ -121,6 +122,21 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   useEffect(() => {
     if (s.status === 'ready') void ensureIdentity();
   }, [s.status, ensureIdentity]);
+
+  // Profil et signature : enregistrés sur le serveur, l'identité locale suit (expéditeur, signature de l'éditeur).
+  const saveIdentity = async (patch: IdentityPatch) => {
+    const i = identity ?? (await ensureIdentity());
+    if (!i) return false;
+    try {
+      await updateIdentity(client, i.id, patch);
+      setIdentity((cur) => (cur && cur.id === i.id ? { ...cur, ...patch } : cur));
+      show(t.settings.saved);
+      return true;
+    } catch {
+      show(t.settings.saveFailed);
+      return false;
+    }
+  };
 
   // Ouvrir pousse une entrée d'historique (le retour ferme la lecture) ; passer d'un fil à l'autre la remplace.
   const openThread = useCallback((id: string) => navigate(withThread(route, id), { replace: !!threadId, state: { opened: true } }), [route, threadId]);
@@ -286,6 +302,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
           <Settings
             section={route.section}
             email={username}
+            identity={identity}
+            onSaveIdentity={saveIdentity}
+            onToast={(msg) => show(msg)}
             theme={theme}
             onTheme={(v) => {
               applyTheme(v, true);

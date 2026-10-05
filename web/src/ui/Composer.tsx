@@ -131,6 +131,7 @@ export function Composer(p: ComposerProps) {
     const inline = keepInline(html, up.inline, props.current.init.inline);
     return {
       from: fromOf(identity),
+      replyTo: identity.replyTo,
       to: r.to.valid,
       cc: r.cc.valid,
       bcc: r.bcc.valid,
