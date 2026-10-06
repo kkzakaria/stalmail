@@ -25,7 +25,7 @@ test(`performance de la liste (spec §8.3) : ${ROWS} lignes, INP sur j < 100 ms,
     window.__long = [];
     new PerformanceObserver((l) => window.__long.push(...l.getEntries().map((e) => e.duration))).observe({ type: 'longtask' });
   });
-  // Liste virtualisée : seules les lignes visibles sont dans le DOM ; aria-setsize donne le nombre de lignes chargées.
+  // Liste virtualisée : seules les lignes visibles sont dans le DOM ; data-loaded donne le nombre de lignes chargées.
   const scroller = page.locator('.list-rows');
   const loadedRows = async () => Number(await page.locator('[role=listbox]').getAttribute('data-loaded'));
   for (let n = await loadedRows(), stall = 0; n < ROWS && stall < 50; ) {
@@ -58,9 +58,11 @@ test(`performance de la liste (spec §8.3) : ${ROWS} lignes, INP sur j < 100 ms,
     await page.waitForTimeout(300);
   }
   const keys = await page.evaluate(() => window.__events.filter((e) => e.name.startsWith('key')).map((e) => e.duration));
-  expect(keys.length).toBeGreaterThan(0);
+  // Event Timing ignore les évènements < 16 ms : keys peut être vide (inpJ = 0) ; l'URL et le focus prouvent que j a agi.
   await expect(page).toHaveURL(/\/mail\/inbox\/.+/);
   await expect(messages(page).locator('[role=option][aria-selected=true]')).toBeFocused();
+  // Position pour lecteur d'écran (Review Focus) : aria-setsize d'une ligne rendue couvre au moins les lignes chargées.
+  expect(Number(await rows.first().getAttribute('aria-setsize'))).toBeGreaterThanOrEqual(loaded);
   const metrics = {
     rows: loaded,
     domNodes: await page.evaluate(() => document.getElementsByTagName('*').length),
