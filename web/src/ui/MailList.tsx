@@ -1,6 +1,7 @@
 // Liste des conversations (portage de design/mail-views.jsx : MailList, Row, squelettes).
 // Accessibilité (spec §7.5) : listbox, options focusables (tabindex itinérant), Entrée ouvre, flèches déplacent le focus.
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type UIEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type UIEvent } from 'react';
+import { Virtuoso, type ListProps, type VirtuosoHandle } from 'react-virtuoso';
 import type { ViewActions } from '../app/actions';
 import { listDate } from '../app/format';
 import { PAGE, type Action, type Chip, type DateFilter as DateValue, type ListItem } from '../jmap/mail';
@@ -41,17 +42,21 @@ interface RowProps {
   selected: boolean;
   checked: boolean;
   focusable: boolean;
+  pos: number; // position dans la liste complète (1…n) : seules les lignes visibles sont dans le DOM
+  size: number;
   selecting: boolean;
   touch: boolean;
   acts: ViewActions;
-  rowRef: (el: HTMLDivElement | null) => void;
+  rowRef: (threadId: string, el: HTMLDivElement | null) => void;
   onOpen: (threadId: string) => void;
   onCheck: (threadId: string, range: boolean) => void;
   onAct: (a: Action, threadIds: string[]) => void;
   onMenu: (threadId: string, at: Point) => void;
 }
 
-function Row({ item, labels, lead, selected, checked, focusable, selecting, touch, acts, rowRef, onOpen, onCheck, onAct, onMenu }: RowProps) {
+// Ligne mémorisée (spec §8.3) : avec des props stables, ouvrir un fil ou charger une page ne réaffiche que les lignes
+// qui changent, pas les milliers déjà chargées.
+const Row = memo(function Row({ item, labels, lead, selected, checked, focusable, pos, size, selecting, touch, acts, rowRef, onOpen, onCheck, onAct, onMenu }: RowProps) {
   const unread = !item.keywords.$seen;
   const flagged = !!item.keywords.$flagged;
   const pinned = !!item.keywords.$pinned;
@@ -82,9 +87,11 @@ function Row({ item, labels, lead, selected, checked, focusable, selecting, touc
   };
   return (
     <div
-      ref={rowRef}
+      ref={(el) => rowRef(item.threadId, el)}
       role="option"
       aria-selected={selected}
+      aria-posinset={pos}
+      aria-setsize={size}
       tabIndex={focusable ? 0 : -1}
       data-thread={item.threadId}
       className={'row' + (unread ? ' unread' : '') + (selected ? ' sel' : '') + (checked ? ' checked' : '')}
@@ -163,7 +170,7 @@ function Row({ item, labels, lead, selected, checked, focusable, selecting, touc
       </div>
     </div>
   );
-}
+});
 
 export interface MailListProps {
   title: string;
@@ -199,6 +206,11 @@ export interface MailListProps {
   onOpenNav: () => void;
 }
 
+// Conteneur des lignes (react-virtuoso) : la liste d'options au sens ARIA, flèches haut/bas.
+function RowsList({ context, ...props }: ListProps & { context: { onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void } }) {
+  return <div {...props} className="rows-in" role="listbox" aria-label={t.list.label} aria-multiselectable="true" onKeyDown={context.onKeyDown} />;
+}
+
 export function MailList(p: MailListProps) {
   const { list } = p;
   const items = list?.items ?? [];
@@ -206,6 +218,32 @@ export function MailList(p: MailListProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const filters = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<string, HTMLDivElement>());
+  // Liste virtualisée (spec §8.3, étape 2) : react-virtuoso dans le conteneur de défilement existant.
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const virtuoso = useRef<VirtuosoHandle>(null);
+  const attachScroller = useCallback((el: HTMLDivElement | null) => {
+    scroller.current = el;
+    setScrollEl(el);
+  }, []);
+  // Ligne pas forcément montée : on la fait défiler dans la vue, puis on lui donne le focus.
+  const focusRow = useCallback((id: string) => {
+    const index = latest.current.list?.items.findIndex((i) => i.threadId === id) ?? -1;
+    if (index < 0) return;
+    const el = rows.current.get(id);
+    if (el) return el.focus();
+    virtuoso.current?.scrollIntoView({ index, done: () => requestAnimationFrame(() => rows.current.get(id)?.focus()) });
+  }, []);
+  // Rappels stables pour les lignes mémorisées : ils appellent toujours les props courantes.
+  const latest = useRef(p);
+  latest.current = p;
+  const setRow = useCallback((threadId: string, el: HTMLDivElement | null) => {
+    if (el) rows.current.set(threadId, el);
+    else rows.current.delete(threadId);
+  }, []);
+  const onOpen = useCallback((id: string) => latest.current.onOpen(id), []);
+  const onCheck = useCallback((id: string, range: boolean) => latest.current.onCheck(id, range), []);
+  const onAct = useCallback((a: Action, ids: string[]) => latest.current.onAct(a, ids), []);
+  const onMenu = useCallback((id: string, at: Point) => latest.current.onMenu(id, at), []);
   const [q, setQ] = useState(p.query);
   const [bulkAt, setBulkAt] = useState<Point | null>(null);
   const [hint, setHint] = useState(false);
@@ -243,10 +281,9 @@ export function MailList(p: MailListProps) {
 
   // Le focus suit la conversation ouverte (j/k, clic) tant qu'il est dans la liste ou nulle part.
   useEffect(() => {
-    const el = p.selectedId ? rows.current.get(p.selectedId) : undefined;
     const active = document.activeElement;
-    if (el && (active === document.body || scroller.current?.contains(active))) el.focus();
-  }, [p.selectedId]);
+    if (p.selectedId && (active === document.body || scroller.current?.contains(active))) focusRow(p.selectedId);
+  }, [p.selectedId, focusRow]);
 
   // Molette verticale → défilement horizontal des filtres.
   useEffect(() => {
@@ -273,7 +310,7 @@ export function MailList(p: MailListProps) {
     const next = ids[Math.max(0, Math.min(ids.length - 1, cur + (e.key === 'ArrowDown' ? 1 : -1)))];
     if (next) {
       e.preventDefault();
-      rows.current.get(next)?.focus();
+      focusRow(next);
     }
   };
 
@@ -388,7 +425,7 @@ export function MailList(p: MailListProps) {
           </button>
         </div>
       )}
-      <div className={'list-rows scroll' + (selecting ? ' selecting' : '')} ref={scroller} onScroll={onScroll}>
+      <div className={'list-rows scroll' + (selecting ? ' selecting' : '')} ref={attachScroller} onScroll={onScroll}>
         {p.error ? (
           <div className="empty fade-in">
             <div>
@@ -407,34 +444,42 @@ export function MailList(p: MailListProps) {
             </div>
           </div>
         ) : (
-          <div className="rows-in" role="listbox" aria-label={t.list.label} aria-multiselectable="true" onKeyDown={moveFocus}>
-            {items.map((it, i) => (
-              <Fragment key={it.threadId}>
-                {hasPinned && (i === 0 || (pinnedOf(items[i - 1]) && !pinnedOf(it))) && (
-                  <div className="list-group" role="presentation">{pinnedOf(it) ? t.list.pinned : t.list.others}</div>
-                )}
-                <Row
-                  item={it}
-                  labels={p.labels}
-                  lead={p.leadOf(it)}
-                  selected={it.threadId === p.selectedId}
-                  checked={p.checked.has(it.threadId)}
-                  focusable={it.threadId === focusId}
-                  selecting={selecting}
-                  touch={p.touch}
-                  acts={p.acts}
-                  rowRef={(el) => {
-                    if (el) rows.current.set(it.threadId, el);
-                    else rows.current.delete(it.threadId);
-                  }}
-                  onOpen={p.onOpen}
-                  onCheck={p.onCheck}
-                  onAct={p.onAct}
-                  onMenu={p.onMenu}
-                />
-              </Fragment>
-            ))}
-          </div>
+          scrollEl && (
+            <Virtuoso
+              ref={virtuoso}
+              customScrollParent={scrollEl}
+              data={items}
+              computeItemKey={(_, it) => it.threadId}
+              increaseViewportBy={600}
+              context={{ onKeyDown: moveFocus }}
+              components={{ List: RowsList }}
+              itemContent={(i, it) => (
+                <>
+                  {hasPinned && (i === 0 || (pinnedOf(items[i - 1]) && !pinnedOf(it))) && (
+                    <div className="list-group" role="presentation">{pinnedOf(it) ? t.list.pinned : t.list.others}</div>
+                  )}
+                  <Row
+                    item={it}
+                    labels={p.labels}
+                    lead={p.leadOf(it)}
+                    selected={it.threadId === p.selectedId}
+                    checked={p.checked.has(it.threadId)}
+                    focusable={it.threadId === focusId}
+                    pos={i + 1}
+                    size={items.length}
+                    selecting={selecting}
+                    touch={p.touch}
+                    acts={p.acts}
+                    rowRef={setRow}
+                    onOpen={onOpen}
+                    onCheck={onCheck}
+                    onAct={onAct}
+                    onMenu={onMenu}
+                  />
+                </>
+              )}
+            />
+          )
         )}
         {list && items.length > 0 && list.next < list.total && (
           <div className="list-loader" role="status" aria-label={t.list.loadingMore}>

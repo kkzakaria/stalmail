@@ -1,0 +1,65 @@
+import { expect, test } from '@playwright/test';
+import { env, expectInbox, messages, signIn } from './helpers';
+import { seed } from './seed';
+
+// Protocole de performance (spec §8.3) sur le compte « perf » (aucun autre scénario ne l'utilise).
+// Palier de la CI : 3 000 lignes chargées. Mesure manuelle des autres paliers :
+// PERF_SEED=10000 PERF_ROWS=5000 (et PERF_SEED=50000) via tests/e2e-web.sh.
+const ROWS = Number(process.env.PERF_ROWS ?? 3000);
+const SEED = Number(process.env.PERF_SEED ?? ROWS + 100);
+
+declare global {
+  interface Window { __long: number[]; __events: { name: string; duration: number }[] }
+}
+
+test(`performance de la liste (spec §8.3) : ${ROWS} lignes, INP sur j < 100 ms, aucune tâche longue > 100 ms au défilement`, async ({ page }, info) => {
+  test.setTimeout(900_000);
+  await seed(env('E2E_PERF_EMAIL'), env('E2E_PERF_PASSWORD'), SEED);
+  await signIn(page, env('E2E_PERF_EMAIL'), env('E2E_PERF_PASSWORD'));
+  await expectInbox(page);
+  const rows = messages(page).getByRole('option');
+  await expect(rows.first()).toBeVisible({ timeout: 30_000 });
+
+  // Défilement jusqu'au palier, tâches longues relevées pendant tout le défilement (chargement des pages compris).
+  await page.evaluate(() => {
+    window.__long = [];
+    new PerformanceObserver((l) => window.__long.push(...l.getEntries().map((e) => e.duration))).observe({ type: 'longtask' });
+  });
+  // Liste virtualisée : seules les lignes visibles sont dans le DOM ; aria-setsize donne le nombre de lignes chargées.
+  const scroller = page.locator('.list-rows');
+  const loadedRows = async () => Number(await rows.first().getAttribute('aria-setsize'));
+  for (let n = await loadedRows(), stall = 0; n < ROWS && stall < 50; ) {
+    await scroller.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    await page.waitForTimeout(150);
+    const m = await loadedRows();
+    stall = m === n ? stall + 1 : 0;
+    n = m;
+  }
+  const loaded = await loadedRows();
+  const longTasks = await page.evaluate(() => window.__long);
+
+  // INP sur j : durée des évènements clavier (Event Timing), du keydown à l'image suivante.
+  await page.evaluate(() => {
+    window.__events = [];
+    new PerformanceObserver((l) => window.__events.push(...l.getEntries().map((e) => ({ name: e.name, duration: e.duration })))).observe({ type: 'event', durationThreshold: 16, buffered: false } as PerformanceObserverInit);
+  });
+  await page.locator('body').click({ position: { x: 1, y: 1 } }); // focus hors champ : les raccourcis sont actifs
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press('j');
+    await page.waitForTimeout(300);
+  }
+  const keys = await page.evaluate(() => window.__events.filter((e) => e.name.startsWith('key')).map((e) => e.duration));
+  const metrics = {
+    rows: loaded,
+    domNodes: await page.evaluate(() => document.getElementsByTagName('*').length),
+    longTaskMax: Math.max(0, ...longTasks),
+    longTaskCount: longTasks.length,
+    inpJ: Math.max(0, ...keys),
+    heapMB: await page.evaluate(() => Math.round(((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1e6)),
+  };
+  console.log('perf', JSON.stringify(metrics));
+  await info.attach('perf.json', { body: JSON.stringify(metrics, null, 2), contentType: 'application/json' });
+  expect(loaded).toBeGreaterThanOrEqual(ROWS);
+  expect(metrics.inpJ).toBeLessThan(100);
+  expect(metrics.longTaskMax).toBeLessThanOrEqual(100);
+});

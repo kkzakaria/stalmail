@@ -76,7 +76,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const threadId = threadOf(route);
   const mv = useMailView(viewKey);
   const labels = useMemo(() => labelsOf(s.mailboxes, colors), [s.mailboxes, colors]);
-  const acts = viewActions(route);
+  // Stable tant que le dossier ne change pas (ouvrir un fil change la route) : les lignes de la liste sont mémorisées.
+  const actsKey = route.name === 'folder' ? route.folder : route.name;
+  const acts = useMemo(() => viewActions(route), [actsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const session = client.session();
   const username = session?.username ?? '';
   const renderAccount = session?.accountId;
