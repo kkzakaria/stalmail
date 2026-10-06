@@ -327,10 +327,11 @@ le range dans Archive. La boîte Archive est créée à la demande (`Mailbox/set
 n'en crée pas pour un nouveau compte.
 
 **Mises à jour optimistes** : l'action s'applique immédiatement au store, puis `Email/set`. Échec →
-rollback local + toast d'erreur. **« Annuler »** envoie au serveur l'opération inverse (snapshot des
-`mailboxIds`/`keywords` d'avant l'action) : ce n'est pas un simple rollback local.
+rollback local + toast d'erreur. **« Annuler »** envoie au serveur le patch inverse (seulement les chemins
+que l'action a changés, remis à leur valeur précédente) : ce n'est pas un simple rollback local.
 La synchronisation (`/changes`) attend la fin des actions en cours. Les emails visés sont relus juste avant
-l'`Email/set` : « Annuler » renvoie cet état (remplacement complet de `mailboxIds` et `keywords`).
+l'`Email/set` ; une modification faite ailleurs entre-temps est conservée (issue #10). Après un changement
+de compte, « Annuler » est refusé (ids de l'ancien compte) et l'action en cours est abandonnée.
 
 **Correspondance design → JMAP**
 

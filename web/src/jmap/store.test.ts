@@ -206,6 +206,24 @@ describe('étiquettes (réglages)', () => {
     expect(srv.db.get('e1')!.mailboxIds).toEqual({ lb: true });
     expect(s.getState().mailboxes.map((m) => m.id)).toContain('lb');
   });
+  it('supprimer : reset() pendant l’opération → accountChanged, ni destruction ni Email/set après le changement de compte', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { lb: true } })]);
+    const s = await ready(srv);
+    const release = srv.hold();
+    const p = s.deleteLabel('lb');
+    s.reset();
+    release();
+    await expect(p).rejects.toMatchObject({ type: 'accountChanged' });
+    expect(srv.calls('Mailbox/set').some((c) => c.args.destroy)).toBe(false);
+    expect(srv.calls('Email/set')).toHaveLength(0);
+  });
+  it('supprimer : étiquette avec sous-dossier refusée, rien n’est déplacé', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { lb: true } })]);
+    srv.h['Mailbox/get'] = () => ({ list: [...MAILBOXES, { ...mb('ch', null), parentId: 'lb' }], state: 'M1' });
+    const s = await ready(srv);
+    await expect(s.deleteLabel('lb')).rejects.toMatchObject({ type: 'mailboxHasChild' });
+    expect(srv.calls('Email/set')).toHaveLength(0);
+  });
   it('création : abonnée (visible des autres clients IMAP)', async () => {
     const srv = fakeServer([]);
     const s = await ready(srv);
@@ -264,6 +282,16 @@ describe('store', () => {
     srv.db.get('e2')!.mailboxIds.lb = true; // étiqueté ailleurs
     await undo!();
     expect(srv.db.get('e2')).toMatchObject({ mailboxIds: { in: true, lb: true }, keywords: { $flagged: true } });
+  });
+
+  it('Annuler après un changement de compte : refusé, aucun Email/set', async () => {
+    const srv = fakeServer([item(1), item(2)]);
+    const s = await ready(srv);
+    const undo = await s.act({ type: 'archive' }, ['t2']);
+    const sets = srv.calls('Email/set').length;
+    s.reset();
+    await expect(undo!()).rejects.toMatchObject({ type: 'accountChanged' });
+    expect(srv.calls('Email/set')).toHaveLength(sets);
   });
 
   it('action B pendant le rechargement qui suit l’action A : la ligne de B ne réapparaît pas', async () => {
@@ -409,7 +437,7 @@ describe('store : concurrence', () => {
     const release2 = h.hold('Email/get');
     const fresh = s.act({ type: 'flag', on: true }, ['t2']);
     release1();
-    await old;
+    await expect(old).rejects.toMatchObject({ type: 'accountChanged' });
     await s.sync();
     expect(srv.calls('Email/changes')).toHaveLength(0); // l’action de la nouvelle session est toujours en cours
     release2();

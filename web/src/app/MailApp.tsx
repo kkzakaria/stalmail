@@ -227,8 +227,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
         const msg = toastFor(a, ids.length, labels);
         if (!msg || (isMove(a) && !undo)) return;
         show(msg, undo ? { label: t.toast.undo, run: () => void undo().catch(() => show(t.toast.undoFailed)) } : undefined);
-      } catch {
-        show(t.toast.failed);
+      } catch (e) {
+        if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
       }
     },
     [threadId, closeThread, mv, store, labels, show],
@@ -278,8 +278,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     try {
       await store.deleteLabel(label.id);
       show(t.settings.labelDeleted(label.name));
-    } catch {
-      show(t.toast.failed);
+    } catch (e) {
+      if (e instanceof JmapError && e.type === 'mailboxHasChild') show(t.settings.labelHasChildren);
+      else if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
     }
   };
 

@@ -253,8 +253,10 @@ export function createStore(client: Pick<Client, 'request'>) {
         if (Object.keys(inv).length) snapshot[e.id] = inv;
       }
       if (!Object.keys(update).length) return null;
+      if (g !== gen) throw new JmapError('accountChanged'); // les ids sont ceux de l'ancien compte
       setResult(await client.request([['Email/set', { update }, 's']]), 's');
       return async () => {
+        if (g !== gen) throw new JmapError('accountChanged');
         setResult(await client.request([['Email/set', { update: snapshot }, 'u']]), 'u');
         await sync();
       };
@@ -300,12 +302,19 @@ export function createStore(client: Pick<Client, 'request'>) {
   // Supprimer une étiquette ne supprime aucun message : ceux qui n'étaient que sous elle passent dans Archivés,
   // puis la boîte est détruite (onDestroyRemoveEmails ne retire alors plus que l'étiquette).
   async function deleteLabel(id: string) {
+    if (state.mailboxes.some((m) => m.parentId === id)) throw new JmapError('mailboxHasChild', id);
+    const g = gen;
+    const same = () => {
+      if (g !== gen) throw new JmapError('accountChanged', id); // les ids sont ceux de l'ancien compte
+    };
     await ensureArchive();
+    same();
     const archive = roles().archive!;
     // Messages déplacés par lots, chacun vérifié (setResult) avant de détruire : la boîte n'est détruite que vide
     // (sans onDestroyRemoveEmails), donc un message arrivé entre-temps fait échouer la destruction au lieu d'être perdu.
     let last = '';
     for (;;) {
+      same();
       const r = await client.request([
         ['Email/query', { filter: { inMailbox: id }, position: 0, limit: LABEL_PAGE }, 'lq'],
         ['Email/get', { '#ids': { resultOf: 'lq', name: 'Email/query', path: '/ids' }, properties: ['mailboxIds'] }, 'lg'],
@@ -317,8 +326,10 @@ export function createStore(client: Pick<Client, 'request'>) {
       const update = Object.fromEntries(
         list.map((e) => [e.id, Object.keys(e.mailboxIds).filter((k) => e.mailboxIds[k]).length === 1 ? { [`mailboxIds/${archive}`]: true, [`mailboxIds/${id}`]: null } : { [`mailboxIds/${id}`]: null }]),
       );
+      same();
       setResult(await client.request([['Email/set', { update }, 'a']]), 'a');
     }
+    same();
     await setMailboxes([['Mailbox/set', { destroy: [id] }, 's']]);
     void sync();
   }
