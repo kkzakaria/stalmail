@@ -207,8 +207,8 @@ export interface MailListProps {
 }
 
 // Conteneur des lignes (react-virtuoso) : la liste d'options au sens ARIA, flèches haut/bas.
-function RowsList({ context, ...props }: ListProps & { context: { onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void } }) {
-  return <div {...props} className="rows-in" role="listbox" aria-label={t.list.label} aria-multiselectable="true" onKeyDown={context.onKeyDown} />;
+function RowsList({ context, ...props }: ListProps & { context: { onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void; loaded: number } }) {
+  return <div {...props} data-loaded={context.loaded} className="rows-in" role="listbox" aria-label={t.list.label} aria-multiselectable="true" onKeyDown={context.onKeyDown} />;
 }
 
 export function MailList(p: MailListProps) {
@@ -327,7 +327,12 @@ export function MailList(p: MailListProps) {
   const unread = items.filter((i) => !i.keywords.$seen).length;
   const pinnedOf = (i: ListItem) => !!i.keywords.$pinned;
   const hasPinned = items.some(pinnedOf);
-  const focusId = items.some((i) => i.threadId === p.selectedId) ? p.selectedId : items[0]?.threadId;
+  // Arrêt de tabulation itinérant : la ligne sélectionnée si elle est rendue, sinon la première ligne rendue.
+  const [range, setRange] = useState({ startIndex: 0, endIndex: 0 });
+  const selIndex = items.findIndex((i) => i.threadId === p.selectedId);
+  const tabIndex = selIndex >= range.startIndex && selIndex <= range.endIndex ? selIndex : Math.min(range.startIndex, items.length - 1);
+  const pinnedCount = items.filter(pinnedOf).length;
+  const setSize = Math.max(items.length, pinnedCount + (list?.total ?? 0));
   const emptyText = p.query ? t.list.emptySearch : p.date.id !== 'all' ? t.list.emptyDate : t.list.emptyFolder;
 
   return (
@@ -451,7 +456,8 @@ export function MailList(p: MailListProps) {
               data={items}
               computeItemKey={(_, it) => it.threadId}
               increaseViewportBy={600}
-              context={{ onKeyDown: moveFocus }}
+              rangeChanged={setRange}
+              context={{ onKeyDown: moveFocus, loaded: items.length }}
               components={{ List: RowsList }}
               itemContent={(i, it) => (
                 <>
@@ -464,9 +470,9 @@ export function MailList(p: MailListProps) {
                     lead={p.leadOf(it)}
                     selected={it.threadId === p.selectedId}
                     checked={p.checked.has(it.threadId)}
-                    focusable={it.threadId === focusId}
+                    focusable={i === tabIndex}
                     pos={i + 1}
-                    size={items.length}
+                    size={setSize}
                     selecting={selecting}
                     touch={p.touch}
                     acts={p.acts}

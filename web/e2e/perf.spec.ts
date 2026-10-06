@@ -27,7 +27,7 @@ test(`performance de la liste (spec §8.3) : ${ROWS} lignes, INP sur j < 100 ms,
   });
   // Liste virtualisée : seules les lignes visibles sont dans le DOM ; aria-setsize donne le nombre de lignes chargées.
   const scroller = page.locator('.list-rows');
-  const loadedRows = async () => Number(await rows.first().getAttribute('aria-setsize'));
+  const loadedRows = async () => Number(await page.locator('[role=listbox]').getAttribute('data-loaded'));
   for (let n = await loadedRows(), stall = 0; n < ROWS && stall < 50; ) {
     await scroller.evaluate((el) => el.scrollTo(0, el.scrollHeight));
     await page.waitForTimeout(150);
@@ -38,17 +38,29 @@ test(`performance de la liste (spec §8.3) : ${ROWS} lignes, INP sur j < 100 ms,
   const loaded = await loadedRows();
   const longTasks = await page.evaluate(() => window.__long);
 
+  // Clavier (spec §7.5) : depuis la recherche, Tab atteint la liste virtualisée même défilée.
+  await page.getByLabel('Rechercher dans les messages').focus();
+  let reached = false;
+  for (let i = 0; i < 20 && !reached; i++) {
+    await page.keyboard.press('Tab');
+    reached = await page.evaluate(() => document.activeElement?.getAttribute('role') === 'option');
+  }
+  expect(reached).toBe(true);
+
   // INP sur j : durée des évènements clavier (Event Timing), du keydown à l'image suivante.
   await page.evaluate(() => {
     window.__events = [];
     new PerformanceObserver((l) => window.__events.push(...l.getEntries().map((e) => ({ name: e.name, duration: e.duration })))).observe({ type: 'event', durationThreshold: 16, buffered: false } as PerformanceObserverInit);
   });
-  await page.locator('body').click({ position: { x: 1, y: 1 } }); // focus hors champ : les raccourcis sont actifs
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); // focus hors champ : les raccourcis sont actifs
   for (let i = 0; i < 5; i++) {
     await page.keyboard.press('j');
     await page.waitForTimeout(300);
   }
   const keys = await page.evaluate(() => window.__events.filter((e) => e.name.startsWith('key')).map((e) => e.duration));
+  expect(keys.length).toBeGreaterThan(0);
+  await expect(page).toHaveURL(/\/mail\/inbox\/.+/);
+  await expect(messages(page).locator('[role=option][aria-selected=true]')).toBeFocused();
   const metrics = {
     rows: loaded,
     domNodes: await page.evaluate(() => document.getElementsByTagName('*').length),
