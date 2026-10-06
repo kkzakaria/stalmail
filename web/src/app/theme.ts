@@ -12,8 +12,12 @@ export function getTheme(): Theme {
   return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+// Couleur de la barre du système (PWA installée, navigateur mobile) : fond de l'application dans le thème choisi.
+const THEME_COLOR: Record<Theme, string> = { light: '#f6f6f4', dark: '#0e0f12' };
+
 export function applyTheme(theme: Theme, persist = false) {
   document.documentElement.setAttribute('data-theme', theme);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOR[theme]);
   if (!persist) return;
   try {
     localStorage.setItem(KEY, theme);

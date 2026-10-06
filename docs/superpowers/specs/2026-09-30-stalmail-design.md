@@ -1,6 +1,6 @@
 # Stalmail — spécification de conception (V1)
 
-Date : 2026-09-30 · Statut : en revue (rév. 8, après plan 4c ; rév. 7 : après plan 4b ; rév. 6 : après plan 4a ; rév. 5 : après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
+Date : 2026-09-30 · Statut : en revue (rév. 9, après plan 4d ; rév. 8 : après plan 4c ; rév. 7 : après plan 4b ; rév. 6 : après plan 4a ; rév. 5 : après plan 3 ; rév. 4 : après plan 2 ; rév. 3 : après spikes — voir `spikes/FINDINGS.md`)
 
 ## 1. Objectif
 
@@ -69,7 +69,7 @@ stalmail/
 | Service | Image | Ports publics |
 |---|---|---|
 | `stalwart` | `stalwartlabs/stalwart:v0.16.24@sha256:ec011be2…` (tag **et** digest, FINDINGS §1) | 25, 465, 993, 4190 ; `ADMIN_PORT` → listener HTTPS natif de Stalwart. Pas de 587 : la soumission passe par 465 (TLS implicite) |
-| `stalmail-web` | `ghcr.io/<org>/stalmail-web:<STALMAIL_VERSION>` ; construit localement (`build: .`) jusqu'à la publication GHCR (plan 4) | 80, `WEBMAIL_PORT` |
+| `stalmail-web` | `stalmail-web:<STALMAIL_VERSION>`, construit sur le serveur (`build: .`) par `install.sh` ; la même image est publiée à chaque version sur `ghcr.io/<org>/stalmail-web` (§9), sans être utilisée par l'installation (fonctionne avec un dépôt privé, sans jeton) | 80, `WEBMAIL_PORT` |
 
 - Le listener HTTP interne de Stalwart (`stalwart:8080`) n'est jamais publié : il ne sert qu'à Caddy.
   L'API d'administration est publiée sur `127.0.0.1:${STALWART_API_PORT:-18080}` (loopback) pour `install.sh`.
@@ -362,6 +362,8 @@ de compte, « Annuler » est refusé (ids de l'ancien compte) et l'action en cou
 > **Plan 4b (livré)** : éditeur, envoi annulable côté serveur, brouillons automatiques, pièces jointes et images intégrées, réponse rapide, répondre à tous, transfert, raccourcis `c` et Ctrl+Entrée.
 >
 > **Plan 4c (livré)** : Réglages (§7.4), Aide et raccourci `?` (version affichée), notifications d'arrivée (toast « Nouveau message », notification système, son), sélecteur de comptes, « Annuler » par correctif inverse (issue #10), corrections de l'issue #12. PWA, polices, performance et release : plan 4d.
+>
+> **Plan 4d (livré)** : PWA, polices auto-hébergées (choix dans Apparence), liste virtualisée (protocole §8.3), workflow de release GHCR, version 0.1.0.
 
 ```
 web/src/
@@ -381,8 +383,8 @@ web/src/
 └── main.tsx
 ```
 
-Dépendances d'exécution : `react`, `react-dom`, `dompurify`. `react-virtuoso` seulement si le
-protocole §8.3 l'exige.
+Dépendances d'exécution : `react`, `react-dom`, `dompurify`, `react-virtuoso` (retenu par le protocole §8.3).
+Polices : `@fontsource-variable/*` (fichiers copiés au build).
 
 **Langue** : français seul en V1. Chaînes centralisées dans `strings.ts` ; dates et durées via
 `Intl.DateTimeFormat` / `Intl.RelativeTimeFormat` (locale `fr`). L'ajout d'une langue ne touche pas
@@ -392,8 +394,13 @@ les composants.
 service worker** en V1. Hauteurs en `100dvh` (iOS). Sur iOS, les notifications exigent l'app
 installée : l'indiquer dans Réglages → Notifications.
 
-**Vie privée** : aucune ressource externe, aucune télémétrie. Les polices auto-hébergées arrivent au
-plan 4c (d'ici là, repli sur les polices système).
+**Vie privée** : aucune ressource externe, aucune télémétrie. Polices auto-hébergées (`@fontsource-variable` :
+Onest, Inter Tight, Newsreader, Geist Mono, licence OFL 1.1), copiées dans `dist/` au build ; police de
+l'interface au choix dans Réglages → Apparence.
+
+**PWA (plan 4d)** : `manifest.webmanifest` (`display: standalone`, icônes 192/512, masquable, SVG), icône
+`apple-touch-icon`, `theme-color` mis à jour selon le thème choisi ; icônes produites par
+`web/scripts/icons.ts` depuis `public/icons/icon.svg`.
 
 ### 7.1 Routes (`useRoute`, ~40 lignes sur `history.pushState` / `popstate`)
 
@@ -456,7 +463,7 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 
 « Tri et alertes » (expéditeurs bloqués via Sieve) : V1.1.
 
-Écarts au prototype (plan 4c) : « Intelligence » retirée (pas d'IA) ; police de l'interface au plan 4d (polices
+Écarts au prototype (plan 4c) : « Intelligence » retirée (pas d'IA) ; police de l'interface livrée au plan 4d (polices
 auto-hébergées) ; « Couleur du compte », « Fuseau horaire », « Envoyer puis archiver », « Accusés de lecture »,
 « Insérer automatiquement la signature » non repris (la signature s'insère par le bouton de l'éditeur ; elle est enregistrée en quittant les réglages, nouvel essai après un échec) ; supprimer
 une étiquette ne supprime aucun message : ils sont d'abord sortis de l'étiquette par lots vérifiés (ceux qui n'étaient que sous elle passent dans Archivés), puis la boîte est détruite sans `onDestroyRemoveEmails` (un message arrivé entre-temps fait échouer la suppression au lieu d'être perdu) ; notifications
@@ -487,7 +494,7 @@ seulement pour le compte actif ; une arrivée ne remplace jamais un toast affich
 
 ### 8.2 Bout en bout (Playwright contre une vraie installation : `install.sh` en localhost, build de production servi par Caddy ; `tests/e2e-web.sh`)
 
-Scénarios 1–2 livrés au plan 3 ; 4 (archiver + annuler, étiqueter un fil de deux messages, lu/non lu, recherche), 5 (390 px) au plan 4a ; 3 et 6 (rédaction comprise) au plan 4b ; réglages, aide, arrivées et compte de groupe au plan 4c ; le 7 au plan 4d.
+Scénarios 1–2 livrés au plan 3 ; 4 (archiver + annuler, étiqueter un fil de deux messages, lu/non lu, recherche), 5 (390 px) au plan 4a ; 3 et 6 (rédaction comprise) au plan 4b ; réglages, aide, arrivées et compte de groupe au plan 4c ; le 7 (performance) et la PWA au plan 4d.
 
 1. Connexion, dont compte avec 2FA TOTP.
 2. Mail envoyé en SMTP → visible sans rechargement (push).
@@ -509,6 +516,19 @@ Scénarios 1–2 livrés au plan 3 ; 4 (archiver + annuler, étiqueter un fil de
 - Étape 2 sinon : `react-virtuoso` dans `MailList`.
 - Le test reste en CI comme garde-fou de régression.
 
+Résultats (plan 4d, Chromium, installation localhost) :
+
+| Mesure à 3 000 lignes | Sans optimisation | Étape 1 (`content-visibility`) | Lignes mémorisées | Étape 2 (`react-virtuoso`) |
+|---|---|---|---|---|
+| Nœuds DOM | 99 172 | 99 172 | 99 172 | 752 |
+| Tâche longue max. (défilement) | 163 ms | 134 ms | 109–188 ms | aucune |
+| INP sur `j` | 408 ms | 336 ms | 144–264 ms | 24 ms |
+
+Étape 1 insuffisante : la virtualisation est retenue (avec les lignes mémorisées, `React.memo`). À 50 000 messages
+et 5 000 lignes chargées : 752 nœuds, aucune tâche longue, INP 40 ms, tas 14 Mo. Le test de CI tourne sur un
+compte dédié (« perf », 3 100 messages injectés par `web/e2e/seed.ts`) ; `PERF_SEED` / `PERF_ROWS` règlent les paliers.
+Lignes absentes du DOM : `aria-setsize` / `aria-posinset` sur chaque option, focus amené par `scrollIntoView`.
+
 ### 8.4 `install.sh`
 
 ShellCheck ; exécution non interactive en CI (`MAIL_HOSTNAME=localhost`) → vérifie domaine, premier
@@ -520,7 +540,8 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
 1. Chaque push (job `web`, `.github/workflows/web.yml`) : typecheck, Vitest. « lint » = `tsc --noEmit` (pas d'ESLint en V1).
 2. PR et `main` : Playwright (`tests/e2e-web.sh`, job `web`) ; job `install` (`.github/workflows/install.yml`) : ShellCheck,
    `tests/unit.sh`, `tests/stack.sh`, `tests/e2e-install.sh`.
-3. Tag `v*` : build et push `ghcr.io/<org>/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`).
+3. Tag `v*` (`.github/workflows/release.yml`) : vérifie tag = `VERSION` = `web/package.json`, puis build et push
+   `ghcr.io/<org>/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`). `tests/unit.sh` vérifie aussi `VERSION` = `web/package.json`.
 
 ## 10. Versionnage, sauvegardes et mises à jour
 

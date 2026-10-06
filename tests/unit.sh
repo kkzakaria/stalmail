@@ -305,5 +305,8 @@ t "relais : notUpdated → die, jamais relay" bash -c '
   ( provision_relay ) >/dev/null 2>&1; rc=$?
   [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
 
+# Version du produit (spec §10) : VERSION et web/package.json identiques (la release les vérifie contre le tag).
+t "VERSION = version de web/package.json" eq "$(jq -r .version "$ROOT/web/package.json")" "$(cat "$ROOT/VERSION")"
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

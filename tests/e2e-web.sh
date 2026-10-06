@@ -23,6 +23,12 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
     jq -cn "[[\"x:Account/set\",{create:{t:{\"@type\":\"User\",name:\"totp\",domainId:env.D,
       credentials:{\"0\":{\"@type\":\"Password\",secret:\"totp-e2e-password\",otpAuth:env.O}}}}},\"c\"]]" | stalwart_api >/dev/null'
 
+# Compte « perf » du protocole de performance (spec §8.3) : courrier de masse, isolé des autres scénarios.
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
+  did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
+  D=$did jq -cn "[[\"x:Account/set\",{create:{p:{\"@type\":\"User\",name:\"perf\",domainId:env.D,
+      credentials:{\"0\":{\"@type\":\"Password\",secret:\"perf-e2e-password\"}}}}},\"c\"]]" | stalwart_api | jq -e ".methodResponses[0][1].created.p.id" >/dev/null'
+
 # Compte de groupe « equipe » dont alice est membre : boîte partagée du sélecteur de comptes (plan 4c).
 bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
   did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
@@ -41,5 +47,6 @@ docker compose -p "$COMPOSE_PROJECT_NAME" up -d --force-recreate --wait stalwart
 E2E_ALICE_PASSWORD=$(bash -c 'source ./install.sh; env_get ADMIN_EMAIL_PASSWORD')
 export E2E_BASE_URL=https://localhost E2E_INSTALL_DIR=$W E2E_ALICE_EMAIL=alice@example.test E2E_ALICE_PASSWORD
 export E2E_TOTP_EMAIL=totp@example.test E2E_TOTP_PASSWORD=totp-e2e-password E2E_TOTP_SECRET=$TOTP_SECRET
+export E2E_PERF_EMAIL=perf@example.test E2E_PERF_PASSWORD=perf-e2e-password
 cd "$ROOT/web"
 npx playwright test

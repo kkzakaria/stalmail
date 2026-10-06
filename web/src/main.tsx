@@ -6,6 +6,11 @@ import { createClient } from './jmap/client';
 import { createStore } from './jmap/store';
 import { applyAppearance, getPrefs } from './app/prefs';
 import { applyTheme, getTheme } from './app/theme';
+// Polices auto-hébergées (spec §7 Vie privée) : fichiers woff2 copiés dans dist/, sous-ensembles chargés à la demande.
+import '@fontsource-variable/onest';
+import '@fontsource-variable/inter-tight';
+import '@fontsource-variable/newsreader';
+import '@fontsource-variable/geist-mono';
 import './mail.css';
 
 const origin = window.location.origin;

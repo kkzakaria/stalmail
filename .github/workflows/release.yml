@@ -1,0 +1,53 @@
+name: release
+
+# Tag vX.Y.Z (spec §9.3) : image du webmail publiée sur ghcr.io/<propriétaire>/stalmail-web (X.Y.Z, X.Y, latest).
+# L'installation continue de construire l'image sur le serveur (spec §4.1) : la publication sert à qui veut l'image prête.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Tag sur un commit de main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::le tag $GITHUB_REF_NAME ne pointe pas sur un commit de main"; exit 1; }
+      - name: Version du tag = VERSION = web/package.json, section datée du CHANGELOG
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          [[ $v == "$(cat VERSION)" ]] || { echo "::error::tag $GITHUB_REF_NAME ≠ VERSION $(cat VERSION)"; exit 1; }
+          [[ $v == "$(jq -r .version web/package.json)" ]] || { echo "::error::tag $GITHUB_REF_NAME ≠ web/package.json"; exit 1; }
+          grep -qF "## [$v] - " CHANGELOG.md || { echo "::error::CHANGELOG.md sans section « ## [$v] - <date> »"; exit 1; }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/stalmail-web
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

@@ -20,9 +20,9 @@
   --r-lg: 16px;
   --r-xl: 22px;
 
-  --ui-font: 'Onest', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --mono-font: 'Geist Mono', 'JetBrains Mono', ui-monospace, monospace;
-  --serif-font: 'Newsreader', Georgia, serif;
+  --ui-font: 'Onest Variable', 'Onest', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --mono-font: 'Geist Mono Variable', 'Geist Mono', 'JetBrains Mono', ui-monospace, monospace;
+  --serif-font: 'Newsreader Variable', 'Newsreader', Georgia, serif;
 }
 
 /* ---------- THEME : clair épuré ---------- */
@@ -78,6 +78,8 @@ html, body, #root {
   height: 100%;
   margin: 0;
 }
+/* iOS : hauteur de la zone visible, barres du navigateur déduites (spec §7, PWA). */
+body { height: 100dvh; }
 
 body {
   font-family: var(--ui-font);

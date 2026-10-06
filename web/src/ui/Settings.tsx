@@ -2,7 +2,7 @@
 // sur mobile liste puis panneau (« drill »). Compte : stocké sur le serveur ; appareil : localStorage.
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { canNotify, unlockAudio } from '../app/notify';
-import { ACCENTS, DENSITIES, LIST_WIDTH, setPrefs, usePrefs } from '../app/prefs';
+import { ACCENTS, DENSITIES, FONTS, LIST_WIDTH, setPrefs, usePrefs, type Font } from '../app/prefs';
 import type { Theme } from '../app/theme';
 import { sendDelay, setSendDelay } from '../app/useSend';
 import { htmlToText, parseRecipients } from '../jmap/compose';
@@ -100,6 +100,15 @@ function Appearance({ theme, onTheme }: { theme: Theme; onTheme: (v: Theme) => v
       <Card title={t.settings.list} last>
         <Row title={t.settings.density} desc={t.settings.densityDesc}>
           <Seg label={t.settings.density} value={p.density} options={DENSITIES.map((d) => ({ value: d, label: t.settings.densities[d] }))} onChange={(density) => setPrefs({ density })} />
+        </Row>
+        <Row title={t.settings.font}>
+          <select className="set-select" aria-label={t.settings.font} value={p.font} onChange={(e) => setPrefs({ font: e.target.value as Font })}>
+            {(Object.keys(FONTS) as Font[]).map((f) => (
+              <option key={f} value={f}>
+                {t.settings.fonts[f]}
+              </option>
+            ))}
+          </select>
         </Row>
         <Row title={t.settings.listWidth} desc={t.settings.px(p.listWidth)}>
           <input type="range" className="set-range" aria-label={t.settings.listWidth} min={LIST_WIDTH.min} max={LIST_WIDTH.max} step={LIST_WIDTH.step} value={p.listWidth} onChange={(e) => setPrefs({ listWidth: Number(e.target.value) })} />

@@ -39,6 +39,31 @@ test('réglages de l’appareil : accent, densité et délai d’envoi gardés a
   await expect(page.getByRole('button', { name: 'Afficher les images' })).toHaveCount(0);
 });
 
+test('polices auto-hébergées : Onest chargée depuis le webmail, police changée dans Apparence, aucune requête externe', async ({ page }) => {
+  const external: string[] = [];
+  page.on('request', (r) => {
+    const u = new URL(r.url());
+    if (!['data:', 'blob:'].includes(u.protocol) && u.origin !== new URL(page.url() || env('E2E_BASE_URL')).origin) external.push(r.url());
+  });
+  const woff2: string[] = [];
+  page.on('response', (r) => {
+    if (r.status() === 200 && new URL(r.url()).pathname.endsWith('.woff2')) woff2.push(r.url());
+  });
+  await page.reload();
+  await expectInbox(page);
+  await page.evaluate(() => document.fonts.ready);
+  expect(woff2.some((u) => u.includes('/onest-'))).toBe(true);
+  expect(await page.evaluate(() => document.fonts.check('14px "Onest Variable"'))).toBe(true);
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Apparence/ }).click();
+  await page.getByLabel('Police de l’interface').selectOption('inter');
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"Inter Tight Variable"/);
+  await expect.poll(() => page.evaluate(() => document.fonts.check('14px "Inter Tight Variable"'))).toBe(true);
+  await expect.poll(() => woff2.some((u) => u.includes('/inter-tight-'))).toBe(true);
+  expect(external).toEqual([]);
+});
+
 // Identité d'alice remise par défaut (nom = adresse) : les autres scénarios ne dépendent pas de ce test.
 async function resetIdentity() {
   const ids = (await jmap([['Identity/get', {}, 'g']]))[0][1].list.filter((i: { email: string }) => i.email === env('E2E_ALICE_EMAIL'));
