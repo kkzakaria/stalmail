@@ -44,6 +44,10 @@ t "/api/auth relayé à Stalwart (pas le fallback SPA)" \
   bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{}" https://localhost:8444/api/auth); [[ $c != 200 ]]'
 t "/config.json : adresse de l'espace compte (port d'administration)" \
   test "$(curl -sk https://localhost:8444/config.json | jq -r .accountUrl)" = "https://localhost:8445/account/"
+t "PWA : manifeste servi en JSON de manifeste, sans cache" \
+  bash -c 'grep -qi "^content-type: application/manifest+json" <<<"$1" && grep -qi "^cache-control: no-cache" <<<"$1"' _ "$(hdr https://localhost:8444/manifest.webmanifest)"
+t "PWA : icônes du manifeste servies" \
+  bash -c 'for i in $(curl -sk https://localhost:8444/manifest.webmanifest | jq -r ".icons[].src"); do [[ $(curl -sk -o /dev/null -w "%{http_code}" "https://localhost:8444$i") == 200 ]] || exit 1; done'
 t "HTTP → HTTPS avec le port 8444" \
   test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/boite?x=1)" = "308 https://localhost:8444/boite?x=1"
 t "challenge ACME relayé à Stalwart (pas de redirection)" \

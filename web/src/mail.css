@@ -78,6 +78,8 @@ html, body, #root {
   height: 100%;
   margin: 0;
 }
+/* iOS : hauteur de la zone visible, barres du navigateur déduites (spec §7, PWA). */
+body { height: 100dvh; }
 
 body {
   font-family: var(--ui-font);
