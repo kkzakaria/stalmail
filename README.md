@@ -59,6 +59,10 @@ Comptes de dev : `alice@example.test` / `alice-dev-password` ; `totp@example.tes
 
 Raccourcis du webmail : `/` rechercher, `j`/`k` conversation suivante/précédente, `Entrée` ouvrir, `u` fermer, `e` archiver, `#` supprimer, `s` favori, `x` sélectionner, `g` puis `i`/`f`/`e`/`b`/`a`/`j`/`c` pour changer de dossier, `c` nouveau message, Ctrl+Entrée envoyer.
 
+Performance (spec §8.3) : `tests/e2e-web.sh` charge 3 000 conversations dans le compte de test « perf » et vérifie la réactivité ; paliers plus lourds : `PERF_SEED=50000 PERF_ROWS=5000 bash tests/e2e-web.sh`.
+
+Publier une version : mettre la même version dans `VERSION` et `web/package.json`, dater sa section dans `CHANGELOG.md` (avec « Migration »), fusionner, puis `git tag vX.Y.Z && git push origin vX.Y.Z`. Le workflow `release` vérifie la version et publie l'image `ghcr.io/kkzakaria/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`) ; tant que le dépôt est privé, l'image l'est aussi.
+
 Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright contre une vraie installation en localhost, plusieurs minutes) ; `bash tests/unit.sh`, `bash tests/stack.sh`, `bash tests/e2e-install.sh` pour `install.sh` et la pile. Playwright demande les dépendances système de Chromium : `cd web && sudo npx playwright install-deps chromium`.
 
 ## Récupération
@@ -74,4 +78,4 @@ Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright cont
 
 ## Données personnelles (RGPD)
 
-Vous êtes responsable du traitement des données de votre serveur. stalmail-web ne charge aucune ressource externe et n'envoie aucune télémétrie.
+Vous êtes responsable du traitement des données de votre serveur. stalmail-web ne charge aucune ressource externe et n'envoie aucune télémétrie ; ses polices sont servies par le serveur lui-même (licence SIL OFL 1.1).
