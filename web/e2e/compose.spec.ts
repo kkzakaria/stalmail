@@ -78,6 +78,15 @@ test('brouillon rouvert puis vidé : supprimé à la fermeture (issue #12)', asy
   await expect.poll(async () => (await emailsBySubject(subject)).length, { timeout: 15_000 }).toBe(0);
 });
 
+test('fermer l’éditeur rend le focus au bouton d’origine', async ({ page }) => {
+  await start(page, '0');
+  const b = page.getByRole('complementary', { name: 'Navigation' }).getByRole('button', { name: 'Nouveau message' });
+  await b.click();
+  await page.getByRole('dialog', { name: 'Rédaction' }).getByRole('button', { name: 'Fermer' }).click();
+  await expect(page.getByRole('dialog', { name: 'Rédaction' })).toHaveCount(0);
+  await expect(b).toBeFocused();
+});
+
 test('destinataire non valide, puis un seul éditeur à la fois', async ({ page }) => {
   await start(page, '0');
   await page.getByRole('button', { name: 'Nouveau message' }).first().click();
