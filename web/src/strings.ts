@@ -147,6 +147,8 @@ export const t = {
     densityDesc: 'Espacement des conversations dans la liste',
     densities: { compact: 'Compacte', regular: 'Normale', comfy: 'Confort' },
     listWidth: 'Largeur de la liste',
+    font: 'Police de l’interface',
+    fonts: { onest: 'Onest', inter: 'Inter Tight', newsreader: 'Newsreader (serif)', geist: 'Geist Mono' },
     px: (n: number) => `${n} px`,
     identity: 'Identité',
     name: 'Nom affiché',
