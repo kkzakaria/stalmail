@@ -27,11 +27,30 @@ function fakeServer(emails: Item[]) {
   let version = 1;
   let fail = false;
   let gate: Promise<void> | null = null;
+  let created: string[] = [];
   const inBox = (box: string) => [...db.values()].filter((e) => e.mailboxIds[box]).map((e) => e.id);
   const threadOf = (tid: string) => [...db.values()].filter((e) => e.threadId === tid).map((e) => e.id);
   const h: Record<string, (a: Args, id: string) => Res> = {
     'Mailbox/get': () => ({ list: boxes, state: 'M1' }),
     'Mailbox/set': (a) => {
+      if (a.update) {
+        const [bid, v] = Object.entries(a.update as Record<string, { name: string }>)[0];
+        if (boxes.some((b) => b.name === v.name)) return { notUpdated: { [bid]: { type: 'invalidProperties' } } };
+        boxes = boxes.map((b) => (b.id === bid ? { ...b, name: v.name } : b));
+        return { updated: { [bid]: null } };
+      }
+      if (a.destroy) {
+        const bid = (a.destroy as string[])[0];
+        const inside = inBox(bid);
+        if (inside.length && !a.onDestroyRemoveEmails) return { notDestroyed: { [bid]: { type: 'mailboxHasEmail' } } };
+        for (const eid of inside) {
+          const { [bid]: _, ...rest } = db.get(eid)!.mailboxIds;
+          if (Object.keys(rest).length) db.set(eid, { ...db.get(eid)!, mailboxIds: rest });
+          else db.delete(eid);
+        }
+        boxes = boxes.filter((b) => b.id !== bid);
+        return { destroyed: [bid] };
+      }
       const [k, v] = Object.entries(a.create as Record<string, { name: string; role?: string }>)[0];
       const id = v.role ?? 'new';
       boxes = [...boxes, mb(id, v.role ?? null, v.name)];
@@ -39,6 +58,7 @@ function fakeServer(emails: Item[]) {
     },
     'Email/query': (a, id) => {
       if (id === 'p') return { ids: [] };
+      if (id === 'lq') return { ids: (page = inBox(a.filter.inMailbox).slice(a.position, a.position + a.limit)) };
       const box = (a.filter.conditions as Args[]).find((c) => c.inMailbox)?.inMailbox ?? 'in';
       const all = inBox(box);
       const pos = a.position ?? 0;
@@ -47,7 +67,7 @@ function fakeServer(emails: Item[]) {
     },
     'Email/get': (a, id) => {
       if (id === 'pg') return { list: [], state: `E${version}` };
-      const ids: string[] = id === 'og' ? page : id === 'e' ? threadOf(thread) : a.ids;
+      const ids: string[] = id === 'og' || id === 'lg' ? page : id === 'e' ? threadOf(thread) : a.ids;
       return { list: ids.flatMap((x) => db.get(x) ?? []), state: `E${version}` };
     },
     'Thread/get': (a, id) => {
@@ -65,13 +85,19 @@ function fakeServer(emails: Item[]) {
       return { updated: Object.fromEntries(Object.keys(update).map((k) => [k, null])), destroyed: a.destroy ?? [] };
     },
     'Mailbox/changes': () => noChange('M1'),
-    'Email/changes': (a) => (a.sinceState === `E${version}` ? noChange(a.sinceState) : { ...noChange(`E${version}`), updated: ['x'] }),
+    'Email/changes': (a) => (a.sinceState === `E${version}` ? noChange(a.sinceState) : { ...noChange(`E${version}`), updated: ['x'], created: created.splice(0) }),
   };
   return {
     db,
     h,
     calls: (m: string) => log.filter((l) => l.method === m),
     bump: () => void version++,
+    // Message livré par le serveur (signalé comme créé au prochain Email/changes).
+    arrive(e: Item) {
+      db.set(e.id, e);
+      created.push(e.id);
+      version++;
+    },
     setFail: (on: boolean) => void (fail = on),
     hold() {
       let open!: () => void;
@@ -99,6 +125,112 @@ async function ready(srv: ReturnType<typeof fakeServer>, params = folder('inbox'
   return s;
 }
 const threads = (s: ReturnType<typeof createStore>) => s.getState().list!.items.map((i) => i.threadId);
+
+describe('nouveaux messages (notifications)', () => {
+  it('signalés après synchronisation : seulement ceux arrivés non lus en réception', async () => {
+    const srv = fakeServer([item(1)]);
+    const s = await ready(srv);
+    const seen: string[][] = [];
+    const off = s.onNewMail((list) => seen.push(list.map((e) => e.id)));
+    srv.arrive(item(2, { subject: 'Bonjour' }));
+    srv.arrive(item(3, { keywords: { $seen: true } })); // déjà lu ailleurs
+    srv.arrive(item(4, { mailboxIds: { jk: true } })); // indésirable
+    srv.arrive(item(5, { mailboxIds: { dr: true }, keywords: { $draft: true } })); // brouillon
+    await s.sync();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(seen).toEqual([['e2']]);
+    expect(srv.calls('Email/get').at(-1)!.args).toMatchObject({ ids: ['e2', 'e3', 'e4', 'e5'] });
+    off();
+    srv.arrive(item(6));
+    await s.sync();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(seen).toHaveLength(1);
+  });
+
+  it('reset pendant la relecture : arrivées de l’ancienne session ignorées ; un écouteur qui lève n’empêche pas les autres', async () => {
+    const srv = fakeServer([item(1)]);
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    let held = false;
+    const s = createStore({ request: (calls: Invocation[]) => (calls[0][2] === 'n' && (held = true) ? gate : Promise.resolve()).then(() => srv.request(calls)) });
+    await s.load();
+    await s.showList(folder('inbox'));
+    const seen: string[][] = [];
+    s.onNewMail((list) => seen.push(list.map((e) => e.id)));
+    srv.arrive(item(2));
+    await s.sync();
+    await tick();
+    expect(held).toBe(true);
+    s.reset();
+    open();
+    await tick();
+    expect(seen).toEqual([]);
+
+    const s2 = await ready(srv);
+    const got: string[][] = [];
+    s2.onNewMail(() => {
+      throw new Error('boom');
+    });
+    s2.onNewMail((list) => got.push(list.map((e) => e.id)));
+    srv.arrive(item(3));
+    await s2.sync();
+    await tick();
+    expect(got).toEqual([['e3']]);
+  });
+});
+
+describe('étiquettes (réglages)', () => {
+  it('renommer : Mailbox/set puis boîtes relues ; nom déjà pris → erreur', async () => {
+    const srv = fakeServer([item(1)]);
+    const s = await ready(srv);
+    await s.renameLabel('lb', 'Clients');
+    expect(srv.calls('Mailbox/set')[0].args).toEqual({ update: { lb: { name: 'Clients' } } });
+    expect(s.getState().mailboxes.find((m) => m.id === 'lb')!.name).toBe('Clients');
+    await expect(s.renameLabel('lb', 'Clients')).rejects.toMatchObject({ type: 'invalidProperties' });
+  });
+  it('supprimer : les messages seulement étiquetés vont dans Archivés, les autres gardent leurs dossiers', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { lb: true } }), item(2, { mailboxIds: { in: true, lb: true } })]);
+    const s = await ready(srv);
+    await s.deleteLabel('lb');
+    expect(srv.db.get('e1')!.mailboxIds).toEqual({ archive: true });
+    expect(srv.db.get('e2')!.mailboxIds).toEqual({ in: true });
+    expect(s.getState().mailboxes.map((m) => m.id)).not.toContain('lb');
+    expect(srv.calls('Mailbox/set').at(-1)!.args).toEqual({ destroy: ['lb'] });
+  });
+  it('supprimer : échec du déplacement → rien n’est détruit, l’étiquette et les messages restent', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { lb: true } })]);
+    const s = await ready(srv);
+    srv.setFail(true);
+    await expect(s.deleteLabel('lb')).rejects.toBeDefined();
+    expect(srv.calls('Mailbox/set').some((c) => c.args.destroy)).toBe(false);
+    expect(srv.db.get('e1')!.mailboxIds).toEqual({ lb: true });
+    expect(s.getState().mailboxes.map((m) => m.id)).toContain('lb');
+  });
+  it('supprimer : reset() pendant l’opération → accountChanged, ni destruction ni Email/set après le changement de compte', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { lb: true } })]);
+    const s = await ready(srv);
+    const release = srv.hold();
+    const p = s.deleteLabel('lb');
+    s.reset();
+    release();
+    await expect(p).rejects.toMatchObject({ type: 'accountChanged' });
+    expect(srv.calls('Mailbox/set').some((c) => c.args.destroy)).toBe(false);
+    expect(srv.calls('Email/set')).toHaveLength(0);
+  });
+  it('supprimer : étiquette avec sous-dossier refusée, rien n’est déplacé', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { lb: true } })]);
+    srv.h['Mailbox/get'] = () => ({ list: [...MAILBOXES, { ...mb('ch', null), parentId: 'lb' }], state: 'M1' });
+    const s = await ready(srv);
+    await expect(s.deleteLabel('lb')).rejects.toMatchObject({ type: 'mailboxHasChild' });
+    expect(srv.calls('Email/set')).toHaveLength(0);
+  });
+  it('création : abonnée (visible des autres clients IMAP)', async () => {
+    const srv = fakeServer([]);
+    const s = await ready(srv);
+    await s.createLabel('Devis');
+    expect(srv.calls('Mailbox/set')[0].args).toEqual({ create: { l: { name: 'Devis', isSubscribed: true } } });
+  });
+});
 
 describe('store', () => {
   it('liste : fils de la vue avec les emails de chaque fil', async () => {
@@ -137,9 +269,29 @@ describe('store', () => {
     expect(srv.calls('Email/set')[0].args).toEqual({ update: { e2: { 'mailboxIds/in': null, 'mailboxIds/archive': true } } });
     expect(srv.db.get('e2')!.mailboxIds).toEqual({ lb: true, archive: true });
     await undo!();
-    expect(srv.calls('Email/set')[1].args).toEqual({ update: { e2: { mailboxIds: { in: true, lb: true }, keywords: {} } } });
+    expect(srv.calls('Email/set')[1].args).toEqual({ update: { e2: { 'mailboxIds/in': true, 'mailboxIds/archive': null } } });
     expect(srv.db.get('e2')!.mailboxIds).toEqual({ in: true, lb: true });
     expect(threads(s)).toEqual(['t1', 't2']);
+  });
+
+  it('Annuler ne défait que l’action : une modification faite ailleurs entre-temps est conservée (issue #10)', async () => {
+    const srv = fakeServer([item(1), item(2)]);
+    const s = await ready(srv);
+    const undo = await s.act({ type: 'archive' }, ['t2']);
+    srv.db.get('e2')!.keywords.$flagged = true; // mis en favori depuis un autre appareil
+    srv.db.get('e2')!.mailboxIds.lb = true; // étiqueté ailleurs
+    await undo!();
+    expect(srv.db.get('e2')).toMatchObject({ mailboxIds: { in: true, lb: true }, keywords: { $flagged: true } });
+  });
+
+  it('Annuler après un changement de compte : refusé, aucun Email/set', async () => {
+    const srv = fakeServer([item(1), item(2)]);
+    const s = await ready(srv);
+    const undo = await s.act({ type: 'archive' }, ['t2']);
+    const sets = srv.calls('Email/set').length;
+    s.reset();
+    await expect(undo!()).rejects.toMatchObject({ type: 'accountChanged' });
+    expect(srv.calls('Email/set')).toHaveLength(sets);
   });
 
   it('action B pendant le rechargement qui suit l’action A : la ligne de B ne réapparaît pas', async () => {
@@ -285,7 +437,7 @@ describe('store : concurrence', () => {
     const release2 = h.hold('Email/get');
     const fresh = s.act({ type: 'flag', on: true }, ['t2']);
     release1();
-    await old;
+    await expect(old).rejects.toMatchObject({ type: 'accountChanged' });
     await s.sync();
     expect(srv.calls('Email/changes')).toHaveLength(0); // l’action de la nouvelle session est toujours en cours
     release2();

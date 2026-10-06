@@ -7,6 +7,7 @@ import { forwardInit, replyDraft, replyInit, replyRecipients, type ComposeInit, 
 import type { Action, Address, FullEmail } from '../jmap/mail';
 import { fromOf, type Identity } from '../jmap/send';
 import type { ThreadState } from '../jmap/store';
+import { getPrefs } from '../app/prefs';
 import { t } from '../strings';
 import { Avatar, Tag, colorFor, nameOf, type Label } from './bits';
 import { Icon } from './icons';
@@ -188,7 +189,8 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   const [labelAt, setLabelAt] = useState<Point | null>(null);
   const [orig, setOrig] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [remote, setRemote] = useState(false); // « Afficher les images » vaut pour le fil ouvert
+  // « Afficher les images » vaut pour le fil ouvert ; d'emblée si le blocage est désactivé dans les réglages.
+  const [remote, setRemote] = useState(() => !getPrefs().blockImages);
   const [replyMode, setReplyMode] = useState<'reply' | 'replyAll' | null>(null);
   const [replyText, setReplyText] = useState('');
   const [replying, setReplying] = useState(false);
@@ -206,7 +208,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
     setMenu(null);
     setLabelAt(null);
     setOrig(false);
-    setRemote(false);
+    setRemote(!getPrefs().blockImages);
     setFailed(false);
     const prev = threadId.current;
     if (prev && prev !== thread?.id && cur.current.mode) drafts.current.set(prev, { mode: cur.current.mode, text: cur.current.text });
@@ -231,14 +233,17 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   }
 
   const emails = thread.emails;
-  const last: FullEmail | undefined = emails[emails.length - 1];
+  // Réponse et transfert visent le dernier message reçu ou envoyé, jamais un brouillon du fil (issue #12).
+  const last: FullEmail | undefined = emails.filter((e) => !e.keywords.$draft).at(-1) ?? emails[emails.length - 1];
   const ids = [thread.id];
   const flagged = emails.some((e) => e.keywords.$flagged);
   const pinned = emails.some((e) => e.keywords.$pinned);
   const tags = labels.filter((l) => emails.some((e) => e.mailboxIds[l.id]));
   const spam = acts.spam;
   const quoteDate = last ? fullDate(last.sentAt ?? last.receivedAt) : '';
-  const recipientsCount = (last?.to?.length ?? 0) + (last?.cc?.length ?? 0);
+  // « Répondre à tous » seulement s'il ajoute quelqu'un à « Répondre » (soi et doublons exclus).
+  const all = last ? replyRecipients(last, 'replyAll', me) : null;
+  const replyAllUseful = !!all && (all.cc.length > 0 || all.to.length > 1);
   const closeReply = () => {
     if (thread) drafts.current.delete(thread.id);
     setReplyMode(null);
@@ -249,7 +254,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
     inFlight.current = true;
     setReplying(true);
     const id = thread.id;
-    const ok = await onQuickSend(replyDraft(last, replyMode, replyText.trim(), fromOf(identity), me, quoteDate));
+    const ok = await onQuickSend({ ...replyDraft(last, replyMode, replyText.trim(), fromOf(identity), me, quoteDate), replyTo: identity.replyTo });
     inFlight.current = false;
     setReplying(false);
     if (!ok) return;
@@ -371,7 +376,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
                     <Icon name="reply" size={16} />
                     <span className="rb-text">{t.compose.reply(nameOf(replyRecipients(last, 'reply', me).to[0]))}</span>
                   </button>
-                  {recipientsCount > 1 && (
+                  {replyAllUseful && (
                     <button type="button" className="reply-bar-alt" onClick={() => setReplyMode('replyAll')}>
                       <Icon name="replyAll" size={17} />
                       <span>{t.compose.replyAll}</span>

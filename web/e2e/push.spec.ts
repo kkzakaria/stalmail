@@ -10,6 +10,36 @@ test('un mail reçu apparaît sans rechargement', async ({ page }) => {
   await expect(messages(page).getByText(subject)).toBeVisible({ timeout: 15_000 });
 });
 
+test('arrivée : toast « Nouveau message » qui ouvre la conversation ; notifications système activables', async ({ page }) => {
+  // Chromium sans interface refuse les notifications : API simulée, autorisation accordée à la demande.
+  await page.addInitScript(() => {
+    class FakeNotification {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = async () => (FakeNotification.permission = 'granted');
+    }
+    Object.defineProperty(window, 'Notification', { value: FakeNotification });
+  });
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  // Liste chargée avant l'envoi : un message déjà présent au chargement n'est pas une « arrivée ».
+  await expect(messages(page).getByRole('option').first()).toBeVisible();
+  const subject = `arrivée ${Date.now()}`;
+  sendMail(env('E2E_ALICE_EMAIL'), subject);
+  const toast = page.getByRole('status');
+  await expect(toast.getByText(`Nouveau message — ${env('E2E_ALICE_EMAIL')}`)).toBeVisible({ timeout: 15_000 });
+  await toast.getByRole('button', { name: 'Ouvrir' }).click();
+  await expect(page.getByRole('heading', { name: subject })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Notifications/ }).click();
+  const sw = page.getByRole('switch', { name: 'Notifications système' });
+  await expect(sw).toHaveAttribute('aria-checked', 'false');
+  await sw.click();
+  await expect(sw).toHaveAttribute('aria-checked', 'true');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('stalmail.prefs')!).notify)).toBe(true);
+});
+
 test('après un redémarrage de Stalwart, le push reprend et rattrape', async ({ page }) => {
   test.setTimeout(180_000); // restart bloquant (≤ 60 s) + reprise SMTP (≤ 60 s) + push (≤ 60 s)
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));

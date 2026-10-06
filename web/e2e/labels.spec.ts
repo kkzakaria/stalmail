@@ -74,3 +74,31 @@ test('corbeille : suppression définitive après confirmation', async ({ page })
   await expect(row(page, subject)).toHaveCount(0);
   await expect.poll(async () => (await emailsBySubject(subject)).length).toBe(0);
 });
+
+test('réglages → étiquettes : renommer, puis supprimer sans perdre le message (il passe dans Archivés)', async ({ page }) => {
+  const id = `reg-${Date.now()}`;
+  const subject = `étiquette réglages ${id}`;
+  const name = `Devis ${id}`;
+  sendMail(alice(), subject);
+  await expect(row(page, subject)).toBeVisible({ timeout: 15_000 });
+  const [{ id: emailId }] = await emailsBySubject(subject);
+  // Étiquette créée sur le serveur, message déplacé dedans (il n'est plus que sous l'étiquette).
+  const created = await jmap([['Mailbox/set', { create: { l: { name, isSubscribed: true } } }, 's']]);
+  const labelId = created[0][1].created.l.id;
+  await jmap([['Email/set', { update: { [emailId]: { mailboxIds: { [labelId]: true } } } }, 'u']]);
+
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Étiquettes/ }).click();
+  const field = page.getByLabel(`Renommer « ${name} »`);
+  await field.fill(`${name} validés`);
+  await field.press('Enter');
+  await expect(page.getByRole('navigation', { name: 'Étiquettes' }).getByRole('button', { name: `${name} validés` })).toBeVisible();
+
+  await page.getByRole('button', { name: `Supprimer « ${name} validés »` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
+  await expect(page.getByRole('status').getByText(`Étiquette « ${name} validés » supprimée`)).toBeVisible();
+  const archive = (await roleId('archive'))!;
+  await expect.poll(async () => (await emailsBySubject(subject)).map((e) => e.mailboxIds)).toEqual([{ [archive]: true }]);
+  expect((await jmap([['Mailbox/get', { ids: [labelId] }, 'g']]))[0][1].notFound).toEqual([labelId]);
+});

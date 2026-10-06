@@ -9,6 +9,7 @@ export interface Attachment { blobId: string; name: string; type: string; size: 
 export interface Inline { blobId: string; type: string; cid: string }
 export interface Draft {
   from: Address;
+  replyTo?: Address[] | null; // adresse de réponse du profil (Identity.replyTo)
   to: Address[];
   cc: Address[];
   bcc: Address[];
@@ -35,6 +36,7 @@ export interface ComposeInit {
   unsaved?: boolean; // le brouillon sur le serveur ne reflète pas ce contenu (Cci perdues) : à réenregistrer
 }
 
+// Adresse Internet : domaine avec au moins un point (« user@localhost » refusé, voulu : pas de livraison locale).
 const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:".]{2,}$/;
 
 // « Nom <adresse> » ou « adresse », séparés par virgule ou point-virgule (hors guillemets).
@@ -61,7 +63,7 @@ export function parseRecipients(input: string): Recipients {
   return out;
 }
 
-export const formatAddress = (a: Address) => (a.name ? `${/[,;"]/.test(a.name) ? `"${a.name.replace(/"/g, '')}"` : a.name} <${a.email}>` : a.email);
+export const formatAddress = (a: Address) => (a.name ? `${/[,;"<>]/.test(a.name) ? `"${a.name.replace(/"/g, '')}"` : a.name} <${a.email}>` : a.email);
 export const formatRecipients = (list: Address[]) => list.map(formatAddress).join(', ');
 
 // « Re: » et « Fwd: » (reconnus par le regroupement des fils), préfixes existants fusionnés.
@@ -73,12 +75,15 @@ export function replySubject(subject: string | null, mode: ReplyMode) {
 export function replyRecipients(e: FullEmail, mode: ReplyMode, me: string): { to: Address[]; cc: Address[] } {
   if (mode === 'forward') return { to: [], cc: [] };
   const mine = (a: Address) => a.email.toLowerCase() === me.toLowerCase();
-  const from = e.replyTo?.length ? e.replyTo : (e.from ?? []);
-  // Réponse à son propre message : on répond aux destinataires d'origine.
-  const to = from.length && from.every(mine) ? (e.to ?? []) : from;
+  const viaReplyTo = !!e.replyTo?.length;
+  const from = viaReplyTo ? e.replyTo! : (e.from ?? []);
+  // Réponse à son propre message : on répond aux destinataires d'origine, sauf à soi (une note à soi-même reste à soi).
+  const others = (e.to ?? []).filter((a) => !mine(a));
+  const to = from.length && from.every(mine) ? (others.length ? others : (e.to ?? [])) : from;
   if (mode === 'reply') return { to, cc: [] };
   const seen = new Set(to.map((a) => a.email.toLowerCase()));
-  const cc = [...(e.to ?? []), ...(e.cc ?? [])].filter((a) => {
+  // Avec Reply-To, l'expéditeur d'origine reste en copie de « Répondre à tous ».
+  const cc = [...(viaReplyTo ? (e.from ?? []) : []), ...(e.to ?? []), ...(e.cc ?? [])].filter((a) => {
     const k = a.email.toLowerCase();
     if (mine(a) || seen.has(k)) return false;
     seen.add(k);
@@ -89,7 +94,7 @@ export function replyRecipients(e: FullEmail, mode: ReplyMode, me: string): { to
 
 export function threadHeaders(e: FullEmail): { inReplyTo: string[] | null; references: string[] | null } {
   if (!e.messageId?.length) return { inReplyTo: null, references: null };
-  return { inReplyTo: e.messageId, references: [...(e.references ?? []), ...e.messageId] };
+  return { inReplyTo: e.messageId, references: [...new Set([...(e.references ?? []), ...e.messageId])] };
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -146,6 +151,7 @@ export function buildEmail(d: Draft, mailboxId: string, forDraft: boolean) {
     mailboxIds: { [mailboxId]: true },
     keywords: { $draft: true, $seen: true },
     from: [d.from],
+    ...(d.replyTo?.length && { replyTo: d.replyTo }),
     ...(d.to.length && { to: d.to }),
     ...(d.cc.length && { cc: d.cc }),
     ...(forDraft && d.bcc.length && { bcc: d.bcc }), // écart n° 2 : Cci seulement dans l'enveloppe à l'envoi

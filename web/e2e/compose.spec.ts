@@ -59,3 +59,42 @@ test('brouillon enregistré automatiquement, rouvert depuis Brouillons', async (
   await row(page, subject).click();
   await expect(page.getByRole('dialog', { name: 'Rédaction' }).getByLabel('Objet')).toHaveValue(subject);
 });
+
+test('brouillon rouvert puis vidé : supprimé à la fermeture (issue #12)', async ({ page }) => {
+  await start(page, '0');
+  const subject = `à vider ${Date.now()}`;
+  const c = await write(page, subject);
+  const drafts = (await roleId('drafts'))!;
+  await expect.poll(async () => (await emailsBySubject(subject)).some((e) => e.mailboxIds[drafts]), { timeout: 15_000 }).toBe(true);
+  await c.getByRole('button', { name: 'Fermer' }).click();
+  await page.getByRole('navigation', { name: 'Dossiers' }).getByRole('button', { name: 'Brouillons' }).click();
+  await row(page, subject).click();
+  const d = page.getByRole('dialog', { name: 'Rédaction' });
+  await d.getByLabel('À', { exact: true }).fill('');
+  await d.getByLabel('Objet').fill('');
+  await d.getByRole('textbox', { name: 'Corps du message' }).fill('');
+  await d.getByRole('button', { name: 'Fermer' }).click();
+  await expect(d).toHaveCount(0);
+  await expect.poll(async () => (await emailsBySubject(subject)).length, { timeout: 15_000 }).toBe(0);
+});
+
+test('fermer l’éditeur rend le focus au bouton d’origine', async ({ page }) => {
+  await start(page, '0');
+  const b = page.getByRole('complementary', { name: 'Navigation' }).getByRole('button', { name: 'Nouveau message' });
+  await b.click();
+  await page.getByRole('dialog', { name: 'Rédaction' }).getByRole('button', { name: 'Fermer' }).click();
+  await expect(page.getByRole('dialog', { name: 'Rédaction' })).toHaveCount(0);
+  await expect(b).toBeFocused();
+});
+
+test('destinataire non valide, puis un seul éditeur à la fois', async ({ page }) => {
+  await start(page, '0');
+  await page.getByRole('button', { name: 'Nouveau message' }).first().click();
+  const c = page.getByRole('dialog', { name: 'Rédaction' });
+  await c.getByLabel('À', { exact: true }).fill('pas une adresse');
+  await c.getByRole('button', { name: 'Envoyer' }).click();
+  await expect(c.getByText('Adresse non valide : pas une adresse')).toBeVisible();
+  await page.getByRole('complementary', { name: 'Navigation' }).getByRole('button', { name: 'Nouveau message' }).click();
+  await expect(page.getByRole('status').getByText('Un message est déjà en cours de rédaction')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Rédaction' })).toHaveCount(1);
+});

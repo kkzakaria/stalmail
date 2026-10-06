@@ -1,8 +1,10 @@
 import { createRoot } from 'react-dom/client';
+import { restoreAccount } from './app/account';
 import { App } from './app/App';
 import { createAuth } from './jmap/auth';
 import { createClient } from './jmap/client';
 import { createStore } from './jmap/store';
+import { applyAppearance, getPrefs } from './app/prefs';
 import { applyTheme, getTheme } from './app/theme';
 import './mail.css';
 
@@ -10,9 +12,11 @@ const origin = window.location.origin;
 const auth = createAuth({ origin });
 const client = createClient({ origin, auth });
 const store = createStore(client);
+restoreAccount(client);
 window.addEventListener('storage', (e) => auth.onStorage(e.key, e.newValue));
 
 applyTheme(getTheme()); // avant l'attente : pas de thème erroné pendant le renouvellement
+applyAppearance(getPrefs());
 
 // Session existante : on renouvelle avant le premier rendu (pas d'écran de connexion fugace).
 // Borné à 3 s : si le serveur ne répond pas, on rend quand même (auth.subscribe re-rendra à la fin du renouvellement).

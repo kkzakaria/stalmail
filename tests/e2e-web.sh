@@ -23,6 +23,14 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
     jq -cn "[[\"x:Account/set\",{create:{t:{\"@type\":\"User\",name:\"totp\",domainId:env.D,
       credentials:{\"0\":{\"@type\":\"Password\",secret:\"totp-e2e-password\",otpAuth:env.O}}}}},\"c\"]]" | stalwart_api >/dev/null'
 
+# Compte de groupe « equipe » dont alice est membre : boîte partagée du sélecteur de comptes (plan 4c).
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
+  did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
+  gid=$(D=$did jq -cn "[[\"x:Account/set\",{create:{g:{\"@type\":\"Group\",name:\"equipe\",domainId:env.D,roles:{\"@type\":\"Default\"},permissions:{\"@type\":\"Inherit\"},quotas:{},aliases:{}}}},\"c\"]]" \
+    | stalwart_api | jq -r ".methodResponses[0][1].created.g.id")
+  aid=$(jq -cn "[[\"x:Account/query\",{filter:{name:\"alice\"}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
+  A=$aid G=$gid jq -cn "[[\"x:Account/set\",{update:{(env.A):{memberGroupIds:{(env.G):true}}}},\"u\"]]" | stalwart_api | jq -e ".methodResponses[0][1].updated" >/dev/null'
+
 # La suite dépasse 25 messages par heure d'example.test vers alice : limite par défaut de Stalwart désactivée pour
 # l'installation de test seulement (prise en compte au redémarrage). Le produit garde la valeur par défaut.
 bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN

@@ -47,6 +47,11 @@ describe('parseRecipients (spec §8.1)', () => {
     expect(parseRecipients('foo, a@b, <x@y.fr, ok@z.fr,  ,')).toEqual({ valid: [{ email: 'ok@z.fr' }], invalid: ['foo', 'a@b', '<x@y.fr'] });
     expect(parseRecipients('   ')).toEqual({ valid: [], invalid: [] });
   });
+  it('nom contenant < ou > : mis entre guillemets, relu à l’identique (issue #12)', () => {
+    const list = [{ name: 'Service <ventes>', email: 'v@x.fr' }];
+    expect(formatRecipients(list)).toBe('"Service <ventes>" <v@x.fr>');
+    expect(parseRecipients(formatRecipients(list)).valid).toEqual(list);
+  });
   it('aller-retour avec formatRecipients', () => {
     const list = [{ name: 'Dupont, Jean', email: 'j@z.fr' }, { email: 'b@y.fr' }];
     expect(parseRecipients(formatRecipients(list)).valid).toEqual(list);
@@ -68,12 +73,21 @@ describe('réponses', () => {
       cc: [{ name: 'Carla', email: 'carla@x.fr' }, { email: 'dan@x.fr' }],
     });
   });
-  it('réponse à son propre message : destinataires d’origine', () => {
+  it('réponse à son propre message : destinataires d’origine, sans soi (issue #12)', () => {
     const own = email({ from: [{ email: ME }], to: [{ email: 'bob@x.fr' }] });
     expect(replyRecipients(own, 'reply', ME).to).toEqual([{ email: 'bob@x.fr' }]);
+    expect(replyRecipients(email({ from: [{ email: ME }], to: [{ email: 'ALICE@example.test' }, { email: 'bob@x.fr' }] }), 'reply', ME).to).toEqual([{ email: 'bob@x.fr' }]);
+    expect(replyRecipients(email({ from: [{ email: ME }], to: [{ email: ME }] }), 'reply', ME).to).toEqual([{ email: ME }]); // note à soi-même
   });
-  it('en-têtes de fil : références cumulées', () => {
+  it('répondre à tous avec Reply-To : l’expéditeur d’origine reste en copie (issue #12)', () => {
+    expect(replyRecipients(email({ replyTo: [{ email: 'liste@x.fr' }], cc: null }), 'replyAll', ME)).toEqual({
+      to: [{ email: 'liste@x.fr' }],
+      cc: [{ name: 'Bob', email: 'bob@x.fr' }, { name: 'Carla', email: 'carla@x.fr' }],
+    });
+  });
+  it('en-têtes de fil : références cumulées, sans doublon (issue #12)', () => {
     expect(threadHeaders(email())).toEqual({ inReplyTo: ['m1@x.fr'], references: ['m0@x.fr', 'm1@x.fr'] });
+    expect(threadHeaders(email({ references: ['m0@x.fr', 'm1@x.fr'] })).references).toEqual(['m0@x.fr', 'm1@x.fr']);
     expect(threadHeaders(email({ messageId: null }))).toEqual({ inReplyTo: null, references: null });
   });
 });
@@ -111,6 +125,10 @@ describe('buildEmail / envelopeFor', () => {
       ],
     });
     expect(e).toMatchObject({ inReplyTo: ['m1'], references: ['m0', 'm1'] });
+  });
+  it('adresse de réponse du profil reprise ; absente si le profil n’en a pas', () => {
+    expect(buildEmail(draft({ replyTo: [{ email: 'reponses@x.fr' }] }), 'dr', false).replyTo).toEqual([{ email: 'reponses@x.fr' }]);
+    expect(buildEmail(draft({ replyTo: null }), 'dr', false)).not.toHaveProperty('replyTo');
   });
   it('Cci : gardé dans le brouillon, jamais dans le message envoyé', () => {
     const d = draft({ bcc: [{ email: 'secret@x.fr' }] });

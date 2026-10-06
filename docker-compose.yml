@@ -47,6 +47,7 @@ services:
     environment:
       MAIL_HOSTNAME: ${MAIL_HOSTNAME:?MAIL_HOSTNAME manquant dans .env}
       WEBMAIL_PORT: ${WEBMAIL_PORT:-443}
+      ADMIN_PORT: ${ADMIN_PORT:-8443}
       TLS_MODE: ${TLS_MODE:-auto}
       ACME_EMAIL: ${ADMIN_EMAIL:?ADMIN_EMAIL manquant dans .env}
       ACME_DIRECTORY: ${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}

@@ -42,6 +42,8 @@ t "/.well-known/jmap relayé à Stalwart (307 vers /jmap/session)" \
   bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/jmap)"
 t "/api/auth relayé à Stalwart (pas le fallback SPA)" \
   bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{}" https://localhost:8444/api/auth); [[ $c != 200 ]]'
+t "/config.json : adresse de l'espace compte (port d'administration)" \
+  test "$(curl -sk https://localhost:8444/config.json | jq -r .accountUrl)" = "https://localhost:8445/account/"
 t "HTTP → HTTPS avec le port 8444" \
   test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/boite?x=1)" = "308 https://localhost:8444/boite?x=1"
 t "challenge ACME relayé à Stalwart (pas de redirection)" \

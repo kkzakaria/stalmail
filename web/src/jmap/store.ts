@@ -1,10 +1,11 @@
 // Cache JMAP du courrier (spec §6) : boîtes, liste courante (cache par paramètres), fil ouvert.
-// Synchronisation par /changes ; actions optimistes ; « Annuler » renvoie au serveur l'état relu avant l'action.
+// Synchronisation par /changes ; actions optimistes ; « Annuler » renvoie le correctif inverse, calculé sur l'état relu avant l'action.
 import { useSyncExternalStore } from 'react';
 import { JmapError, result, type Client, type Invocation } from './client';
 import {
   applyPatch,
   inView,
+  inversePatch,
   listCalls,
   listConditions,
   listKey,
@@ -16,6 +17,7 @@ import {
   setResult,
   threadCalls,
   type Action,
+  type Address,
   type EmailState,
   type FullEmail,
   type ListItem,
@@ -36,13 +38,17 @@ export interface ListState {
 export interface ThreadState { id: string; emails: FullEmail[]; status: 'loading' | 'ready' | 'error' }
 export interface StoreState { status: 'idle' | 'loading' | 'ready' | 'error'; error?: string; mailboxes: Mailbox[]; list: ListState | null; thread: ThreadState | null }
 export type Undo = () => Promise<void>;
+export interface NewMail { id: string; threadId: string; from: Address[] | null; subject: string | null }
+const ANNOUNCE_MAX = 50; // après une longue coupure, on n'énumère pas des centaines d'arrivées
 interface Changes { newState: string; created: string[]; updated: string[]; destroyed: string[]; hasMoreChanges: boolean }
 
 export type Store = ReturnType<typeof createStore>;
+const LABEL_PAGE = 500;
 
 export function createStore(client: Pick<Client, 'request'>) {
   let state: StoreState = { status: 'idle', mailboxes: [], list: null, thread: null };
   const listeners = new Set<() => void>();
+  const newMail = new Set<(list: NewMail[]) => void>();
   const cache = new Map<string, ListState>();
   const states: { Mailbox?: string; Email?: string } = {};
   let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
@@ -243,11 +249,14 @@ export function createStore(client: Pick<Client, 'request'>) {
         const p = patchFor(a, e, rl, leads.has(e.id));
         if (!p) continue;
         update[e.id] = p;
-        snapshot[e.id] = { mailboxIds: e.mailboxIds, keywords: e.keywords };
+        const inv = inversePatch(p, e);
+        if (Object.keys(inv).length) snapshot[e.id] = inv;
       }
       if (!Object.keys(update).length) return null;
+      if (g !== gen) throw new JmapError('accountChanged'); // les ids sont ceux de l'ancien compte
       setResult(await client.request([['Email/set', { update }, 's']]), 's');
       return async () => {
+        if (g !== gen) throw new JmapError('accountChanged');
         setResult(await client.request([['Email/set', { update: snapshot }, 'u']]), 'u');
         await sync();
       };
@@ -265,9 +274,10 @@ export function createStore(client: Pick<Client, 'request'>) {
     }
   }
 
+  // Abonnée : sinon les clients IMAP la masquent (Stalwart crée les boîtes non abonnées).
   async function createLabel(name: string): Promise<string> {
     const r = await client.request([
-      ['Mailbox/set', { create: { l: { name } } }, 's'],
+      ['Mailbox/set', { create: { l: { name, isSubscribed: true } } }, 's'],
       ['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm'],
     ]);
     const id = setResult(r, 's').created?.l?.id;
@@ -276,6 +286,74 @@ export function createStore(client: Pick<Client, 'request'>) {
     states.Mailbox = mb.state;
     set({ mailboxes: mb.list });
     return id;
+  }
+
+  // Réglages → Étiquettes. Les boîtes sont relues dans la même requête (compteurs, ordre, noms).
+  async function setMailboxes(calls: Invocation[]) {
+    const r = await client.request([...calls, ['Mailbox/get', { ids: null, properties: MAILBOX_PROPS }, 'm']]);
+    for (const [, , id] of calls) setResult(r, id);
+    const mb = result<{ list: Mailbox[]; state: string }>(r, 'm');
+    states.Mailbox = mb.state;
+    set({ mailboxes: mb.list });
+  }
+
+  const renameLabel = (id: string, name: string) => setMailboxes([['Mailbox/set', { update: { [id]: { name } } }, 's']]);
+
+  // Supprimer une étiquette ne supprime aucun message : ceux qui n'étaient que sous elle passent dans Archivés,
+  // puis la boîte est détruite (onDestroyRemoveEmails ne retire alors plus que l'étiquette).
+  async function deleteLabel(id: string) {
+    if (state.mailboxes.some((m) => m.parentId === id)) throw new JmapError('mailboxHasChild', id);
+    const g = gen;
+    const same = () => {
+      if (g !== gen) throw new JmapError('accountChanged', id); // les ids sont ceux de l'ancien compte
+    };
+    await ensureArchive();
+    same();
+    const archive = roles().archive!;
+    // Messages déplacés par lots, chacun vérifié (setResult) avant de détruire : la boîte n'est détruite que vide
+    // (sans onDestroyRemoveEmails), donc un message arrivé entre-temps fait échouer la destruction au lieu d'être perdu.
+    let last = '';
+    for (;;) {
+      same();
+      const r = await client.request([
+        ['Email/query', { filter: { inMailbox: id }, position: 0, limit: LABEL_PAGE }, 'lq'],
+        ['Email/get', { '#ids': { resultOf: 'lq', name: 'Email/query', path: '/ids' }, properties: ['mailboxIds'] }, 'lg'],
+      ]);
+      const list = result<{ list: EmailState[] }>(r, 'lg').list;
+      if (!list.length) break;
+      if (list[0].id === last) throw new JmapError('noProgress', id); // le lot précédent n'a rien retiré : pas de boucle infinie
+      last = list[0].id;
+      const update = Object.fromEntries(
+        list.map((e) => [e.id, Object.keys(e.mailboxIds).filter((k) => e.mailboxIds[k]).length === 1 ? { [`mailboxIds/${archive}`]: true, [`mailboxIds/${id}`]: null } : { [`mailboxIds/${id}`]: null }]),
+      );
+      same();
+      setResult(await client.request([['Email/set', { update }, 'a']]), 'a');
+    }
+    same();
+    await setMailboxes([['Mailbox/set', { destroy: [id] }, 's']]);
+    void sync();
+  }
+
+  // Arrivées (spec §7.4 Notifications) : emails créés depuis le dernier état, non lus, en réception.
+  async function announce(ids: string[]) {
+    const inbox = roles().inbox;
+    if (!inbox || !newMail.size) return;
+    const g = gen;
+    let list: NewMail[];
+    try {
+      const r = await client.request([['Email/get', { ids: ids.slice(-ANNOUNCE_MAX), properties: ['id', 'threadId', 'from', 'subject', 'mailboxIds', 'keywords'] }, 'n']]);
+      list = result<{ list: (NewMail & EmailState)[] }>(r, 'n').list.filter((e) => e.mailboxIds[inbox] && !e.keywords.$seen && !e.keywords.$draft).map(({ id, threadId, from, subject }) => ({ id, threadId, from, subject }));
+    } catch {
+      return; // annonce perdue : la liste, elle, est à jour
+    }
+    if (g !== gen || !list.length) return; // session terminée pendant la requête : arrivées de l'ancien compte ignorées
+    for (const l of newMail) {
+      try {
+        l(list);
+      } catch {
+        // un écouteur défaillant ne prive pas les autres
+      }
+    }
   }
 
   async function syncOnce() {
@@ -308,6 +386,7 @@ export function createStore(client: Pick<Client, 'request'>) {
       // États avancés seulement une fois les rechargements réussis : sinon le prochain sync rejoue la différence.
       states.Mailbox = mailboxState;
       if (ec && ok) states.Email = ec.newState;
+      if (ec && ok && ec.created.length) void announce(ec.created);
       if (ok && (mc.hasMoreChanges || ec?.hasMoreChanges)) again = true; // sinon : boucle serrée tant que les rechargements échouent
     } catch (e) {
       if (g !== gen) return;
@@ -345,6 +424,10 @@ export function createStore(client: Pick<Client, 'request'>) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
+    onNewMail(listener: (list: NewMail[]) => void) {
+      newMail.add(listener);
+      return () => void newMail.delete(listener);
+    },
     load,
     showList,
     retryList,
@@ -353,6 +436,8 @@ export function createStore(client: Pick<Client, 'request'>) {
     closeThread,
     act,
     createLabel,
+    renameLabel,
+    deleteLabel,
     sync,
     reset() {
       gen++;

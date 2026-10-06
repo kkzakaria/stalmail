@@ -1,23 +1,28 @@
 // Application de messagerie (spec §7) : route ↔ store, push, actions optimistes avec annulation, modales, toasts.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Client } from '../jmap/client';
+import { JmapError, type Client, type JmapAccount } from '../jmap/client';
 import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
-import { deleteDraft, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, type Identity } from '../jmap/send';
+import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
 import { startPush } from '../jmap/push';
 import { useStore, type Store } from '../jmap/store';
 import { t } from '../strings';
-import { nameOf } from '../ui/bits';
+import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
+import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
 import { MailList } from '../ui/MailList';
 import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
+import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
+import { rememberAccount } from './account';
 import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, saveLabelColor } from './labels';
+import { chime, summary, systemNotify } from './notify';
+import { applyAppearance, getPrefs, usePrefs } from './prefs';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
@@ -25,6 +30,8 @@ import { useMedia } from './useMedia';
 import { useSend } from './useSend';
 import { useShortcuts } from './useShortcuts';
 import { useToast } from './useToast';
+
+const SHARED_POLL_MS = 60_000;
 
 const viewOf = (r: Route): View | null =>
   r.name === 'folder' ? { kind: 'folder', folder: r.folder } : r.name === 'label' ? { kind: 'label', id: r.id } : r.name === 'search' ? { kind: 'search', q: r.q } : null;
@@ -36,20 +43,26 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const touch = useMedia('(hover: none) and (pointer: coarse)');
   const [theme, setTheme] = useState<Theme>(getTheme);
   const [navOpen, setNavOpen] = useState(false);
-  const [confirm, setConfirm] = useState<{ kind: 'logout' } | { kind: 'destroy'; ids: string[] } | null>(null);
+  const [confirm, setConfirm] = useState<{ kind: 'logout' } | { kind: 'destroy'; ids: string[] } | { kind: 'label'; label: Label } | null>(null);
   const [colors, setColors] = useState(loadLabelColors);
   const [rowMenu, setRowMenu] = useState<{ threadId: string; at: Point } | null>(null);
   const [boot, setBoot] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const { toast, show, dismiss } = useToast();
+  const { toast, show, offer, dismiss } = useToast();
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
+  const [canSend, setCanSend] = useState(true); // faux sur une boîte partagée sans identité d'envoi
+  const canSendRef = useRef(true);
+  canSendRef.current = canSend;
+  const identityRef = useRef<Identity | null>(null);
+  identityRef.current = identity;
   const identityLoad = useRef<Promise<Identity | null> | null>(null);
   const composeOpen = useRef(false);
   composeOpen.current = !!compose;
   // Un seul éditeur à la fois ; false si refusé (l'appelant garde alors sa saisie).
   const openCompose = useCallback((init: ComposeInit) => {
     if (composeOpen.current) return show(t.compose.alreadyOpen), false;
+    if (!canSendRef.current) return show(t.accounts.noSend), false;
     composeOpen.current = true;
     setCompose({ key: Date.now(), init });
     return true;
@@ -64,27 +77,54 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const mv = useMailView(viewKey);
   const labels = useMemo(() => labelsOf(s.mailboxes, colors), [s.mailboxes, colors]);
   const acts = viewActions(route);
-  const username = client.session()?.username ?? '';
-  const user = { email: username, name: username.split('@')[0] }; // écart n° 7
+  const session = client.session();
+  const username = session?.username ?? '';
+  const renderAccount = session?.accountId;
+  const account = session?.accounts.find((a) => a.id === session.accountId);
+  const shared = !!session && session.accountId !== session.primaryAccountId;
+  // Nom affiché : celui du profil s'il est renseigné, sinon la partie locale de l'adresse (écart n° 7 du plan 4a).
+  const email = shared && account ? account.name : username;
+  const user = { email, name: (identity && fromOf(identity).name) || email.split('@')[0] };
 
-  // Réglages et Aide arrivent au plan 4c : d'ici là, retour à la réception.
-  useEffect(() => {
-    if (!viewKey) navigate({ name: 'folder', folder: 'inbox' }, { replace: true });
-  }, [viewKey]);
+  // Réglages et Aide occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
+  const mode = route.name === 'settings' || route.name === 'help' ? route.name : null;
+  const leave = useCallback(() => navigate({ name: 'folder', folder: 'inbox' }), []);
+  const prefs = usePrefs();
+  useEffect(() => applyAppearance(prefs), [prefs]);
 
   // Boîtes, puis push une fois la session connue (sans elle, l'URL d'évènements est vide).
   useEffect(() => {
     let push: { stop: () => void } | undefined;
+    let poll: ReturnType<typeof setInterval> | undefined;
     let cancelled = false;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
       push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
+      // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
+      // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
+      const s = client.session()!;
+      if (s.accountId !== s.primaryAccountId) poll = setInterval(() => void store.sync(), SHARED_POLL_MS);
     });
     return () => {
       cancelled = true;
       push?.stop();
+      clearInterval(poll);
     };
   }, [store, client, boot]);
+
+  // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
+  useEffect(
+    () =>
+      store.onNewMail((list) => {
+        const open = (threadId?: string) => navigate(threadId ? { name: 'folder', folder: 'inbox', threadId } : { name: 'folder', folder: 'inbox' });
+        const one = list.length === 1 ? list[0].threadId : undefined;
+        offer(summary(list).title, { label: one ? t.notify.open : t.notify.see, run: () => open(one) });
+        const p = getPrefs();
+        if (p.notify) systemNotify(list, open);
+        if (p.sound) chime();
+      }),
+    [store, offer],
+  );
 
   const params = useMemo<ListParams | null>(() => (view ? { view, chip: mv.chip, date: mv.date, sort: mv.sort } : null), [viewKey, mv.chip, mv.date, mv.sort]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -99,24 +139,70 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   }, [s.status, threadId, store]);
 
   // Identité d'envoi : celle de l'adresse de connexion (écart n° 7) ; chargée une fois, attendue par l'éditeur si besoin.
-  const ensureIdentity = useCallback(
-    () =>
-      (identityLoad.current ??= loadIdentities(client).then(
-        (list) => {
-          const i = pickIdentity(list, client.session()?.username ?? '');
-          setIdentity(i);
-          return i;
-        },
-        () => {
-          identityLoad.current = null;
-          return null;
-        },
-      )),
-    [client],
-  );
+  // Un chargement lancé avant un changement de compte est ignoré à son retour (identité de l'ancien compte).
+  const ensureIdentity = useCallback(() => {
+    if (identityLoad.current) return identityLoad.current;
+    const load: Promise<Identity | null> = loadIdentities(client).then(
+      (list) => {
+        if (identityLoad.current !== load) return null;
+        const i = pickIdentity(list, client.session()?.username ?? '');
+        setIdentity(i);
+        setCanSend(!!i);
+        return i;
+      },
+      (e) => {
+        if (identityLoad.current !== load) return null;
+        identityLoad.current = null;
+        if (e instanceof JmapError && e.type === 'forbidden') setCanSend(false); // boîte partagée en lecture
+        return null;
+      },
+    );
+    identityLoad.current = load;
+    return load;
+  }, [client]);
   useEffect(() => {
     if (s.status === 'ready') void ensureIdentity();
   }, [s.status, ensureIdentity]);
+
+  // Changer de compte (comptes de groupe, boîtes partagées) : tout est rechargé pour ce compte.
+  const switchAccount = (a: JmapAccount) => {
+    if (composeOpen.current) return show(t.compose.alreadyOpen);
+    mv.clearChecks(); // les ids de fils se recoupent d'un compte à l'autre
+    setRowMenu(null);
+    client.setAccount(a.id);
+    rememberAccount(a.id);
+    store.reset();
+    identityLoad.current = null;
+    setIdentity(null);
+    setCanSend(true);
+    navigate({ name: 'folder', folder: 'inbox' });
+    setBoot((b) => b + 1);
+    show(t.accounts.active(a.name));
+  };
+
+  // Boîte partagée sans réception (partage d'une seule boîte) : on ouvre la première boîte disponible.
+  const noInbox = s.status === 'ready' && !rolesOf(s.mailboxes).inbox;
+  useEffect(() => {
+    if (noInbox && route.name === 'folder' && route.folder === 'inbox' && labels[0]) navigate({ name: 'label', id: labels[0].id }, { replace: true });
+  }, [noInbox, route, labels]);
+
+  // Profil et signature : enregistrés sur le serveur, l'identité locale suit (expéditeur, signature de l'éditeur).
+  const saveIdentity = async (patch: IdentityPatch) => {
+    // Appel tardif d'un ancien compte (fermeture de l'éditeur de signature) : ignoré, les ids se recoupent.
+    const acct = client.session()?.accountId;
+    if (renderAccount !== acct) return false;
+    const i = identity ?? (await ensureIdentity());
+    if (!i || client.session()?.accountId !== acct || (identityRef.current && i.id !== identityRef.current.id)) return false;
+    try {
+      await updateIdentity(client, i.id, patch);
+      setIdentity((cur) => (cur && cur.id === i.id ? { ...cur, ...patch } : cur));
+      show(t.settings.saved);
+      return true;
+    } catch {
+      show(t.settings.saveFailed);
+      return false;
+    }
+  };
 
   // Ouvrir pousse une entrée d'historique (le retour ferme la lecture) ; passer d'un fil à l'autre la remplace.
   const openThread = useCallback((id: string) => navigate(withThread(route, id), { replace: !!threadId, state: { opened: true } }), [route, threadId]);
@@ -141,8 +227,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
         const msg = toastFor(a, ids.length, labels);
         if (!msg || (isMove(a) && !undo)) return;
         show(msg, undo ? { label: t.toast.undo, run: () => void undo().catch(() => show(t.toast.undoFailed)) } : undefined);
-      } catch {
-        show(t.toast.failed);
+      } catch (e) {
+        if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
       }
     },
     [threadId, closeThread, mv, store, labels, show],
@@ -171,13 +257,43 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       show(t.toast.failed);
     }
   };
+  // Réglages → Étiquettes : couleur sur cet appareil ; nom et suppression sur le serveur.
+  const labelOps = {
+    onCreate: (name: string, color: string) => void createLabel(name, color, []),
+    onRename: async (id: string, name: string) => {
+      try {
+        await store.renameLabel(id, name);
+        show(t.settings.saved);
+        return true;
+      } catch {
+        show(t.settings.saveFailed);
+        return false;
+      }
+    },
+    onRecolor: (id: string, color: string) => setColors((c) => saveLabelColor(c, id, color)),
+    onDelete: (label: Label) => setConfirm({ kind: 'label', label }),
+  };
+  const deleteLabel = async (label: Label) => {
+    setConfirm(null);
+    try {
+      await store.deleteLabel(label.id);
+      show(t.settings.labelDeleted(label.name));
+    } catch (e) {
+      if (e instanceof JmapError && e.type === 'mailboxHasChild') show(t.settings.labelHasChildren);
+      else if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
+    }
+  };
+
   // Dossier Brouillons : ouvrir une ligne rouvre le brouillon dans l'éditeur (écart n° 6).
   const inDrafts = route.name === 'folder' && route.folder === 'drafts';
   const openDraft = async (threadId: string) => {
     const row = s.list?.items.find((i) => i.threadId === threadId);
     if (!row) return;
+    const acct = client.session()?.accountId;
     try {
-      openCompose(emailInit(await loadEmail(client, row.id)));
+      const init = emailInit(await loadEmail(client, row.id));
+      if (client.session()?.accountId !== acct) return; // compte changé pendant le chargement
+      openCompose(init);
     } catch {
       show(t.toast.failed);
     }
@@ -205,52 +321,64 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const items = s.list?.items ?? [];
   // Conversation visée : celle qui est ouverte, sinon la ligne qui a le focus.
   const current = () => threadId ?? (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-thread]')?.dataset.thread;
+  // Hors de la messagerie (réglages, aide), les raccourcis de liste et de conversation n'agissent pas.
+  const inMail = (f: () => void) => () => {
+    if (!mode) f();
+  };
   useShortcuts({
-    search: () => document.querySelector<HTMLInputElement>('.search input')?.focus(),
+    search: inMail(() => document.querySelector<HTMLInputElement>('.search input')?.focus()),
     escape: () => {
       mv.clearChecks();
       setNavOpen(false);
       setRowMenu(null);
+      if (route.name === 'help') leave();
     },
     go: (folder) => navigate({ name: 'folder', folder }),
     step: (dir) => {
-      if (!order.length) return;
+      if (mode || !order.length) return;
       const i = order.indexOf(current() ?? '');
       const next = order[i === -1 ? 0 : Math.max(0, Math.min(order.length - 1, i + dir))];
       if (next !== threadId) openThread(next);
     },
-    close: () => {
+    close: inMail(() => {
       if (threadId) closeThread();
-    },
+    }),
     archive: () => {
-      const id = current();
+      const id = !mode && current();
       if (id) onAct(acts.primary.a, [id]);
     },
     trash: () => {
-      const id = current();
+      const id = !mode && current();
       if (id) onAct(acts.del.a, [id]);
     },
     star: () => {
-      const id = current();
+      const id = !mode && current();
       if (!id) return;
       const row = items.find((i) => i.threadId === id);
       const flagged = row ? !!row.keywords.$flagged : !!s.thread?.emails.some((e) => e.keywords.$flagged);
       onAct({ type: 'flag', on: !flagged }, [id]);
     },
     select: () => {
-      const id = current();
+      const id = !mode && current();
       if (id) mv.toggleCheck(id, order, false);
     },
     compose: () => {
       if (!compose) newMessage();
     },
+    help: () => navigate({ name: 'help' }),
   });
 
   return (
     <div className="app-frame" data-screen="auto">
-      <div className={'app' + (threadId ? ' reading' : '') + (touch ? ' touch' : '') + (navOpen ? ' nav-open' : '')}>
+      <div className={'app' + (threadId ? ' reading' : '') + (touch ? ' touch' : '') + (navOpen ? ' nav-open' : '') + (mode ? ` ${mode}-mode` : '')}>
         <Sidebar
           user={user}
+          accounts={session?.accounts ?? []}
+          accountId={session?.accountId ?? ''}
+          onSwitchAccount={(a) => {
+            setNavOpen(false);
+            switchAccount(a);
+          }}
           mailboxes={s.mailboxes}
           labels={labels}
           route={route}
@@ -272,40 +400,64 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             newMessage();
           }}
         />
-        <MailList
-          title={title}
-          list={s.list}
-          booting={s.status === 'idle' || s.status === 'loading'}
-          error={s.status === 'error' || s.list?.status === 'error'}
-          labels={labels}
-          leadOf={leadOf}
-          selectedId={threadId}
-          checked={mv.checked}
-          touch={touch}
-          acts={acts}
-          user={user}
-          query={route.name === 'search' ? route.q : ''}
-          chip={mv.chip}
-          date={mv.date}
-          sort={mv.sort}
-          refreshing={refreshing}
-          onRetry={() => (s.status === 'error' ? setBoot((b) => b + 1) : void store.retryList())}
-          onQuery={onQuery}
-          onChip={mv.setChip}
-          onDate={mv.setDate}
-          onSort={() => mv.setSort((d) => (d === 'desc' ? 'asc' : 'desc'))}
-          onRefresh={() => void refresh()}
-          onOpen={(id) => (inDrafts ? void openDraft(id) : openThread(id))}
-          onMore={() => void store.loadMore()}
-          onCheck={(id, range) => mv.toggleCheck(id, order, range)}
-          onCheckAll={() => mv.toggleAll(order)}
-          onClearChecks={mv.clearChecks}
-          onAct={onAct}
-          onMenu={(threadId, at) => setRowMenu({ threadId, at })}
-          onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
-          onOpenNav={() => setNavOpen(true)}
-        />
-        <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={username} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} />
+        {route.name === 'settings' ? (
+          <Settings
+            section={route.section}
+            email={email}
+            identity={identity}
+            onSaveIdentity={saveIdentity}
+            labels={labels}
+            labelOps={labelOps}
+            onToast={(msg) => show(msg)}
+            theme={theme}
+            onTheme={(v) => {
+              applyTheme(v, true);
+              setTheme(v);
+            }}
+            onSection={(section) => navigate({ name: 'settings', section }, { replace: true })}
+            onClose={leave}
+            onOpenNav={() => setNavOpen(true)}
+          />
+        ) : route.name === 'help' ? (
+          <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
+        ) : (
+          <>
+            <MailList
+              title={title}
+              list={s.list}
+              booting={s.status === 'idle' || s.status === 'loading'}
+              error={s.status === 'error' || s.list?.status === 'error'}
+              labels={labels}
+              leadOf={leadOf}
+              selectedId={threadId}
+              checked={mv.checked}
+              touch={touch}
+              acts={acts}
+              user={user}
+              query={route.name === 'search' ? route.q : ''}
+              chip={mv.chip}
+              date={mv.date}
+              sort={mv.sort}
+              refreshing={refreshing}
+              onRetry={() => (s.status === 'error' ? setBoot((b) => b + 1) : void store.retryList())}
+              onQuery={onQuery}
+              onChip={mv.setChip}
+              onDate={mv.setDate}
+              onSort={() => mv.setSort((d) => (d === 'desc' ? 'asc' : 'desc'))}
+              onRefresh={() => void refresh()}
+              onOpen={(id) => (inDrafts ? void openDraft(id) : openThread(id))}
+              onMore={() => void store.loadMore()}
+              onCheck={(id, range) => mv.toggleCheck(id, order, range)}
+              onCheckAll={() => mv.toggleAll(order)}
+              onClearChecks={mv.clearChecks}
+              onAct={onAct}
+              onMenu={(threadId, at) => setRowMenu({ threadId, at })}
+              onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
+              onOpenNav={() => setNavOpen(true)}
+            />
+            <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} />
+          </>
+        )}
         {compose ? (
           <Composer
             key={compose.key}
@@ -361,6 +513,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       </div>
       {confirm?.kind === 'logout' && (
         <ConfirmModal icon="logout" title={t.logout.title} text={t.logout.text} cancel={t.logout.cancel} confirm={t.logout.confirm} onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); onLogout(); }} />
+      )}
+      {confirm?.kind === 'label' && (
+        <ConfirmModal icon="tag" title={t.settings.deleteLabelTitle(confirm.label.name)} text={t.settings.deleteLabelText} cancel={t.settings.labelCancel} confirm={t.settings.deleteLabelConfirm} onCancel={() => setConfirm(null)} onConfirm={() => void deleteLabel(confirm.label)} />
       )}
       {confirm?.kind === 'destroy' && (
         <ConfirmModal icon="trash2" title={t.destroy.title(confirm.ids.length)} text={t.destroy.text} cancel={t.destroy.cancel} confirm={t.destroy.confirm} onCancel={() => setConfirm(null)} onConfirm={() => void destroy(confirm.ids)} />

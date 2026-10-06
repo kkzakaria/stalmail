@@ -3,15 +3,24 @@ import type { Auth } from './auth';
 
 export type Invocation = [string, Record<string, unknown>, string];
 
+// Comptes de courrier accessibles (spec §6 : sélecteur de compte) : le sien, ceux des groupes, les boîtes partagées.
+// isReadOnly n'est pas repris : Stalwart le laisse à false même en lecture seule (droits par boîte : myRights).
+export interface JmapAccount { id: string; name: string; isPersonal: boolean }
+
 export interface JmapSession {
   apiUrl: string;
   eventSourceUrl: string;
   downloadUrl: string;
   uploadUrl: string;
   maxSizeUpload: number;
-  accountId: string;
+  accountId: string; // compte actif : celui de tous les appels
+  primaryAccountId: string;
+  accounts: JmapAccount[];
   username: string;
 }
+
+const MAIL = 'urn:ietf:params:jmap:mail';
+type RawAccount = { name?: string; isPersonal?: boolean; accountCapabilities?: Record<string, unknown> };
 
 export class JmapError extends Error {
   constructor(public type: string, message = type) {
@@ -35,6 +44,7 @@ export type Client = ReturnType<typeof createClient>;
 export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccessToken' | 'handleUnauthorized'>; fetch?: typeof fetch }) {
   const http = deps.fetch ?? fetch.bind(globalThis);
   let session: JmapSession | null = null;
+  let chosen: string | null = null; // compte choisi par l'utilisateur (sinon le principal)
   let gen = 0; // reset() invalide un chargement de session en cours
 
   async function authed(url: string, init: RequestInit = {}): Promise<Response> {
@@ -55,8 +65,13 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
     const res = await authed(`${deps.origin}/.well-known/jmap`);
     if (!res.ok) throw new JmapError('session', `session HTTP ${res.status}`);
     const s = await res.json();
-    const accountId = s.primaryAccounts?.['urn:ietf:params:jmap:mail'];
-    if (typeof accountId !== 'string') throw new JmapError('session', 'session sans compte mail');
+    const primary = s.primaryAccounts?.[MAIL];
+    if (typeof primary !== 'string') throw new JmapError('session', 'session sans compte mail');
+    const accounts = Object.entries((s.accounts ?? {}) as Record<string, RawAccount>)
+      .filter(([, a]) => a.accountCapabilities?.[MAIL])
+      .map(([id, a]) => ({ id, name: a.name ?? id, isPersonal: !!a.isPersonal }))
+      .sort((a, b) => Number(b.id === primary) - Number(a.id === primary));
+    const accountId = chosen && accounts.some((a) => a.id === chosen) ? chosen : primary;
     const loaded: JmapSession = {
       apiUrl: localize(s.apiUrl, deps.origin),
       eventSourceUrl: localize(s.eventSourceUrl, deps.origin),
@@ -64,6 +79,8 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       uploadUrl: localize(s.uploadUrl, deps.origin),
       maxSizeUpload: Number(s.capabilities?.['urn:ietf:params:jmap:core']?.maxSizeUpload) || 50_000_000,
       accountId,
+      primaryAccountId: primary,
+      accounts,
       username: s.username,
     };
     if (g === gen) session = loaded;
@@ -104,9 +121,15 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
   }
 
   return { loadSession, request, authed, download, upload, session: () => session,
+    // Changer de compte : les appels suivants (requêtes, téléchargements, envois de fichiers) visent ce compte.
+    setAccount(id: string) {
+      chosen = id;
+      if (session && session.accounts.some((a) => a.id === id)) session = { ...session, accountId: id };
+    },
     reset() {
       gen++;
       session = null;
+      chosen = null;
     },
   };
 }

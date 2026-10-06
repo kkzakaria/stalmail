@@ -21,18 +21,30 @@ export function sendDelay(): number {
   return 10;
 }
 
+export function setSendDelay(v: number) {
+  try {
+    localStorage.setItem('stalmail.sendDelay', String(v));
+  } catch {
+    // stockage indisponible : délai par défaut à la prochaine session
+  }
+}
+
 export function useSend(client: Client, store: Store, show: (msg: string, action?: ToastAction, ms?: number) => void, reopen: (init: ComposeInit) => void) {
   return useCallback(
     async (identityId: string, d: Draft, draftId?: string, keep?: (draftId: string) => void): Promise<boolean> => {
       const roles = rolesOf(store.getState().mailboxes);
       const delay = sendDelay();
+      const acct = client.session()?.accountId;
       try {
         const sent = await sendDraft(client, roles, identityId, d, delay, draftId);
         if (!delay) show(t.compose.sent);
         else
           show(
             t.compose.sending(delay),
-            { label: t.toast.undo, run: () => void undoSend(client, roles, sent, d).then((r) => reopen({ ...draftInit(d, r.id), unsaved: !r.saved }), () => show(t.compose.tooLate)) },
+            { label: t.toast.undo, run: () => {
+                if (client.session()?.accountId !== acct) return show(t.compose.otherAccount);
+                void undoSend(client, roles, sent, d).then((r) => reopen({ ...draftInit(d, r.id), unsaved: !r.saved }), () => show(t.compose.tooLate));
+              } },
             delay * 1000,
           );
         return true;

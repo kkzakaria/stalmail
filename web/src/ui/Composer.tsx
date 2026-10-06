@@ -58,6 +58,10 @@ export function Composer(p: ComposerProps) {
   const [font, setFont] = useState('Sans Serif');
   const [attachments, setAttachments] = useState<Attachment[]>(p.init.attachments);
   const [uploading, setUploading] = useState(0);
+  const uploadingNow = useRef(0); // lu par les fonctions asynchrones (close) : valeur courante, pas celle du rendu
+  uploadingNow.current = uploading;
+  const [origin] = useState(() => document.activeElement as HTMLElement | null); // avant tout autoFocus de l'éditeur
+  const saving = useRef(0); // enregistrements en cours (dirty est déjà levé à leur début)
   const [errors, setErrors] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [loadingImages, setLoadingImages] = useState(p.init.inline.length > 0);
@@ -103,9 +107,20 @@ export function Composer(p: ComposerProps) {
         setLoadingImages(false);
       });
     }
+    // Focus rendu à la fermeture (bouton « Nouveau message », ligne de la liste…) ; spec §7.5.
+    // Onglet fermé avec une saisie pas encore enregistrée : enregistrement lancé et confirmation du navigateur (issue #12).
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (closed.current || (!dirty.current && !saving.current) || isEmpty()) return;
+      clearTimeout(timer.current);
+      void save();
+      e.preventDefault();
+    };
+    window.addEventListener('beforeunload', onUnload);
     return () => {
       off = true;
       clearTimeout(timer.current);
+      window.removeEventListener('beforeunload', onUnload);
+      if (origin && origin !== document.body && origin.isConnected) origin.focus();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -131,6 +146,7 @@ export function Composer(p: ComposerProps) {
     const inline = keepInline(html, up.inline, props.current.init.inline);
     return {
       from: fromOf(identity),
+      replyTo: identity.replyTo,
       to: r.to.valid,
       cc: r.cc.valid,
       bcc: r.bcc.valid,
@@ -149,6 +165,7 @@ export function Composer(p: ComposerProps) {
     queue.current = queue.current.then(async () => {
       if (closed.current || loading.current || !dirty.current || isEmpty()) return;
       dirty.current = false;
+      saving.current++;
       try {
         const d = await draft();
         if (d) {
@@ -160,6 +177,8 @@ export function Composer(p: ComposerProps) {
         dirty.current = true;
         if (!failedSave.current) props.current.onError(t.compose.draftFailed);
         failedSave.current = true;
+      } finally {
+        saving.current--;
       }
     });
     return queue.current;
@@ -180,6 +199,12 @@ export function Composer(p: ComposerProps) {
     // Fermer avec une modification non enregistrée : l'éditeur reste ouvert, l'erreur est signalée.
     if (dirty.current && !isEmpty()) return;
     closed.current = true;
+    // Brouillon rouvert puis vidé : il n'y a plus rien à garder (issue #12).
+    // Sauf pendant le chargement des images d'un brouillon rouvert ou un téléversement : le corps vide n'est pas définitif.
+    if (isEmpty() && draftId.current && !loading.current && !uploadingNow.current) {
+      await props.current.deleteDraft(draftId.current).catch(() => undefined);
+      return props.current.onClose(false);
+    }
     props.current.onClose(!!draftId.current);
   }
 
@@ -249,10 +274,19 @@ export function Composer(p: ComposerProps) {
     if (url && /^(https?:|mailto:)/i.test(url)) exec('createLink', url);
   }
 
+  // Fichier illisible (supprimé, droits) : message plutôt qu'une promesse rejetée sans suite (issue #12).
+  async function insertImage(f: Blob) {
+    try {
+      exec('insertImage', await readDataUrl(f));
+    } catch {
+      p.onError(t.compose.imageUnreadable);
+    }
+  }
+
   async function onPickImage(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     e.target.value = '';
-    if (f) exec('insertImage', await readDataUrl(f));
+    if (f) await insertImage(f);
   }
 
   function toggleSignature() {
@@ -297,7 +331,7 @@ export function Composer(p: ComposerProps) {
     const html = e.clipboardData.getData('text/html');
     if (!image && !html) return; // texte brut : comportement natif
     e.preventDefault();
-    if (image) exec('insertImage', await readDataUrl(image));
+    if (image) await insertImage(image);
     else exec('insertHTML', clean(html));
   }
 

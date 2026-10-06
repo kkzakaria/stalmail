@@ -11,6 +11,12 @@ export async function loadIdentities(c: Api): Promise<Identity[]> {
   return result<{ list: Identity[] }>(await c.request([['Identity/get', { ids: null }, 'i']]), 'i').list;
 }
 
+// Profil et signature (spec §7.4) : Identity/set ; l'adresse d'une identité n'est pas modifiable.
+export type IdentityPatch = Partial<Pick<Identity, 'name' | 'replyTo' | 'htmlSignature' | 'textSignature'>>;
+export async function updateIdentity(c: Api, id: string, patch: IdentityPatch): Promise<void> {
+  setResult(await c.request([['Identity/set', { update: { [id]: patch } }, 'u']]), 'u');
+}
+
 export const pickIdentity = (list: Identity[], username: string): Identity | null =>
   list.find((i) => i.email.toLowerCase() === username.toLowerCase()) ?? list[0] ?? null;
 
@@ -116,10 +122,12 @@ function dataUrlToBlob(url: string): Blob {
   }
   return new Blob([decodeURIComponent(data)], { type });
 }
+// Formats affichés par tous les clients ; SVG exclu (inoffensif dans <img>, mais mal pris en charge et détournable).
+const INLINE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const imageBlob = (src: string): Blob | null => {
   try {
     const b = dataUrlToBlob(src);
-    return /^image\//i.test(b.type) ? b : null;
+    return INLINE_TYPES.includes(b.type.toLowerCase()) ? b : null;
   } catch {
     return null; // data: mal formée
   }

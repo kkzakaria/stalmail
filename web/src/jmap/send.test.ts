@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Invocation } from './client';
 import type { Draft } from './compose';
-import { deleteDraft, SendRefused, undoSend, fromOf, inliner, loadIdentities, pickIdentity, saveDraft, sendDraft } from './send';
+import { deleteDraft, updateIdentity, SendRefused, undoSend, fromOf, inliner, loadIdentities, pickIdentity, saveDraft, sendDraft } from './send';
 
 type Args = Record<string, any>;
 type Res = Record<string, unknown> | ['error', Record<string, unknown>];
@@ -36,6 +36,16 @@ describe('identités', () => {
     expect(pickIdentity([], 'x')).toBeNull();
     expect(fromOf(list[1])).toEqual({ email: 'Alice@x.fr' });
     expect(fromOf({ ...list[1], name: 'Alice Martin' })).toEqual({ name: 'Alice Martin', email: 'Alice@x.fr' });
+  });
+});
+
+describe('profil', () => {
+  it('Identity/set : correctif sur l’identité ; un refus remonte', async () => {
+    const c = fake({ 'Identity/set': () => ({ updated: { a: null } }) });
+    await updateIdentity(c, 'a', { name: 'Alice Martin', replyTo: null });
+    expect(c.calls('Identity/set')[0].args).toEqual({ update: { a: { name: 'Alice Martin', replyTo: null } } });
+    const r = fake({ 'Identity/set': () => ({ notUpdated: { a: { type: 'invalidProperties' } } }) });
+    await expect(updateIdentity(r, 'a', { name: 'x' })).rejects.toMatchObject({ type: 'invalidProperties' });
   });
 });
 
@@ -128,7 +138,7 @@ describe('images intégrées', () => {
   it('data: non image ou mal formée : retirée sans téléversement ni erreur', async () => {
     const ups: Blob[] = [];
     const inline = inliner(async (b) => (ups.push(b), { blobId: 'B', type: b.type }));
-    const r = await inline('<img src="data:text/html,<b>x</b>"><img src="data:image/png;base64,%%%">');
+    const r = await inline('<img src="data:text/html,<b>x</b>"><img src="data:image/png;base64,%%%"><img src="data:image/svg+xml,<svg/>">');
     expect(ups).toHaveLength(0);
     expect(r.inline).toHaveLength(0);
     expect(r.html).not.toContain('data:');
