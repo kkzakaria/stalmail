@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ViewActions } from '../app/actions';
 import { fullDate } from '../app/format';
 import { useFocusTrap } from '../app/useFocusTrap';
-import { forwardInit, replyDraft, replyInit, replyRecipients, type ComposeInit, type Draft } from '../jmap/compose';
+import { forwardInit, replyAllAdds, replyDraft, replyInit, replyRecipients, type ComposeInit, type Draft } from '../jmap/compose';
 import type { Action, Address, FullEmail } from '../jmap/mail';
 import { fromOf, type Identity } from '../jmap/send';
 import type { ThreadState } from '../jmap/store';
@@ -242,8 +242,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   const spam = acts.spam;
   const quoteDate = last ? fullDate(last.sentAt ?? last.receivedAt) : '';
   // « Répondre à tous » seulement s'il ajoute quelqu'un à « Répondre » (soi et doublons exclus).
-  const all = last ? replyRecipients(last, 'replyAll', me) : null;
-  const replyAllUseful = !!all && (all.cc.length > 0 || all.to.length > 1);
+  const replyAllUseful = !!last && replyAllAdds(last, me);
   const closeReply = () => {
     if (thread) drafts.current.delete(thread.id);
     setReplyMode(null);

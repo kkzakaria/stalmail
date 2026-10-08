@@ -415,6 +415,7 @@ export const t = {
     imageUnreadable: 'Image illisible.',
     sendFailed: 'L’envoi a échoué. Vérifiez le message et réessayez.',
     noIdentity: 'Aucune adresse d’envoi disponible pour ce compte.',
+    draftDeleteFailed: 'Le brouillon n’a pas pu être supprimé : il reste dans Brouillons.',
     fwdHeader: '---------- Message transféré ----------',
     fromLabel: 'De :',
     dateLabel: 'Date :',

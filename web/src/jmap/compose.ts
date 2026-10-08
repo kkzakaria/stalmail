@@ -78,8 +78,10 @@ export function replyRecipients(e: FullEmail, mode: ReplyMode, me: string): { to
   const viaReplyTo = !!e.replyTo?.length;
   const from = viaReplyTo ? e.replyTo! : (e.from ?? []);
   // Réponse à son propre message : on répond aux destinataires d'origine, sauf à soi (une note à soi-même reste à soi).
+  // Plusieurs expéditeurs dont soi : on répond aux autres.
   const others = (e.to ?? []).filter((a) => !mine(a));
-  const to = from.length && from.every(mine) ? (others.length ? others : (e.to ?? [])) : from;
+  const fromOthers = from.filter((a) => !mine(a));
+  const to = fromOthers.length ? fromOthers : from.length ? (others.length ? others : (e.to ?? [])) : from;
   if (mode === 'reply') return { to, cc: [] };
   const seen = new Set(to.map((a) => a.email.toLowerCase()));
   // Avec Reply-To, l'expéditeur d'origine reste en copie de « Répondre à tous ».
@@ -90,6 +92,13 @@ export function replyRecipients(e: FullEmail, mode: ReplyMode, me: string): { to
     return true;
   });
   return { to, cc };
+}
+
+// « Répondre à tous » n'est proposé que s'il vise plus de monde que « Répondre » (soi et doublons exclus).
+export function replyAllAdds(e: FullEmail, me: string): boolean {
+  const key = (r: { to: Address[]; cc: Address[] }) => new Set([...r.to, ...r.cc].map((a) => a.email.toLowerCase()));
+  const one = key(replyRecipients(e, 'reply', me));
+  return [...key(replyRecipients(e, 'replyAll', me))].some((k) => !one.has(k));
 }
 
 export function threadHeaders(e: FullEmail): { inReplyTo: string[] | null; references: string[] | null } {

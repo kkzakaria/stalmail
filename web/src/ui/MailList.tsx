@@ -359,6 +359,7 @@ export function MailList(p: MailListProps) {
   const selIndex = items.findIndex((i) => i.threadId === p.selectedId);
   const tabIndex = selIndex >= range.startIndex && selIndex <= range.endIndex ? selIndex : Math.min(range.startIndex, items.length - 1);
   const pinnedCount = items.filter(pinnedOf).length;
+  // list.total compte les « autres » seulement (requête sans les épinglés) : les épinglés s'y ajoutent.
   const setSize = Math.max(items.length, pinnedCount + (list?.total ?? 0));
   const emptyText = p.query ? t.list.emptySearch : p.date.id !== 'all' ? t.list.emptyDate : t.list.emptyFolder;
 

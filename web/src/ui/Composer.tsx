@@ -113,6 +113,8 @@ export function Composer(p: ComposerProps) {
       if (closed.current || (!dirty.current && !saving.current) || isEmpty()) return;
       clearTimeout(timer.current);
       void save();
+      // Confirmation annulée (l'utilisateur reste) : l'enregistrement automatique reste programmé.
+      timer.current = setTimeout(() => void save(), 1500);
       e.preventDefault();
     };
     window.addEventListener('beforeunload', onUnload);
@@ -202,7 +204,7 @@ export function Composer(p: ComposerProps) {
     // Brouillon rouvert puis vidé : il n'y a plus rien à garder (issue #12).
     // Sauf pendant le chargement des images d'un brouillon rouvert ou un téléversement : le corps vide n'est pas définitif.
     if (isEmpty() && draftId.current && !loading.current && !uploadingNow.current) {
-      await props.current.deleteDraft(draftId.current).catch(() => undefined);
+      await props.current.deleteDraft(draftId.current).catch(() => props.current.onError(t.compose.draftDeleteFailed));
       return props.current.onClose(false);
     }
     props.current.onClose(!!draftId.current);
@@ -213,7 +215,7 @@ export function Composer(p: ComposerProps) {
     clearTimeout(timer.current);
     closed.current = true;
     await queue.current;
-    if (draftId.current) await props.current.deleteDraft(draftId.current).catch(() => undefined);
+    if (draftId.current) await props.current.deleteDraft(draftId.current).catch(() => props.current.onError(t.compose.draftDeleteFailed));
     props.current.onClose(false);
   }
 
@@ -433,7 +435,7 @@ export function Composer(p: ComposerProps) {
           </div>
         )}
         <input ref={fileRef} type="file" multiple hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = ''; }} />
-        <input ref={imageRef} type="file" accept="image/*" hidden onChange={(e) => void onPickImage(e)} />
+        <input ref={imageRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => void onPickImage(e)} />
         {showFormat && (
           <div className="composer-toolbar">
             <button type="button" className="tb-btn" aria-label={t.compose.undo} onMouseDown={tb} onClick={() => exec('undo')}><Icon name="undo" size={16} /></button>
