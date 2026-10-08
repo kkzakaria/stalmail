@@ -1,6 +1,6 @@
 // Réglages (spec §7.4 ; portage de design/mail-settings.jsx) : catégories à gauche, panneau à droite,
 // sur mobile liste puis panneau (« drill »). Compte : stocké sur le serveur ; appareil : localStorage.
-import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { canNotify, unlockAudio } from '../app/notify';
 import { ACCENTS, DENSITIES, FONTS, LIST_WIDTH, setPrefs, usePrefs, type Font } from '../app/prefs';
 import type { Theme } from '../app/theme';
@@ -31,11 +31,21 @@ export function Switch({ on, label, onChange }: { on: boolean; label: string; on
   );
 }
 
+// Groupe de boutons radio (motif ARIA) : un seul arrêt de tabulation, les flèches choisissent l'option voisine.
 export function Seg<T extends string | number>({ value, options, label, onChange }: { value: T; options: { value: T; label: string }[]; label: string; onChange: (v: T) => void }) {
+  const current = Math.max(0, options.findIndex((o) => o.value === value));
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (current + step + options.length) % options.length;
+    onChange(options[next].value);
+    (e.currentTarget.children[next] as HTMLElement | undefined)?.focus();
+  };
   return (
-    <div className="seg" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className={'seg-opt' + (value === o.value ? ' on' : '')} onClick={() => onChange(o.value)}>
+    <div className="seg" role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
+      {options.map((o, i) => (
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} tabIndex={i === current ? 0 : -1} className={'seg-opt' + (value === o.value ? ' on' : '')} onClick={() => onChange(o.value)}>
           {o.label}
         </button>
       ))}
@@ -486,6 +496,18 @@ export interface SettingsProps {
 export function Settings(p: SettingsProps) {
   const cat = sectionOf(p.section);
   const [drill, setDrill] = useState(false); // mobile : panneau ouvert
+  // Focus amené sur le titre de la section affichée (ouverture, changement de section, passage liste → panneau),
+  // et rendu à la catégorie au retour à la liste sur mobile (spec §7.5).
+  const heading = useRef<HTMLHeadingElement>(null);
+  const navItem = useRef<HTMLButtonElement>(null);
+  const backToList = useRef(false);
+  useEffect(() => {
+    if (backToList.current) {
+      backToList.current = false;
+      return navItem.current?.focus();
+    }
+    heading.current?.focus({ preventScroll: true });
+  }, [cat, drill]);
   const meta = t.settings.sections[cat];
   const group = SECTIONS.find((s) => s.id === cat)!.group;
   const panel = () => {
@@ -512,7 +534,15 @@ export function Settings(p: SettingsProps) {
           <Icon name="menu" size={20} />
         </button>
         {drill && (
-          <button type="button" className="icon-btn sm set-back" aria-label={t.settings.back} onClick={() => setDrill(false)}>
+          <button
+            type="button"
+            className="icon-btn sm set-back"
+            aria-label={t.settings.back}
+            onClick={() => {
+              backToList.current = true;
+              setDrill(false);
+            }}
+          >
             <Icon name="chevLeft" size={18} />
           </button>
         )}
@@ -531,6 +561,7 @@ export function Settings(p: SettingsProps) {
               )}
               <button
                 type="button"
+                ref={cat === s.id ? navItem : undefined}
                 className={'set-nav-item' + (cat === s.id ? ' on' : '')}
                 aria-current={cat === s.id ? 'page' : undefined}
                 onClick={() => {
@@ -553,7 +584,7 @@ export function Settings(p: SettingsProps) {
         <div className="set-pane scroll">
           <div className="set-pane-inner fade-in" key={cat}>
             <div className="set-pane-head">
-              <div className="set-pane-title" role="heading" aria-level={3}>{meta.name}</div>
+              <h3 ref={heading} tabIndex={-1} className="set-pane-title">{meta.name}</h3>
               <div className="set-pane-desc">{meta.desc}</div>
               <div className={'set-scope' + (group === 'device' ? ' is-app' : '')}>
                 <Icon name={group === 'device' ? 'settings' : 'user'} size={14} />

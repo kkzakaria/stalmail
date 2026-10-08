@@ -46,6 +46,11 @@ test(`performance de la liste (spec §8.3) : ${ROWS} lignes, INP sur j < 100 ms,
     reached = await page.evaluate(() => document.activeElement?.getAttribute('role') === 'option');
   }
   expect(reached).toBe(true);
+  // Ligne focalisée retirée du rendu par la molette : les flèches continuent depuis la liste.
+  await scroller.evaluate((el) => el.scrollTo(0, el.scrollHeight / 2));
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('listbox');
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('role'))).toBe('option');
 
   // INP sur j : durée des évènements clavier (Event Timing), du keydown à l'image suivante.
   await page.evaluate(() => {

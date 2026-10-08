@@ -333,7 +333,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       mv.clearChecks();
       setNavOpen(false);
       setRowMenu(null);
-      if (route.name === 'help') leave();
+      if (route.name === 'help' && !navOpen && !rowMenu) leave(); // Échap ferme d'abord ce qui est ouvert
     },
     go: (folder) => navigate({ name: 'folder', folder }),
     step: (dir) => {
@@ -367,7 +367,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     compose: () => {
       if (!compose) newMessage();
     },
-    help: () => navigate({ name: 'help' }),
+    help: () => {
+      if (route.name !== 'help') navigate({ name: 'help' }); // pas d'entrée d'historique en double
+    },
   });
 
   return (

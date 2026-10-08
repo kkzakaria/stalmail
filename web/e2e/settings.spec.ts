@@ -124,10 +124,33 @@ test('profil et signature : enregistrés sur le serveur, repris à l’envoi', a
   }
 });
 
+test('réglages au clavier : titre de section focalisé, segments au motif radio (flèches)', async ({ page }) => {
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Apparence/ }).click();
+  await expect(page.getByRole('heading', { name: 'Apparence', level: 3 })).toBeFocused();
+  const normal = page.getByRole('radio', { name: 'Normale' });
+  await expect(normal).toHaveAttribute('tabindex', '0');
+  await expect(page.getByRole('radio', { name: 'Confort' })).toHaveAttribute('tabindex', '-1');
+  await normal.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('radio', { name: 'Confort' })).toBeFocused();
+  await expect(page.getByRole('radio', { name: 'Confort' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await expect(normal).toHaveAttribute('aria-checked', 'true');
+});
+
 test('aide : ? ouvre, recherche sans accents, version affichée, Échap revient à la réception', async ({ page }) => {
   await page.keyboard.press('?');
   await expect(page).toHaveURL(/\/help$/);
   await expect(page.getByRole('heading', { name: 'Aide et raccourcis', level: 2 })).toBeVisible();
+  await expect(page.getByLabel('Rechercher un raccourci ou une action…')).toBeFocused(); // focus déplacé à l'ouverture
+  await expect(page.getByRole('heading', { name: 'Aide et raccourcis' })).toHaveCount(1); // un seul titre
+  // Échap ferme d'abord le menu du compte, l'aide reste ouverte.
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Menu du compte' })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/help$/);
   await expect(page.getByText(/^stalmail · version \d+\.\d+\.\d+$/)).toBeVisible();
   await page.getByLabel('Rechercher un raccourci ou une action…').fill('corbeille');
   await expect(page.locator('.kbd-row')).toHaveCount(1);

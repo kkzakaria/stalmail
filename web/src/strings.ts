@@ -63,7 +63,8 @@ export const t = {
   help: {
     title: 'Aide et raccourcis',
     close: 'Fermer l’aide',
-    intro: 'Travaillez plus vite au clavier : voici les raccourcis de votre messagerie.',
+    intro0: 'Travaillez plus vite au clavier',
+    intro: 'Voici les raccourcis de votre messagerie.',
     search: 'Rechercher un raccourci ou une action…',
     clear: 'Effacer la recherche',
     none: (q: string) => `Aucun résultat pour « ${q} »`,

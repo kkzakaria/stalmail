@@ -1451,7 +1451,7 @@ form.aa-card{padding:34px 36px 30px}
 .set-pane { min-width: 0; overflow-y: auto; }
 .set-pane-inner { max-width: 660px; margin: 0 auto; padding: 26px 28px 80px; }
 .set-pane-head { margin-bottom: 18px; }
-.set-pane-title { font-family: var(--heading-font); font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+.set-pane-title { font-family: var(--heading-font); font-size: 22px; font-weight: 700; letter-spacing: -.02em; margin: 0; outline: none; }
 .set-pane-desc { font-size: 13px; color: var(--muted); margin-top: 3px; }
 
 /* cartes */
@@ -1635,7 +1635,7 @@ form.aa-card{padding:34px 36px 30px}
   background: linear-gradient(180deg, var(--accent-softer), transparent 80%), var(--surface);
   border: 1px solid color-mix(in oklab, var(--accent) 28%, var(--line));
 }
-.help-hero h1 { font-family: var(--heading-font); font-size: 24px; font-weight: 700; letter-spacing: -.02em; margin: 0; }
+.help-hero .hh-title { font-family: var(--heading-font); font-size: 24px; font-weight: 700; letter-spacing: -.02em; margin: 0; }
 .help-hero p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); line-height: 1.45; }
 
 /* recherche dans l'aide */
@@ -1706,7 +1706,7 @@ form.aa-card{padding:34px 36px 30px}
   .app.help-mode { grid-template-columns: 1fr; }
   .help-inner { padding: 18px 14px 80px; }
   .kbd-list { grid-template-columns: 1fr; }
-  .help-hero h1 { font-size: 21px; }
+  .help-hero .hh-title { font-size: 21px; }
 }
 
 .tag.removable { padding-right: 4px; }
