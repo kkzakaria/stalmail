@@ -35,14 +35,19 @@ test('annuler pendant le délai : rien n’est envoyé, le brouillon revient dan
   await start(page, '10');
   const subject = `annulé ${Date.now()}`;
   const c = await write(page, subject);
+  // sendAt = envoi + délai (10 s) : 5 s d'avance écarte les envois immédiats des autres scénarios.
+  const t0 = new Date(Date.now() + 5000).toISOString();
   await c.getByRole('button', { name: 'Envoyer' }).click();
   await expect(page.getByRole('status').getByText('Message programmé — envoi dans 10 s')).toBeVisible();
   await page.getByRole('status').getByRole('button', { name: 'Annuler' }).click();
   await expect(page.getByRole('dialog', { name: 'Rédaction' }).getByLabel('Objet')).toHaveValue(subject);
   // La soumission est annulée côté serveur (undoStatus « canceled ») : plus besoin d'attendre la fin du délai.
-  await expect
-    .poll(async () => (await jmap([['EmailSubmission/get', { ids: null }, 'g']]))[0][1].list.map((s: { undoStatus: string }) => s.undoStatus))
-    .toContain('canceled');
+  const statuses = async () =>
+    (await jmap([['EmailSubmission/get', { ids: null }, 'g']]))[0][1].list
+      .filter((x: { sendAt: string }) => x.sendAt >= t0)
+      .map((x: { undoStatus: string }) => x.undoStatus);
+  await expect.poll(statuses).toContain('canceled');
+  expect(await statuses()).not.toContain('final');
   const drafts = (await roleId('drafts'))!;
   const inbox = (await roleId('inbox'))!;
   const emails = await emailsBySubject(subject);
