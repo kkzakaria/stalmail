@@ -68,7 +68,8 @@ test('polices auto-hébergées : Onest chargée depuis le webmail, police chang�
 async function resetIdentity() {
   const ids = (await jmap([['Identity/get', {}, 'g']]))[0][1].list.filter((i: { email: string }) => i.email === env('E2E_ALICE_EMAIL'));
   const update = Object.fromEntries(ids.map((i: { id: string; email: string }) => [i.id, { name: i.email, replyTo: null, htmlSignature: '', textSignature: '' }]));
-  await jmap([['Identity/set', { update }, 's']]);
+  const r = await jmap([['Identity/set', { update }, 's']]);
+  expect(r[0][1].notUpdated ?? null).toBeNull(); // remise à zéro vérifiée : les autres scénarios en dépendent
 }
 
 test('profil et signature : enregistrés sur le serveur, repris à l’envoi', async ({ page }) => {

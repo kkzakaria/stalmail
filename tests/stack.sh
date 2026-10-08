@@ -47,7 +47,7 @@ t "/config.json : adresse de l'espace compte (port d'administration)" \
 t "PWA : manifeste servi en JSON de manifeste, sans cache" \
   bash -c 'grep -qi "^content-type: application/manifest+json" <<<"$1" && grep -qi "^cache-control: no-cache" <<<"$1"' _ "$(hdr https://localhost:8444/manifest.webmanifest)"
 t "PWA : icônes du manifeste servies" \
-  bash -c 'for i in $(curl -sk https://localhost:8444/manifest.webmanifest | jq -r ".icons[].src"); do [[ $(curl -sk -o /dev/null -w "%{http_code}" "https://localhost:8444$i") == 200 ]] || exit 1; done'
+  bash -c 'icons=$(curl -sk https://localhost:8444/manifest.webmanifest | jq -r ".icons[].src"); [[ -n $icons ]] || exit 1; for i in $icons; do [[ $(curl -sk -o /dev/null -w "%{http_code}" "https://localhost:8444$i") == 200 ]] || exit 1; done'
 t "HTTP → HTTPS avec le port 8444" \
   test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/boite?x=1)" = "308 https://localhost:8444/boite?x=1"
 t "challenge ACME relayé à Stalwart (pas de redirection)" \

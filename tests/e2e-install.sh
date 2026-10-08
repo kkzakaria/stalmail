@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test de bout en bout d'install.sh en mode localhost, dans une copie du dépôt.
 # shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
-# Construit puis supprime des images locales stalmail-web:0.1.x (portée : toute la machine).
+# Construit puis supprime des images locales stalmail-web:90.0.x (portée : toute la machine).
 # Détruit le projet compose « stalmail-e2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -9,7 +9,7 @@ TMPDIR=$(mktemp -d); export TMPDIR # privé : permet de vérifier qu'aucun fichi
 W=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=stalmail-e2e
 export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
-cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:0.1.1 stalmail-web:0.1.2 stalmail-web:0.1.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR"; }
+cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR"; }
 trap cleanup EXIT
 
 cp -a "$ROOT/." "$W/"
@@ -147,25 +147,25 @@ make_tag() {
 webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalmail-web)"; }
 
 # --- upgrade réel réussi (version différente : l'image du webmail porte la version cible) ---
-make_tag 0.1.1
+make_tag 90.0.1
 before=$(nb_archives)
-if env STALMAIL_VERSION=9.9.9 ./install.sh upgrade 0.1.1 >out-upgrade-ok.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-ok.txt; fi
+if env STALMAIL_VERSION=9.9.9 ./install.sh upgrade 90.0.1 >out-upgrade-ok.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-ok.txt; fi
 t "upgrade réel : réussi" test "$rc" = 0
-t "upgrade réel : annoncé" grep -q "Mise à jour vers 0.1.1 terminée" out-upgrade-ok.txt
-t "upgrade réel : STALMAIL_VERSION=0.1.1" test "$(envv STALMAIL_VERSION)" = 0.1.1
-t "upgrade réel : HEAD sur v0.1.1" test "$(git rev-parse HEAD)" = "$(git rev-parse 'v0.1.1^{commit}')"
-t "upgrade réel : webmail en stalmail-web:0.1.1" test "$(webmail_image)" = stalmail-web:0.1.1
+t "upgrade réel : annoncé" grep -q "Mise à jour vers 90.0.1 terminée" out-upgrade-ok.txt
+t "upgrade réel : STALMAIL_VERSION=90.0.1" test "$(envv STALMAIL_VERSION)" = 90.0.1
+t "upgrade réel : HEAD sur v90.0.1" test "$(git rev-parse HEAD)" = "$(git rev-parse 'v90.0.1^{commit}')"
+t "upgrade réel : webmail en stalmail-web:90.0.1" test "$(webmail_image)" = stalmail-web:90.0.1
 t "upgrade réel : sauvegarde créée" test "$(nb_archives)" -gt "$before"
 t "upgrade réel : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
 t "upgrade réel : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 t "upgrade réel : image de l'ancienne version supprimée" bash -c '! docker image inspect stalmail-web:$1 >/dev/null 2>&1' _ "$cur"
-cur=0.1.1
+cur=90.0.1
 
 # --- upgrade vers une image introuvable : échec au pull, avant toute sauvegarde ni modification ---
 prev=$(git rev-parse HEAD)
 before=$(nb_archives)
-make_tag 0.1.2 -e 's#(stalwartlabs/stalwart:v0\.16\.24)@sha256:[0-9a-f]{64}#\1@sha256:0000000000000000000000000000000000000000000000000000000000000000#'
-if ./install.sh upgrade 0.1.2 >out-rollback.txt 2>&1; then rc=0; else rc=$?; fi
+make_tag 90.0.2 -e 's#(stalwartlabs/stalwart:v0\.16\.24)@sha256:[0-9a-f]{64}#\1@sha256:0000000000000000000000000000000000000000000000000000000000000000#'
+if ./install.sh upgrade 90.0.2 >out-rollback.txt 2>&1; then rc=0; else rc=$?; fi
 t "pull en échec : upgrade signalé en échec" test "$rc" != 0
 t "pull en échec : annoncé, rien modifié" grep -q "images impossible : mise à jour annulée" out-rollback.txt
 t "pull en échec : aucune sauvegarde créée" test "$(nb_archives)" = "$before"
@@ -175,13 +175,13 @@ t "pull en échec : données intactes (compte alice)" test "$(echo '[["x:Account
 t "pull en échec : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 
 # --- échec après la sauvegarde (images valides, Stalwart jamais sain) → restauration complète ---
-git checkout -q -B e2e-main # l'upgrade réel laisse HEAD détaché sur v0.1.1 : retour sur une branche nommée
+git checkout -q -B e2e-main # l'upgrade réel laisse HEAD détaché sur v90.0.1 : retour sur une branche nommée
 prev=$(git rev-parse HEAD)
 branch=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 t "rollback : départ sur une branche nommée" test "$branch" = e2e-main
 before=$(nb_archives)
-make_tag 0.1.3 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
-if ./install.sh upgrade 0.1.3 >out-rollback2.txt 2>&1; then rc=0; else rc=$?; fi
+make_tag 90.0.3 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
+if ./install.sh upgrade 90.0.3 >out-rollback2.txt 2>&1; then rc=0; else rc=$?; fi
 t "rollback : upgrade signalé en échec" test "$rc" != 0
 t "rollback : annonce de restauration" grep -q "version $cur restaurée" out-rollback2.txt
 t "rollback : STALMAIL_VERSION restaurée" test "$(envv STALMAIL_VERSION)" = "$cur"

@@ -48,5 +48,7 @@ E2E_ALICE_PASSWORD=$(bash -c 'source ./install.sh; env_get ADMIN_EMAIL_PASSWORD'
 export E2E_BASE_URL=https://localhost E2E_INSTALL_DIR=$W E2E_ALICE_EMAIL=alice@example.test E2E_ALICE_PASSWORD
 export E2E_TOTP_EMAIL=totp@example.test E2E_TOTP_PASSWORD=totp-e2e-password E2E_TOTP_SECRET=$TOTP_SECRET
 export E2E_PERF_EMAIL=perf@example.test E2E_PERF_PASSWORD=perf-e2e-password
+E2E_API_URL="http://127.0.0.1:$(bash -c 'source ./install.sh; env_get STALWART_API_PORT')"
+export E2E_API_URL
 cd "$ROOT/web"
 npx playwright test

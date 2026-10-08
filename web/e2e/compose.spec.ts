@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { emailsBySubject, env, expectInbox, roleId, row, signIn } from './helpers';
+import { emailsBySubject, env, expectInbox, jmap, roleId, row, signIn } from './helpers';
 
 const alice = () => env('E2E_ALICE_EMAIL');
 
@@ -39,7 +39,10 @@ test('annuler pendant le délai : rien n’est envoyé, le brouillon revient dan
   await expect(page.getByRole('status').getByText('Message programmé — envoi dans 10 s')).toBeVisible();
   await page.getByRole('status').getByRole('button', { name: 'Annuler' }).click();
   await expect(page.getByRole('dialog', { name: 'Rédaction' }).getByLabel('Objet')).toHaveValue(subject);
-  await page.waitForTimeout(15_000); // au-delà du délai : le serveur n'a rien livré
+  // La soumission est annulée côté serveur (undoStatus « canceled ») : plus besoin d'attendre la fin du délai.
+  await expect
+    .poll(async () => (await jmap([['EmailSubmission/get', { ids: null }, 'g']]))[0][1].list.map((s: { undoStatus: string }) => s.undoStatus))
+    .toContain('canceled');
   const drafts = (await roleId('drafts'))!;
   const inbox = (await roleId('inbox'))!;
   const emails = await emailsBySubject(subject);
