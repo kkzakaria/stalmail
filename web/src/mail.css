@@ -1057,6 +1057,8 @@ button { font-family: inherit; cursor: pointer; }
 .sk-row .sk { animation-delay: var(--sk-d, 0ms); }
 .sk-row .sk-dot { width: 8px; height: 8px; border-radius: 50%; margin: 4px auto 0; }
 .sk-row-main { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 2px 0 3px; }
+.rows-in:focus { outline: none; }
+.help .set-top h2:focus { outline: none; }
 .rows-in { animation: rowsIn .28s cubic-bezier(.2,.8,.2,1); }
 @keyframes rowsIn { from { opacity: 0; transform: translateY(4px); } }
 

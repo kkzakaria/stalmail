@@ -32,7 +32,9 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
   const [q, setQ] = useState('');
   // À l'ouverture, le focus va à la recherche (spec §7.5 : focus déplacé à l'ouverture d'une vue).
   const search = useRef<HTMLInputElement>(null);
-  useEffect(() => search.current?.focus(), []);
+  const title = useRef<HTMLHeadingElement>(null);
+  // Tactile : le titre, pas la recherche (sinon le clavier virtuel s'ouvre à chaque ouverture de l'aide).
+  useEffect(() => (window.matchMedia('(hover: none) and (pointer: coarse)').matches ? title : search).current?.focus(), []);
   const { groups, gestures } = filterHelp(q);
   return (
     <section className="help" aria-label={t.help.title}>
@@ -40,7 +42,7 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
         <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} onClick={onOpenNav}>
           <Icon name="menu" size={20} />
         </button>
-        <h2>{t.help.title}</h2>
+        <h2 ref={title} tabIndex={-1}>{t.help.title}</h2>
         <span className="set-top-sp" />
         <button type="button" className="icon-btn sm" aria-label={t.help.close} onClick={onClose}>
           <Icon name="x" size={18} />
