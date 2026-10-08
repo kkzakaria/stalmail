@@ -40,6 +40,32 @@ test('arrivée : toast « Nouveau message » qui ouvre la conversation ; notific
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('stalmail.prefs')!).notify)).toBe(true);
 });
 
+test('arrivées rapprochées : le toast donne leur total au lieu de remplacer la première', async ({ page }) => {
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await expect(messages(page).getByRole('option').first()).toBeVisible();
+  const stamp = Date.now();
+  sendMail(env('E2E_ALICE_EMAIL'), `rafale-a ${stamp}`);
+  await expect(page.getByRole('status').getByText(/^Nouveau message — /)).toBeVisible({ timeout: 15_000 });
+  sendMail(env('E2E_ALICE_EMAIL'), `rafale-b ${stamp}`);
+  await expect(page.getByRole('status').getByText('2 nouveaux messages')).toBeVisible({ timeout: 15_000 });
+});
+
+test('arrivée ouverte depuis le toast : la suivante n’est pas cumulée avec elle', async ({ page }) => {
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await expect(messages(page).getByRole('option').first()).toBeVisible();
+  const stamp = Date.now();
+  sendMail(env('E2E_ALICE_EMAIL'), `vu-a ${stamp}`);
+  const toast = page.getByRole('status');
+  await expect(toast.getByText(/^Nouveau message — /)).toBeVisible({ timeout: 15_000 });
+  await toast.getByRole('button', { name: 'Ouvrir' }).click();
+  sendMail(env('E2E_ALICE_EMAIL'), `vu-b ${stamp}`);
+  await expect(messages(page).getByText(`vu-b ${stamp}`)).toBeVisible({ timeout: 15_000 });
+  await expect(toast.getByText(/^Nouveau message — /)).toBeVisible();
+  await expect(toast.getByText(/nouveaux messages/)).toHaveCount(0);
+});
+
 test('après un redémarrage de Stalwart, le push reprend et rattrape', async ({ page }) => {
   test.setTimeout(180_000); // restart bloquant (≤ 60 s) + reprise SMTP (≤ 60 s) + push (≤ 60 s)
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));

@@ -19,6 +19,10 @@ export async function seed(email: string, password: string, count: number) {
   };
   const [[, q]] = await call([['Mailbox/query', { accountId, filter: { role: 'inbox' } }, 'q']]);
   const inbox = q.ids[0];
+  // Idempotent : on ne crée que ce qui manque (relance du scénario sur la même installation).
+  const [[, have]] = await call([['Email/query', { accountId, filter: { inMailbox: inbox }, limit: 0, calculateTotal: true }, 'h']]);
+  const first = have.total as number;
+  if (first >= count) return;
   const t0 = Date.parse('2026-01-01T00:00:00Z');
   const email1 = (i: number) => ({
     mailboxIds: { [inbox]: true },
@@ -30,7 +34,7 @@ export async function seed(email: string, password: string, count: number) {
     bodyValues: { b: { value: `Bonjour,\n\nmessage de charge n° ${i} pour le protocole de performance.\n` } },
     textBody: [{ partId: 'b', type: 'text/plain' }],
   });
-  for (let start = 0; start < count; start += BATCH * CALLS) {
+  for (let start = first; start < count; start += BATCH * CALLS) {
     const calls = [];
     for (let c = 0; c < CALLS && start + c * BATCH < count; c++) {
       const from = start + c * BATCH;

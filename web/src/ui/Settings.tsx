@@ -1,6 +1,6 @@
 // Réglages (spec §7.4 ; portage de design/mail-settings.jsx) : catégories à gauche, panneau à droite,
 // sur mobile liste puis panneau (« drill »). Compte : stocké sur le serveur ; appareil : localStorage.
-import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { canNotify, unlockAudio } from '../app/notify';
 import { ACCENTS, DENSITIES, FONTS, LIST_WIDTH, setPrefs, usePrefs, type Font } from '../app/prefs';
 import type { Theme } from '../app/theme';
@@ -31,11 +31,21 @@ export function Switch({ on, label, onChange }: { on: boolean; label: string; on
   );
 }
 
+// Groupe de boutons radio (motif ARIA) : un seul arrêt de tabulation, les flèches choisissent l'option voisine.
 export function Seg<T extends string | number>({ value, options, label, onChange }: { value: T; options: { value: T; label: string }[]; label: string; onChange: (v: T) => void }) {
+  const current = Math.max(0, options.findIndex((o) => o.value === value));
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (current + step + options.length) % options.length;
+    onChange(options[next].value);
+    (e.currentTarget.children[next] as HTMLElement | undefined)?.focus();
+  };
   return (
-    <div className="seg" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className={'seg-opt' + (value === o.value ? ' on' : '')} onClick={() => onChange(o.value)}>
+    <div className="seg" role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
+      {options.map((o, i) => (
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} tabIndex={i === current ? 0 : -1} className={'seg-opt' + (value === o.value ? ' on' : '')} onClick={() => onChange(o.value)}>
           {o.label}
         </button>
       ))}
@@ -121,23 +131,64 @@ function Appearance({ theme, onTheme }: { theme: Theme; onTheme: (v: Theme) => v
 type Save = (patch: IdentityPatch) => Promise<boolean>;
 const clean = (html: string) => sanitizeEmailHtml(html, { allowRemote: false, cid: () => undefined, editor: true }).html;
 const SIG_IMAGE_MAX = 100_000; // la signature est stockée dans l'identité, recopiée dans chaque message
+const SIG_MAX = 200_000; // signature complète (texte et images en data:), au-delà l'identité devient trop lourde
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']; // comme l'éditeur de messages
 
 function Profile({ identity, onSave, onToast }: { identity: Identity; onSave: Save; onToast: (msg: string) => void }) {
   const current = { name: fromOf(identity).name ?? '', replyTo: identity.replyTo?.[0]?.email ?? '' };
   const [name, setName] = useState(current.name);
   const [replyTo, setReplyTo] = useState(current.replyTo);
   const [error, setError] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
+  // Valeurs courantes lues aussi à la fermeture des réglages (sans blur, la saisie serait perdue).
+  const typed = useRef({ name, replyTo });
+  typed.current = { name, replyTo };
+  const save = useRef(onSave);
+  save.current = onSave;
+  // Dernière valeur connue du serveur (relue à chaque rendu) et dernière valeur envoyée : l'enregistrement à la fermeture
+  // ne doit ni se comparer à l'état du premier rendu, ni renvoyer ce que le blur vient d'envoyer.
+  const known = useRef(current);
+  known.current = current;
+  const sent = useRef<{ name?: string; replyTo?: string }>({});
+  const toast = useRef(onToast);
+  toast.current = onToast;
+  const namePatch = (n: string) => {
+    const v = n.trim();
+    return v === known.current.name || v === sent.current.name ? null : { name: v || identity.email }; // vide : nom par défaut de Stalwart
+  };
+  const replyPatch = (raw: string): IdentityPatch | null | 'invalid' => {
+    const v = raw.trim();
+    if (v === known.current.replyTo || v === sent.current.replyTo) return null;
+    const r = parseRecipients(v);
+    if (v && (r.valid.length !== 1 || r.invalid.length)) return 'invalid';
+    return { replyTo: v ? [{ email: r.valid[0].email }] : null };
+  };
+  const send = (patch: IdentityPatch, key: 'name' | 'replyTo', value: string) => {
+    sent.current[key] = value.trim();
+    return save.current(patch).then((ok) => {
+      if (!ok) delete sent.current[key]; // échec : le prochain blur ou la fermeture réessaie
+      return ok;
+    });
+  };
+  useEffect(
+    () => () => {
+      const n = namePatch(typed.current.name);
+      const r = replyPatch(typed.current.replyTo);
+      if (r === 'invalid') toast.current(t.settings.replyToInvalid); // le message du champ n'est plus visible
+      if (n) void send(n, 'name', typed.current.name);
+      if (r && r !== 'invalid') void send(r, 'replyTo', typed.current.replyTo);
+    },
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const commitName = () => {
-    const n = name.trim();
-    if (n !== current.name) void onSave({ name: n || identity.email }); // vide : nom par défaut de Stalwart (l'adresse)
+    const n = namePatch(name);
+    if (n) void send(n, 'name', name).then((ok) => setNameError(ok ? null : t.settings.saveFailed));
   };
   const commitReplyTo = () => {
-    const v = replyTo.trim();
-    if (v === current.replyTo) return setError(null);
-    const r = parseRecipients(v);
-    if (v && (r.valid.length !== 1 || r.invalid.length)) return setError(t.settings.replyToInvalid);
+    const r = replyPatch(replyTo);
+    if (r === 'invalid') return setError(t.settings.replyToInvalid);
     setError(null);
-    void onSave({ replyTo: v ? [{ email: r.valid[0].email }] : null });
+    if (r) void send(r, 'replyTo', replyTo).then((ok) => setError(ok ? null : t.settings.saveFailed));
   };
   const enter = (e: { key: string; currentTarget: HTMLInputElement }) => e.key === 'Enter' && e.currentTarget.blur();
   return (
@@ -152,8 +203,8 @@ function Profile({ identity, onSave, onToast }: { identity: Identity; onSave: Sa
         </div>
       </div>
       <Card title={t.settings.identity} last>
-        <Row title={t.settings.name} desc={t.settings.nameDesc}>
-          <input className="set-input" aria-label={t.settings.name} value={name} placeholder={t.settings.namePlaceholder} onChange={(e) => setName(e.target.value)} onBlur={commitName} onKeyDown={enter} />
+        <Row title={t.settings.name} desc={nameError ?? t.settings.nameDesc}>
+          <input className="set-input" aria-label={t.settings.name} aria-invalid={!!nameError} value={name} placeholder={t.settings.namePlaceholder} onChange={(e) => setName(e.target.value)} onBlur={commitName} onKeyDown={enter} />
         </Row>
         <Row title={t.settings.address} desc={t.settings.addressDesc}>
           <div className="set-copy">
@@ -190,6 +241,7 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
     const raw = el?.innerHTML ?? '';
     const html = (htmlToText(raw).trim() || el?.querySelector('img')) ? clean(raw) : ''; // vide : pas de signature
     if (html === saved.current) return;
+    if (html.length > SIG_MAX) return onToast(t.settings.sigTooBig);
     void save.current({ htmlSignature: html, textSignature: htmlToText(html).trim() }).then((ok) => {
       if (ok) saved.current = html; // en cas d'échec, le prochain blur réessaie
     });
@@ -205,16 +257,30 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
     document.execCommand(cmd, false, value);
   };
   const keep = (e: { preventDefault: () => void }) => e.preventDefault(); // le clic sur la barre garde la sélection
+  // Collage assaini dès l'insertion (pas seulement à l'enregistrement) : ce qui s'affiche est ce qui sera gardé.
+  const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
+    const html = e.clipboardData.getData('text/html');
+    const text = e.clipboardData.getData('text/plain');
+    const img = [...e.clipboardData.files].find((f) => IMAGE_TYPES.includes(f.type));
+    e.preventDefault();
+    if (html) exec('insertHTML', clean(html));
+    else if (text) exec('insertText', text);
+    else if (img) void insertImage(img); // capture d'écran : mêmes règles que le bouton Image
+  };
   const addLink = () => {
     const url = window.prompt(t.compose.linkPrompt, 'https://');
     if (url && /^(https?:|mailto:)/i.test(url.trim()) && url.trim() !== 'https://') exec('createLink', url.trim());
   };
-  const addImage = async (e: ChangeEvent<HTMLInputElement>) => {
+  const addImage = (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     e.target.value = '';
-    if (!f) return;
+    if (f) void insertImage(f);
+  };
+  const insertImage = async (f: File) => {
     if (f.size > SIG_IMAGE_MAX) return onToast(t.settings.sigImageTooBig);
-    exec('insertImage', await readDataUrl(f).catch(() => ''));
+    const url = await readDataUrl(f).catch(() => null);
+    if (!url) return onToast(t.compose.imageUnreadable);
+    exec('insertImage', url);
     commit();
   };
   return (
@@ -226,9 +292,9 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
         <span className="tb-sep" />
         <button type="button" className="tb-btn" aria-label={t.compose.link} onMouseDown={keep} onClick={addLink}><Icon name="link" size={16} /></button>
         <button type="button" className="tb-btn" aria-label={t.compose.image} onMouseDown={keep} onClick={() => fileRef.current?.click()}><Icon name="image" size={16} /></button>
-        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => void addImage(e)} />
+        <input ref={fileRef} type="file" accept={IMAGE_TYPES.join(',')} hidden onChange={addImage} />
       </div>
-      <div ref={ref} className="rte sig-rte" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={t.settings.signature} data-placeholder={t.settings.sigPlaceholder} onBlur={commit} />
+      <div ref={ref} className="rte sig-rte" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={t.settings.signature} data-placeholder={t.settings.sigPlaceholder} onBlur={commit} onPaste={onPaste} />
     </div>
   );
 }
@@ -486,6 +552,20 @@ export interface SettingsProps {
 export function Settings(p: SettingsProps) {
   const cat = sectionOf(p.section);
   const [drill, setDrill] = useState(false); // mobile : panneau ouvert
+  // Focus amené sur le titre de la section affichée (ouverture, changement de section, passage liste → panneau),
+  // et rendu à la catégorie au retour à la liste sur mobile (spec §7.5).
+  const heading = useRef<HTMLHeadingElement>(null);
+  const navItem = useRef<HTMLButtonElement>(null);
+  const backToList = useRef(false);
+  useEffect(() => {
+    if (backToList.current) {
+      backToList.current = false;
+      return navItem.current?.focus();
+    }
+    // Téléphone, liste affichée : le panneau est display:none, le focus va à la catégorie courante.
+    if (!heading.current?.getClientRects().length) return navItem.current?.focus();
+    heading.current.focus({ preventScroll: true });
+  }, [cat, drill]);
   const meta = t.settings.sections[cat];
   const group = SECTIONS.find((s) => s.id === cat)!.group;
   const panel = () => {
@@ -512,7 +592,15 @@ export function Settings(p: SettingsProps) {
           <Icon name="menu" size={20} />
         </button>
         {drill && (
-          <button type="button" className="icon-btn sm set-back" aria-label={t.settings.back} onClick={() => setDrill(false)}>
+          <button
+            type="button"
+            className="icon-btn sm set-back"
+            aria-label={t.settings.back}
+            onClick={() => {
+              backToList.current = true;
+              setDrill(false);
+            }}
+          >
             <Icon name="chevLeft" size={18} />
           </button>
         )}
@@ -531,6 +619,7 @@ export function Settings(p: SettingsProps) {
               )}
               <button
                 type="button"
+                ref={cat === s.id ? navItem : undefined}
                 className={'set-nav-item' + (cat === s.id ? ' on' : '')}
                 aria-current={cat === s.id ? 'page' : undefined}
                 onClick={() => {
@@ -553,7 +642,7 @@ export function Settings(p: SettingsProps) {
         <div className="set-pane scroll">
           <div className="set-pane-inner fade-in" key={cat}>
             <div className="set-pane-head">
-              <div className="set-pane-title" role="heading" aria-level={3}>{meta.name}</div>
+              <h3 ref={heading} tabIndex={-1} className="set-pane-title">{meta.name}</h3>
               <div className="set-pane-desc">{meta.desc}</div>
               <div className={'set-scope' + (group === 'device' ? ' is-app' : '')}>
                 <Icon name={group === 'device' ? 'settings' : 'user'} size={14} />

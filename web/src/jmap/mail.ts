@@ -237,13 +237,15 @@ export function patchFor(a: Action, e: EmailState, roles: Roles, lead: boolean):
 export function inversePatch(p: Patch, e: EmailState): Patch {
   const inv: Patch = {};
   const put = (field: 'mailboxIds' | 'keywords', id: string) => (inv[`${field}/${id}`] = e[field][id] ? true : null);
+  const changes = (field: 'mailboxIds' | 'keywords', id: string, v: unknown) => !!e[field][id] !== (v === true);
   for (const [k, v] of Object.entries(p)) {
     if (k === 'mailboxIds' || k === 'keywords') {
       const after = v as Flags;
       for (const id of new Set([...Object.keys(e[k]), ...Object.keys(after)])) if (!!e[k][id] !== !!after[id]) put(k, id);
     } else {
       const i = k.indexOf('/');
-      put(k.slice(0, i) as 'mailboxIds' | 'keywords', k.slice(i + 1));
+      const field = k.slice(0, i) as 'mailboxIds' | 'keywords';
+      if (changes(field, k.slice(i + 1), v)) put(field, k.slice(i + 1)); // chemin sans effet : rien à défaire
     }
   }
   return inv;

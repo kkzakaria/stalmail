@@ -57,6 +57,7 @@ export function createStore(client: Pick<Client, 'request'>) {
   let archiving: Promise<void> | null = null;
   let syncing: Promise<void> | null = null;
   let again = false;
+  const created: string[] = []; // arrivées relevées pendant la synchronisation en cours
 
   const set = (patch: Partial<StoreState>) => {
     state = { ...state, ...patch };
@@ -386,7 +387,7 @@ export function createStore(client: Pick<Client, 'request'>) {
       // États avancés seulement une fois les rechargements réussis : sinon le prochain sync rejoue la différence.
       states.Mailbox = mailboxState;
       if (ec && ok) states.Email = ec.newState;
-      if (ec && ok && ec.created.length) void announce(ec.created);
+      if (ec && ok) created.push(...ec.created); // annoncés une seule fois, à la fin de la synchronisation
       if (ok && (mc.hasMoreChanges || ec?.hasMoreChanges)) again = true; // sinon : boucle serrée tant que les rechargements échouent
     } catch (e) {
       if (g !== gen) return;
@@ -411,6 +412,8 @@ export function createStore(client: Pick<Client, 'request'>) {
       do {
         again = false;
         await syncOnce();
+        // Plusieurs pages de changements (hasMoreChanges) : une seule annonce pour toutes les arrivées, quand il n'y a plus rien à rejouer.
+        if (!again && created.length) await announce(created.splice(0));
       } while (again);
     })().finally(() => {
       syncing = null;
@@ -441,6 +444,7 @@ export function createStore(client: Pick<Client, 'request'>) {
     sync,
     reset() {
       gen++;
+      created.length = 0;
       pending = 0;
       archiving = null;
       cache.clear();

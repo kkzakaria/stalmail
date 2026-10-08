@@ -90,7 +90,14 @@ test('réglages → étiquettes : renommer, puis supprimer sans perdre le messag
   await page.getByRole('button', { name: 'Menu du compte' }).click();
   await page.getByRole('button', { name: 'Réglages' }).click();
   await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Étiquettes/ }).click();
+  // Nom déjà pris : message précis, le nom d'origine revient.
   const field = page.getByLabel(`Renommer « ${name} »`);
+  const taken = `Pris ${id}`;
+  await jmap([['Mailbox/set', { create: { t: { name: taken } } }, 't']]);
+  await field.fill(taken);
+  await field.press('Enter');
+  await expect(page.getByRole('status').getByText(`Une étiquette « ${taken} » existe déjà.`)).toBeVisible();
+  await expect(field).toHaveValue(name);
   await field.fill(`${name} validés`);
   await field.press('Enter');
   await expect(page.getByRole('navigation', { name: 'Étiquettes' }).getByRole('button', { name: `${name} validés` })).toBeVisible();

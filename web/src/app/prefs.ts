@@ -27,6 +27,8 @@ export interface Prefs {
 
 export const DEFAULT_PREFS: Prefs = { accent: ACCENTS[0], density: 'regular', listWidth: 392, font: 'onest', blockImages: true, notify: false, sound: false };
 const KEY = 'stalmail.prefs';
+// Le délai d'annulation d'envoi reste sous sa propre clé (« stalmail.sendDelay », app/useSend.ts) : antérieur à ce
+// magasin, lu au moment de l'envoi et posé tel quel par les scénarios de test.
 
 // Valeurs relues du stockage : tout ce qui n'est pas reconnu retombe sur le défaut.
 export function sanitizePrefs(raw: unknown): Prefs {
@@ -37,7 +39,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     accent: ACCENTS.includes(r.accent as string) ? (r.accent as string) : DEFAULT_PREFS.accent,
     density: (DENSITIES as readonly unknown[]).includes(r.density) ? (r.density as Density) : DEFAULT_PREFS.density,
     listWidth: Number.isFinite(w) ? Math.min(LIST_WIDTH.max, Math.max(LIST_WIDTH.min, Math.round(w))) : DEFAULT_PREFS.listWidth,
-    font: Object.hasOwn(FONTS, r.font as string) ? (r.font as Font) : DEFAULT_PREFS.font,
+    font: typeof r.font === 'string' && Object.hasOwn(FONTS, r.font) ? (r.font as Font) : DEFAULT_PREFS.font,
     blockImages: bool('blockImages'),
     notify: bool('notify'),
     sound: bool('sound'),
@@ -67,12 +69,23 @@ export function setPrefs(patch: Partial<Prefs>) {
   listeners.forEach((l) => l());
 }
 
-function subscribe(l: () => void) {
-  listeners.add(l);
-  return () => void listeners.delete(l);
+// Réglage changé dans un autre onglet : relu ici aussi (évènement « storage »).
+function onStorage(e: StorageEvent) {
+  if (e.key !== KEY) return;
+  current = read();
+  listeners.forEach((l) => l());
 }
 
-export const usePrefs = () => useSyncExternalStore(subscribe, getPrefs);
+export function subscribePrefs(l: () => void) {
+  if (!listeners.size) window.addEventListener('storage', onStorage);
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+    if (!listeners.size) window.removeEventListener('storage', onStorage);
+  };
+}
+
+export const usePrefs = () => useSyncExternalStore(subscribePrefs, getPrefs);
 
 const ROW_PAD: Record<Density, string> = { compact: '7px', regular: '9px', comfy: '13px' };
 

@@ -207,8 +207,24 @@ export interface MailListProps {
 }
 
 // Conteneur des lignes (react-virtuoso) : la liste d'options au sens ARIA, flèches haut/bas.
-function RowsList({ context, ...props }: ListProps & { context: { onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void; loaded: number } }) {
-  return <div {...props} data-loaded={context.loaded} className="rows-in" role="listbox" aria-label={t.list.label} aria-multiselectable="true" onKeyDown={context.onKeyDown} />;
+// La liste elle-même reçoit le focus (tabIndex -1) quand la ligne focalisée sort du rendu : les flèches continuent.
+function RowsList({ context, ...props }: ListProps & { context: { onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void; onFocus: (id: string) => void; loaded: number } }) {
+  return (
+    <div
+      {...props}
+      data-loaded={context.loaded}
+      className="rows-in"
+      role="listbox"
+      tabIndex={-1}
+      aria-label={t.list.label}
+      aria-multiselectable="true"
+      onKeyDown={context.onKeyDown}
+      onFocus={(e) => {
+        const id = (e.target as HTMLElement).dataset.thread;
+        if (id) context.onFocus(id);
+      }}
+    />
+  );
 }
 
 export function MailList(p: MailListProps) {
@@ -236,9 +252,18 @@ export function MailList(p: MailListProps) {
   // Rappels stables pour les lignes mémorisées : ils appellent toujours les props courantes.
   const latest = useRef(p);
   latest.current = p;
+  // Ligne focalisée retirée du rendu (défilement à la molette) : le focus passe à la liste au lieu de tomber sur la page.
+  const lastFocus = useRef<string | null>(null);
   const setRow = useCallback((threadId: string, el: HTMLDivElement | null) => {
-    if (el) rows.current.set(threadId, el);
-    else rows.current.delete(threadId);
+    if (el) return void rows.current.set(threadId, el);
+    const prev = rows.current.get(threadId);
+    rows.current.delete(threadId);
+    if (!prev || document.activeElement !== prev) return;
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (rows.current.has(threadId) || (active && active !== document.body)) return; // simple nouveau rendu de la ligne
+      scroller.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus({ preventScroll: true });
+    });
   }, []);
   const onOpen = useCallback((id: string) => latest.current.onOpen(id), []);
   const onCheck = useCallback((id: string, range: boolean) => latest.current.onCheck(id, range), []);
@@ -306,7 +331,9 @@ export function MailList(p: MailListProps) {
   const moveFocus = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const ids = items.map((i) => i.threadId);
-    const cur = ids.indexOf((document.activeElement as HTMLElement | null)?.dataset.thread ?? '');
+    const active = document.activeElement as HTMLElement | null;
+    // Focus sur la liste elle-même : on repart de la dernière ligne focalisée.
+    const cur = ids.indexOf(active?.dataset.thread ?? (active?.getAttribute('role') === 'listbox' ? (lastFocus.current ?? '') : ''));
     const next = ids[Math.max(0, Math.min(ids.length - 1, cur + (e.key === 'ArrowDown' ? 1 : -1)))];
     if (next) {
       e.preventDefault();
@@ -332,6 +359,7 @@ export function MailList(p: MailListProps) {
   const selIndex = items.findIndex((i) => i.threadId === p.selectedId);
   const tabIndex = selIndex >= range.startIndex && selIndex <= range.endIndex ? selIndex : Math.min(range.startIndex, items.length - 1);
   const pinnedCount = items.filter(pinnedOf).length;
+  // list.total compte les « autres » seulement (requête sans les épinglés) : les épinglés s'y ajoutent.
   const setSize = Math.max(items.length, pinnedCount + (list?.total ?? 0));
   const emptyText = p.query ? t.list.emptySearch : p.date.id !== 'all' ? t.list.emptyDate : t.list.emptyFolder;
 
@@ -457,7 +485,7 @@ export function MailList(p: MailListProps) {
               computeItemKey={(_, it) => it.threadId}
               increaseViewportBy={600}
               rangeChanged={setRange}
-              context={{ onKeyDown: moveFocus, loaded: items.length }}
+              context={{ onKeyDown: moveFocus, onFocus: (id: string) => (lastFocus.current = id), loaded: items.length }}
               components={{ List: RowsList }}
               itemContent={(i, it) => (
                 <>

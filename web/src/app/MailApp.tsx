@@ -5,7 +5,7 @@ import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
 import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
 import { startPush } from '../jmap/push';
-import { useStore, type Store } from '../jmap/store';
+import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
 import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
@@ -20,8 +20,8 @@ import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
 import { rememberAccount } from './account';
 import { isMove, toastFor, viewActions } from './actions';
-import { labelsOf, loadLabelColors, saveLabelColor } from './labels';
-import { chime, summary, systemNotify } from './notify';
+import { labelsOf, loadLabelColors, removeLabelColor, saveLabelColor } from './labels';
+import { chime, summary, systemNotify, unlockOnFirstGesture } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
@@ -32,6 +32,7 @@ import { useShortcuts } from './useShortcuts';
 import { useToast } from './useToast';
 
 const SHARED_POLL_MS = 60_000;
+const ARRIVAL_WINDOW_MS = 6_000; // durée d'un toast à action
 
 const viewOf = (r: Route): View | null =>
   r.name === 'folder' ? { kind: 'folder', folder: r.folder } : r.name === 'label' ? { kind: 'label', id: r.id } : r.name === 'search' ? { kind: 'search', q: r.q } : null;
@@ -84,6 +85,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const renderAccount = session?.accountId;
   const account = session?.accounts.find((a) => a.id === session.accountId);
   const shared = !!session && session.accountId !== session.primaryAccountId;
+  // Couleurs d'étiquettes propres au compte actif (identifiants de boîtes communs d'un compte à l'autre).
+  const colorScope = shared ? session.accountId : undefined;
+  useEffect(() => setColors(loadLabelColors(colorScope)), [colorScope]);
   // Nom affiché : celui du profil s'il est renseigné, sinon la partie locale de l'adresse (écart n° 7 du plan 4a).
   const email = shared && account ? account.name : username;
   const user = { email, name: (identity && fromOf(identity).name) || email.split('@')[0] };
@@ -94,10 +98,23 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const prefs = usePrefs();
   useEffect(() => applyAppearance(prefs), [prefs]);
 
+  // Thème changé dans un autre onglet.
+  useEffect(() => {
+    const on = (e: StorageEvent) => {
+      if (e.key !== 'stalmail.theme') return;
+      const v = getTheme();
+      applyTheme(v);
+      setTheme(v);
+    };
+    window.addEventListener('storage', on);
+    return () => window.removeEventListener('storage', on);
+  }, []);
+
   // Boîtes, puis push une fois la session connue (sans elle, l'URL d'évènements est vide).
   useEffect(() => {
     let push: { stop: () => void } | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
+    let onVisible: (() => void) | undefined;
     let cancelled = false;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
@@ -105,28 +122,59 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
       // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
       const s = client.session()!;
-      if (s.accountId !== s.primaryAccountId) poll = setInterval(() => void store.sync(), SHARED_POLL_MS);
+      // Onglet masqué : pas de relève (elle reprend au retour, avec une synchronisation immédiate).
+      if (s.accountId !== s.primaryAccountId) {
+        poll = setInterval(() => document.visibilityState === 'visible' && void store.sync(), SHARED_POLL_MS);
+        onVisible = () => document.visibilityState === 'visible' && void store.sync();
+        document.addEventListener('visibilitychange', onVisible);
+      }
     });
     return () => {
       cancelled = true;
       push?.stop();
       clearInterval(poll);
+      if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };
   }, [store, client, boot]);
 
   // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
+  // Arrivées rapprochées (moins de 6 s) : le toast affiche leur total, pas seulement la dernière.
+  const arrivals = useRef<{ at: number; list: NewMail[] }>({ at: 0, list: [] });
   useEffect(
     () =>
       store.onNewMail((list) => {
-        const open = (threadId?: string) => navigate(threadId ? { name: 'folder', folder: 'inbox', threadId } : { name: 'folder', folder: 'inbox' });
-        const one = list.length === 1 ? list[0].threadId : undefined;
-        offer(summary(list).title, { label: one ? t.notify.open : t.notify.see, run: () => open(one) });
+        const acct = client.session()?.accountId;
+        // Ouvrir depuis une notification d'avant un changement de compte : on ne montre que l'application.
+        const open = (threadId?: string) => {
+          if (client.session()?.accountId !== acct) return;
+          navigate(threadId ? { name: 'folder', folder: 'inbox', threadId } : { name: 'folder', folder: 'inbox' });
+        };
+        const prev = Date.now() - arrivals.current.at < ARRIVAL_WINDOW_MS ? arrivals.current.list : [];
+        const all = [...prev, ...list.filter((m) => !prev.some((p) => p.id === m.id))];
+        arrivals.current = { at: Date.now(), list: all };
+        const one = all.length === 1 ? all[0].threadId : undefined;
+        offer(summary(all).title, {
+          label: one ? t.notify.open : t.notify.see,
+          run: () => {
+            arrivals.current = { at: 0, list: [] }; // vues : la suivante repart de zéro
+            open(one);
+          },
+        });
         const p = getPrefs();
         if (p.notify) systemNotify(list, open);
         if (p.sound) chime();
       }),
-    [store, offer],
+    [store, offer, client],
   );
+  // Son activé : le contexte audio est débloqué au premier geste après un rechargement (Safari/iOS).
+  useEffect(() => {
+    if (!getPrefs().sound) return;
+    const once = unlockOnFirstGesture();
+    return () => {
+      window.removeEventListener('pointerdown', once);
+      window.removeEventListener('keydown', once);
+    };
+  }, []);
 
   const params = useMemo<ListParams | null>(() => (view ? { view, chip: mv.chip, date: mv.date, sort: mv.sort } : null), [viewKey, mv.chip, mv.date, mv.sort]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -252,11 +300,11 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const createLabel = async (name: string, color: string, ids: string[]) => {
     try {
       const id = await store.createLabel(name);
-      setColors((c) => saveLabelColor(c, id, color));
+      setColors((c) => saveLabelColor(c, id, color, colorScope));
       if (ids.length) await store.act({ type: 'label', id, on: true }, ids);
       show(t.toast.labelCreated(name));
-    } catch {
-      show(t.toast.failed);
+    } catch (e) {
+      show(e instanceof JmapError && e.type === 'alreadyExists' ? t.settings.labelExists(name) : t.toast.failed);
     }
   };
   // Réglages → Étiquettes : couleur sur cet appareil ; nom et suppression sur le serveur.
@@ -267,18 +315,19 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
         await store.renameLabel(id, name);
         show(t.settings.saved);
         return true;
-      } catch {
-        show(t.settings.saveFailed);
+      } catch (e) {
+        show(e instanceof JmapError && e.type === 'alreadyExists' ? t.settings.labelExists(name) : t.settings.saveFailed);
         return false;
       }
     },
-    onRecolor: (id: string, color: string) => setColors((c) => saveLabelColor(c, id, color)),
+    onRecolor: (id: string, color: string) => setColors((c) => saveLabelColor(c, id, color, colorScope)),
     onDelete: (label: Label) => setConfirm({ kind: 'label', label }),
   };
   const deleteLabel = async (label: Label) => {
     setConfirm(null);
     try {
       await store.deleteLabel(label.id);
+      setColors((c) => removeLabelColor(c, label.id, colorScope));
       show(t.settings.labelDeleted(label.name));
     } catch (e) {
       if (e instanceof JmapError && e.type === 'mailboxHasChild') show(t.settings.labelHasChildren);
@@ -333,7 +382,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       mv.clearChecks();
       setNavOpen(false);
       setRowMenu(null);
-      if (route.name === 'help') leave();
+      if (route.name === 'help' && !navOpen && !rowMenu) leave(); // Échap ferme d'abord ce qui est ouvert
     },
     go: (folder) => navigate({ name: 'folder', folder }),
     step: (dir) => {
@@ -367,7 +416,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     compose: () => {
       if (!compose) newMessage();
     },
-    help: () => navigate({ name: 'help' }),
+    help: () => {
+      if (route.name !== 'help') navigate({ name: 'help' }); // pas d'entrée d'historique en double
+    },
   });
 
   return (

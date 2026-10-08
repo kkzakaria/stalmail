@@ -1,6 +1,6 @@
 // Aide et raccourcis (portage de design/mail-help.jsx) : raccourcis réellement câblés, gestes tactiles, version.
 // Retirés : liens « Centre d'aide », « Support », « Nouveautés » (pas de service derrière ; aucune ressource externe).
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { t } from '../strings';
 import { Icon } from './icons';
 
@@ -30,6 +30,11 @@ export function filterHelp(q: string) {
 
 export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: () => void }) {
   const [q, setQ] = useState('');
+  // À l'ouverture, le focus va à la recherche (spec §7.5 : focus déplacé à l'ouverture d'une vue).
+  const search = useRef<HTMLInputElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  // Tactile : le titre, pas la recherche (sinon le clavier virtuel s'ouvre à chaque ouverture de l'aide).
+  useEffect(() => (window.matchMedia('(hover: none) and (pointer: coarse)').matches ? title : search).current?.focus(), []);
   const { groups, gestures } = filterHelp(q);
   return (
     <section className="help" aria-label={t.help.title}>
@@ -37,7 +42,7 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
         <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} onClick={onOpenNav}>
           <Icon name="menu" size={20} />
         </button>
-        <h2>{t.help.title}</h2>
+        <h2 ref={title} tabIndex={-1}>{t.help.title}</h2>
         <span className="set-top-sp" />
         <button type="button" className="icon-btn sm" aria-label={t.help.close} onClick={onClose}>
           <Icon name="x" size={18} />
@@ -50,13 +55,13 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
               <Icon name="help" size={26} />
             </span>
             <div>
-              <h1>{t.help.title}</h1>
+              <p className="hh-title">{t.help.intro0}</p>
               <p>{t.help.intro}</p>
             </div>
           </div>
           <div className="help-search">
             <Icon name="search" size={16} />
-            <input value={q} aria-label={t.help.search} placeholder={t.help.search} onChange={(e) => setQ(e.target.value)} />
+            <input ref={search} value={q} aria-label={t.help.search} placeholder={t.help.search} onChange={(e) => setQ(e.target.value)} />
             {q && (
               <button type="button" className="icon-btn sm" aria-label={t.help.clear} onClick={() => setQ('')}>
                 <Icon name="x" size={14} />

@@ -68,7 +68,8 @@ test('polices auto-hébergées : Onest chargée depuis le webmail, police chang�
 async function resetIdentity() {
   const ids = (await jmap([['Identity/get', {}, 'g']]))[0][1].list.filter((i: { email: string }) => i.email === env('E2E_ALICE_EMAIL'));
   const update = Object.fromEntries(ids.map((i: { id: string; email: string }) => [i.id, { name: i.email, replyTo: null, htmlSignature: '', textSignature: '' }]));
-  await jmap([['Identity/set', { update }, 's']]);
+  const r = await jmap([['Identity/set', { update }, 's']]);
+  expect(r[0][1].notUpdated ?? null).toBeNull(); // remise à zéro vérifiée : les autres scénarios en dépendent
 }
 
 test('profil et signature : enregistrés sur le serveur, repris à l’envoi', async ({ page }) => {
@@ -124,10 +125,104 @@ test('profil et signature : enregistrés sur le serveur, repris à l’envoi', a
   }
 });
 
+test('signature : une image collée (capture d’écran) est insérée', async ({ page }) => {
+  try {
+    await page.goto('/settings/compose');
+    const sig = page.getByRole('textbox', { name: 'Signature' });
+    await sig.click();
+    await sig.evaluate((el) => {
+      // PNG 1×1 transparent
+      const b = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([b], 'capture.png', { type: 'image/png' }));
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await expect(sig.locator('img[src^="data:image/png"]')).toHaveCount(1);
+  } finally {
+    await resetIdentity();
+  }
+});
+
+test('réglages au clavier : titre de section focalisé, segments au motif radio (flèches)', async ({ page }) => {
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Apparence/ }).click();
+  await expect(page.getByRole('heading', { name: 'Apparence', level: 3 })).toBeFocused();
+  const normal = page.getByRole('radio', { name: 'Normale' });
+  await expect(normal).toHaveAttribute('tabindex', '0');
+  await expect(page.getByRole('radio', { name: 'Confort' })).toHaveAttribute('tabindex', '-1');
+  await normal.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('radio', { name: 'Confort' })).toBeFocused();
+  await expect(page.getByRole('radio', { name: 'Confort' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await expect(normal).toHaveAttribute('aria-checked', 'true');
+});
+
+test('réglage changé dans un onglet : appliqué dans l’autre sans rechargement', async ({ page, context }) => {
+  const other = await context.newPage();
+  await other.goto('/');
+  await expectInbox(other);
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Apparence/ }).click();
+  await page.getByRole('button', { name: 'Accent #c2417a' }).click();
+  await expect.poll(() => other.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim())).toBe('#c2417a');
+  await page.getByRole('button', { name: 'Accent #2a6fdb' }).click();
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  const menu = page.getByRole('dialog', { name: 'Menu du compte' });
+  await menu.getByRole('button', { name: 'Sombre' }).click();
+  await expect.poll(() => other.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+  await menu.getByRole('button', { name: 'Clair' }).click();
+  await expect.poll(() => other.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
+  await other.close();
+});
+
+test('profil : saisie enregistrée en quittant les réglages sans quitter le champ', async ({ page }) => {
+  try {
+    await page.getByRole('button', { name: 'Menu du compte' }).click();
+    await page.getByRole('button', { name: 'Réglages' }).click();
+    await page.getByLabel('Nom affiché').fill('Alice Départ');
+    await page.evaluate(() => history.back()); // retour navigateur : le champ n'a pas perdu le focus avant le démontage
+    await expectInbox(page);
+    await expect
+      .poll(async () => (await jmap([['Identity/get', {}, 'g']]))[0][1].list.find((i: { email: string }) => i.email === env('E2E_ALICE_EMAIL'))?.name)
+      .toBe('Alice Départ');
+  } finally {
+    await resetIdentity();
+  }
+});
+
+test('profil : valeur rétablie après un enregistrement, puis fermeture — la dernière saisie est gardée', async ({ page }) => {
+  try {
+    await page.getByRole('button', { name: 'Menu du compte' }).click();
+    await page.getByRole('button', { name: 'Réglages' }).click();
+    const name = page.getByLabel('Nom affiché');
+    await name.fill('Alice C');
+    await name.press('Enter');
+    await expect(page.getByRole('status').getByText('Réglage enregistré')).toBeVisible();
+    await name.fill('Alice B');
+    await page.evaluate(() => history.back());
+    await expectInbox(page);
+    await expect
+      .poll(async () => (await jmap([['Identity/get', {}, 'g']]))[0][1].list.find((i: { email: string }) => i.email === env('E2E_ALICE_EMAIL'))?.name)
+      .toBe('Alice B');
+  } finally {
+    await resetIdentity();
+  }
+});
+
 test('aide : ? ouvre, recherche sans accents, version affichée, Échap revient à la réception', async ({ page }) => {
   await page.keyboard.press('?');
   await expect(page).toHaveURL(/\/help$/);
   await expect(page.getByRole('heading', { name: 'Aide et raccourcis', level: 2 })).toBeVisible();
+  await expect(page.getByLabel('Rechercher un raccourci ou une action…')).toBeFocused(); // focus déplacé à l'ouverture
+  await expect(page.getByRole('heading', { name: 'Aide et raccourcis' })).toHaveCount(1); // un seul titre
+  // Échap ferme d'abord le menu du compte, l'aide reste ouverte.
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Menu du compte' })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/help$/);
   await expect(page.getByText(/^stalmail · version \d+\.\d+\.\d+$/)).toBeVisible();
   await page.getByLabel('Rechercher un raccourci ou une action…').fill('corbeille');
   await expect(page.locator('.kbd-row')).toHaveCount(1);
@@ -137,4 +232,13 @@ test('aide : ? ouvre, recherche sans accents, version affichée, Échap revient 
   await page.getByLabel('Rechercher un raccourci ou une action…').blur();
   await page.keyboard.press('Escape');
   await expectInbox(page);
+});
+
+test.describe('mobile 390 px', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('téléphone : ouvrir les réglages met le focus sur la catégorie courante', async ({ page }) => {
+    await page.goto('/settings/profile'); // le menu du compte est masqué sur téléphone : accès par l'adresse
+    await expect(page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Profil/ })).toBeFocused();
+  });
 });

@@ -109,6 +109,10 @@ describe('inversePatch (issue #10) : seuls les chemins modifiés, avec leur vale
     const e = em({ in: true }, { $seen: true });
     expect(inversePatch({ 'mailboxIds/in': null, 'mailboxIds/ar': true, 'keywords/$seen': null }, e)).toEqual({ 'mailboxIds/in': true, 'mailboxIds/ar': null, 'keywords/$seen': true });
   });
+  it('chemin qui ne change rien (mot-clé déjà présent) : rien à défaire (issue #13)', () => {
+    expect(inversePatch({ 'keywords/$junk': true, 'mailboxIds/jk': true }, em({ jk: true }, { $junk: true }))).toEqual({});
+    expect(inversePatch({ 'keywords/$seen': null }, em({ in: true }))).toEqual({});
+  });
   it('remplacement complet → chemins des seules boîtes qui changent', () => {
     expect(inversePatch({ mailboxIds: { tr: true } }, em({ in: true, lb: true }))).toEqual({ 'mailboxIds/in': true, 'mailboxIds/lb': true, 'mailboxIds/tr': null });
     expect(inversePatch({ mailboxIds: { in: true } }, em({ in: true }))).toEqual({});

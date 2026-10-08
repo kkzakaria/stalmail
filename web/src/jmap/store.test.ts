@@ -136,15 +136,36 @@ describe('nouveaux messages (notifications)', () => {
     srv.arrive(item(3, { keywords: { $seen: true } })); // déjà lu ailleurs
     srv.arrive(item(4, { mailboxIds: { jk: true } })); // indésirable
     srv.arrive(item(5, { mailboxIds: { dr: true }, keywords: { $draft: true } })); // brouillon
-    await s.sync();
-    await new Promise((r) => setTimeout(r, 0));
+    await s.sync(); // l'annonce fait partie de la synchronisation : rien à attendre de plus
     expect(seen).toEqual([['e2']]);
     expect(srv.calls('Email/get').at(-1)!.args).toMatchObject({ ids: ['e2', 'e3', 'e4', 'e5'] });
     off();
     srv.arrive(item(6));
     await s.sync();
-    await new Promise((r) => setTimeout(r, 0));
     expect(seen).toHaveLength(1);
+  });
+
+  it('sync demandée pendant l’annonce : le changement est synchronisé, pas perdu', async () => {
+    const srv = fakeServer([item(1)]);
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    let held = false;
+    const s = createStore({ request: (calls: Invocation[]) => (calls[0][2] === 'n' && (held = true) ? gate : Promise.resolve()).then(() => srv.request(calls)) });
+    await s.load();
+    await s.showList(folder('inbox'));
+    const seen: string[] = [];
+    s.onNewMail((list) => seen.push(...list.map((e) => e.id)));
+    srv.arrive(item(2));
+    const first = s.sync();
+    await tick();
+    expect(held).toBe(true);
+    const before = srv.calls('Email/changes').length;
+    srv.arrive(item(3));
+    const second = s.sync(); // pendant l'annonce
+    open();
+    await Promise.all([first, second]);
+    expect(srv.calls('Email/changes').length).toBe(before + 1);
+    expect(seen).toEqual(['e2', 'e3']);
   });
 
   it('reset pendant la relecture : arrivées de l’ancienne session ignorées ; un écouteur qui lève n’empêche pas les autres', async () => {
@@ -158,12 +179,12 @@ describe('nouveaux messages (notifications)', () => {
     const seen: string[][] = [];
     s.onNewMail((list) => seen.push(list.map((e) => e.id)));
     srv.arrive(item(2));
-    await s.sync();
+    const syncing = s.sync();
     await tick();
     expect(held).toBe(true);
     s.reset();
     open();
-    await tick();
+    await syncing;
     expect(seen).toEqual([]);
 
     const s2 = await ready(srv);
@@ -174,7 +195,6 @@ describe('nouveaux messages (notifications)', () => {
     s2.onNewMail((list) => got.push(list.map((e) => e.id)));
     srv.arrive(item(3));
     await s2.sync();
-    await tick();
     expect(got).toEqual([['e3']]);
   });
 });

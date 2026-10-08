@@ -12,6 +12,7 @@ import {
   parseRecipients,
   quoteOf,
   replyDraft,
+  replyAllAdds,
   replyRecipients,
   replySubject,
   textToHtml,
@@ -78,6 +79,14 @@ describe('réponses', () => {
     expect(replyRecipients(own, 'reply', ME).to).toEqual([{ email: 'bob@x.fr' }]);
     expect(replyRecipients(email({ from: [{ email: ME }], to: [{ email: 'ALICE@example.test' }, { email: 'bob@x.fr' }] }), 'reply', ME).to).toEqual([{ email: 'bob@x.fr' }]);
     expect(replyRecipients(email({ from: [{ email: ME }], to: [{ email: ME }] }), 'reply', ME).to).toEqual([{ email: ME }]); // note à soi-même
+  });
+  it('expéditeurs « moi et un autre » : réponse à l’autre seulement (issue #13)', () => {
+    expect(replyRecipients(email({ from: [{ email: ME }, { email: 'chef@x.fr' }] }), 'reply', ME).to).toEqual([{ email: 'chef@x.fr' }]);
+  });
+  it('« Répondre à tous » proposé seulement s’il ajoute quelqu’un (issue #13)', () => {
+    expect(replyAllAdds(email(), ME)).toBe(true); // Carla et Dan en plus de Bob
+    expect(replyAllAdds(email({ to: [{ email: ME }], cc: null }), ME)).toBe(false);
+    expect(replyAllAdds(email({ from: [{ email: ME }], to: [{ email: 'bob@x.fr' }, { email: 'carla@x.fr' }], cc: null }), ME)).toBe(false); // son propre message : « Répondre » vise déjà tout le monde
   });
   it('répondre à tous avec Reply-To : l’expéditeur d’origine reste en copie (issue #12)', () => {
     expect(replyRecipients(email({ replyTo: [{ email: 'liste@x.fr' }], cc: null }), 'replyAll', ME)).toEqual({
