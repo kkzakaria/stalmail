@@ -556,7 +556,9 @@ export function Settings(p: SettingsProps) {
       backToList.current = false;
       return navItem.current?.focus();
     }
-    heading.current?.focus({ preventScroll: true });
+    // Téléphone, liste affichée : le panneau est display:none, le focus va à la catégorie courante.
+    if (!heading.current?.getClientRects().length) return navItem.current?.focus();
+    heading.current.focus({ preventScroll: true });
   }, [cat, drill]);
   const meta = t.settings.sections[cat];
   const group = SECTIONS.find((s) => s.id === cat)!.group;

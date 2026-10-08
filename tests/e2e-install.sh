@@ -3,6 +3,7 @@
 # shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
 # Construit puis supprime des images locales stalmail-web:90.0.x (portée : toute la machine).
 # Détruit le projet compose « stalmail-e2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
+# Ne pas lancer depuis un worktree git : `cp -a` copie le fichier .git, les tags/branches créés ici atterriraient dans le dépôt partagé.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMPDIR=$(mktemp -d); export TMPDIR # privé : permet de vérifier qu'aucun fichier d'identifiants ne survit

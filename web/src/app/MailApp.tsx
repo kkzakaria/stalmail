@@ -98,6 +98,18 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const prefs = usePrefs();
   useEffect(() => applyAppearance(prefs), [prefs]);
 
+  // Thème changé dans un autre onglet.
+  useEffect(() => {
+    const on = (e: StorageEvent) => {
+      if (e.key !== 'stalmail.theme') return;
+      const v = getTheme();
+      applyTheme(v);
+      setTheme(v);
+    };
+    window.addEventListener('storage', on);
+    return () => window.removeEventListener('storage', on);
+  }, []);
+
   // Boîtes, puis push une fois la session connue (sans elle, l'URL d'évènements est vide).
   useEffect(() => {
     let push: { stop: () => void } | undefined;

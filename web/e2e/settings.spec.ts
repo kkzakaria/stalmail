@@ -151,6 +151,12 @@ test('réglage changé dans un onglet : appliqué dans l’autre sans rechargeme
   await page.getByRole('button', { name: 'Accent #c2417a' }).click();
   await expect.poll(() => other.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim())).toBe('#c2417a');
   await page.getByRole('button', { name: 'Accent #2a6fdb' }).click();
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  const menu = page.getByRole('dialog', { name: 'Menu du compte' });
+  await menu.getByRole('button', { name: 'Sombre' }).click();
+  await expect.poll(() => other.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+  await menu.getByRole('button', { name: 'Clair' }).click();
+  await expect.poll(() => other.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
   await other.close();
 });
 
@@ -208,4 +214,13 @@ test('aide : ? ouvre, recherche sans accents, version affichée, Échap revient 
   await page.getByLabel('Rechercher un raccourci ou une action…').blur();
   await page.keyboard.press('Escape');
   await expectInbox(page);
+});
+
+test.describe('mobile 390 px', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('téléphone : ouvrir les réglages met le focus sur la catégorie courante', async ({ page }) => {
+    await page.goto('/settings/profile'); // le menu du compte est masqué sur téléphone : accès par l'adresse
+    await expect(page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Profil/ })).toBeFocused();
+  });
 });
