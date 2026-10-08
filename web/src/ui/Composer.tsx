@@ -232,7 +232,7 @@ export function Composer(p: ComposerProps) {
       await queue.current;
       const d = await draft();
       if (d) ok = await props.current.onSend(d, draftId.current, (id) => (draftId.current = id));
-      else props.current.onError(t.compose.sendFailed);
+      else props.current.onError(t.compose.noIdentity); // pas d'identité d'envoi (boîte partagée, identité introuvable)
     } catch {
       props.current.onError(t.compose.sendFailed);
     }

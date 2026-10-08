@@ -37,7 +37,24 @@ export function unlockAudio() {
     // audio indisponible
   }
 }
+// À appeler au premier geste de la page si le son est activé (Safari/iOS : contexte audio bloqué après un rechargement).
+export function unlockOnFirstGesture() {
+  const once = () => {
+    unlockAudio();
+    window.removeEventListener('pointerdown', once);
+    window.removeEventListener('keydown', once);
+  };
+  window.addEventListener('pointerdown', once);
+  window.addEventListener('keydown', once);
+  return once;
+}
+
+let lastChime = 0;
+const CHIME_GAP_MS = 10_000; // une rafale d'arrivées ne sonne qu'une fois
+
 export function chime() {
+  if (Date.now() - lastChime < CHIME_GAP_MS) return;
+  lastChime = Date.now();
   try {
     audio ??= new AudioContext();
     void audio.resume();

@@ -414,6 +414,7 @@ export const t = {
     imagesFailed: 'Impossible de recharger les images intégrées.',
     imageUnreadable: 'Image illisible.',
     sendFailed: 'L’envoi a échoué. Vérifiez le message et réessayez.',
+    noIdentity: 'Aucune adresse d’envoi disponible pour ce compte.',
     fwdHeader: '---------- Message transféré ----------',
     fromLabel: 'De :',
     dateLabel: 'Date :',

@@ -5,7 +5,7 @@ import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
 import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
 import { startPush } from '../jmap/push';
-import { useStore, type Store } from '../jmap/store';
+import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
 import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
@@ -21,7 +21,7 @@ import { Sidebar } from '../ui/Sidebar';
 import { rememberAccount } from './account';
 import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, removeLabelColor, saveLabelColor } from './labels';
-import { chime, summary, systemNotify } from './notify';
+import { chime, summary, systemNotify, unlockOnFirstGesture } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
@@ -32,6 +32,7 @@ import { useShortcuts } from './useShortcuts';
 import { useToast } from './useToast';
 
 const SHARED_POLL_MS = 60_000;
+const ARRIVAL_WINDOW_MS = 6_000; // durée d'un toast à action
 
 const viewOf = (r: Route): View | null =>
   r.name === 'folder' ? { kind: 'folder', folder: r.folder } : r.name === 'label' ? { kind: 'label', id: r.id } : r.name === 'search' ? { kind: 'search', q: r.q } : null;
@@ -101,6 +102,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   useEffect(() => {
     let push: { stop: () => void } | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
+    let onVisible: (() => void) | undefined;
     let cancelled = false;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
@@ -108,28 +110,53 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
       // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
       const s = client.session()!;
-      if (s.accountId !== s.primaryAccountId) poll = setInterval(() => void store.sync(), SHARED_POLL_MS);
+      // Onglet masqué : pas de relève (elle reprend au retour, avec une synchronisation immédiate).
+      if (s.accountId !== s.primaryAccountId) {
+        poll = setInterval(() => document.visibilityState === 'visible' && void store.sync(), SHARED_POLL_MS);
+        onVisible = () => document.visibilityState === 'visible' && void store.sync();
+        document.addEventListener('visibilitychange', onVisible);
+      }
     });
     return () => {
       cancelled = true;
       push?.stop();
       clearInterval(poll);
+      if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };
   }, [store, client, boot]);
 
   // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
+  // Arrivées rapprochées (moins de 6 s) : le toast affiche leur total, pas seulement la dernière.
+  const arrivals = useRef<{ at: number; list: NewMail[] }>({ at: 0, list: [] });
   useEffect(
     () =>
       store.onNewMail((list) => {
-        const open = (threadId?: string) => navigate(threadId ? { name: 'folder', folder: 'inbox', threadId } : { name: 'folder', folder: 'inbox' });
-        const one = list.length === 1 ? list[0].threadId : undefined;
-        offer(summary(list).title, { label: one ? t.notify.open : t.notify.see, run: () => open(one) });
+        const acct = client.session()?.accountId;
+        // Ouvrir depuis une notification d'avant un changement de compte : on ne montre que l'application.
+        const open = (threadId?: string) => {
+          if (client.session()?.accountId !== acct) return;
+          navigate(threadId ? { name: 'folder', folder: 'inbox', threadId } : { name: 'folder', folder: 'inbox' });
+        };
+        const prev = Date.now() - arrivals.current.at < ARRIVAL_WINDOW_MS ? arrivals.current.list : [];
+        const all = [...prev, ...list.filter((m) => !prev.some((p) => p.id === m.id))];
+        arrivals.current = { at: Date.now(), list: all };
+        const one = all.length === 1 ? all[0].threadId : undefined;
+        offer(summary(all).title, { label: one ? t.notify.open : t.notify.see, run: () => open(one) });
         const p = getPrefs();
         if (p.notify) systemNotify(list, open);
         if (p.sound) chime();
       }),
-    [store, offer],
+    [store, offer, client],
   );
+  // Son activé : le contexte audio est débloqué au premier geste après un rechargement (Safari/iOS).
+  useEffect(() => {
+    if (!getPrefs().sound) return;
+    const once = unlockOnFirstGesture();
+    return () => {
+      window.removeEventListener('pointerdown', once);
+      window.removeEventListener('keydown', once);
+    };
+  }, []);
 
   const params = useMemo<ListParams | null>(() => (view ? { view, chip: mv.chip, date: mv.date, sort: mv.sort } : null), [viewKey, mv.chip, mv.date, mv.sort]); // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface ToastAction { label: string; run: () => void }
-export interface Toast { msg: string; action?: ToastAction }
+export interface Toast { msg: string; action?: ToastAction; offered?: boolean }
 
 export function useToast() {
   const [toast, setToast] = useState<Toast | null>(null);
@@ -16,14 +16,15 @@ export function useToast() {
     clearTimeout(timer.current);
     put(null);
   }, [put]);
-  const show = useCallback((msg: string, action?: ToastAction, ms?: number) => {
+  const show = useCallback((msg: string, action?: ToastAction, ms?: number, offered?: boolean) => {
     clearTimeout(timer.current);
-    put({ msg, action });
+    put({ msg, action, offered });
     timer.current = setTimeout(() => put(null), ms ?? (action ? 6000 : 3600));
   }, [put]);
-  // Information secondaire (arrivée d'un message) : jamais à la place d'un toast affiché (« Annuler », « Message envoyé »…).
+  // Information secondaire (arrivée d'un message) : jamais à la place d'un toast affiché (« Annuler », « Message envoyé »…),
+  // mais elle met à jour l'information secondaire précédente (arrivées rapprochées).
   const offer = useCallback((msg: string, action?: ToastAction) => {
-    if (!current.current) show(msg, action);
+    if (!current.current || current.current.offered) show(msg, action, undefined, true);
   }, [show]);
   useEffect(() => () => clearTimeout(timer.current), []);
   return { toast, show, offer, dismiss };
