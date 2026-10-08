@@ -144,31 +144,50 @@ function Profile({ identity, onSave, onToast }: { identity: Identity; onSave: Sa
   typed.current = { name, replyTo };
   const save = useRef(onSave);
   save.current = onSave;
-  const namePatch = (n: string) => (n.trim() !== current.name ? { name: n.trim() || identity.email } : null); // vide : nom par défaut de Stalwart
-  const replyPatch = (v: string): IdentityPatch | null | 'invalid' => {
-    if (v.trim() === current.replyTo) return null;
-    const r = parseRecipients(v.trim());
-    if (v.trim() && (r.valid.length !== 1 || r.invalid.length)) return 'invalid';
-    return { replyTo: v.trim() ? [{ email: r.valid[0].email }] : null };
+  // Dernière valeur connue du serveur (relue à chaque rendu) et dernière valeur envoyée : l'enregistrement à la fermeture
+  // ne doit ni se comparer à l'état du premier rendu, ni renvoyer ce que le blur vient d'envoyer.
+  const known = useRef(current);
+  known.current = current;
+  const sent = useRef<{ name?: string; replyTo?: string }>({});
+  const toast = useRef(onToast);
+  toast.current = onToast;
+  const namePatch = (n: string) => {
+    const v = n.trim();
+    return v === known.current.name || v === sent.current.name ? null : { name: v || identity.email }; // vide : nom par défaut de Stalwart
+  };
+  const replyPatch = (raw: string): IdentityPatch | null | 'invalid' => {
+    const v = raw.trim();
+    if (v === known.current.replyTo || v === sent.current.replyTo) return null;
+    const r = parseRecipients(v);
+    if (v && (r.valid.length !== 1 || r.invalid.length)) return 'invalid';
+    return { replyTo: v ? [{ email: r.valid[0].email }] : null };
+  };
+  const send = (patch: IdentityPatch, key: 'name' | 'replyTo', value: string) => {
+    sent.current[key] = value.trim();
+    return save.current(patch).then((ok) => {
+      if (!ok) delete sent.current[key]; // échec : le prochain blur ou la fermeture réessaie
+      return ok;
+    });
   };
   useEffect(
     () => () => {
       const n = namePatch(typed.current.name);
       const r = replyPatch(typed.current.replyTo);
-      const patch = { ...n, ...(r && r !== 'invalid' ? r : {}) };
-      if (Object.keys(patch).length) void save.current(patch);
+      if (r === 'invalid') toast.current(t.settings.replyToInvalid); // le message du champ n'est plus visible
+      if (n) void send(n, 'name', typed.current.name);
+      if (r && r !== 'invalid') void send(r, 'replyTo', typed.current.replyTo);
     },
     [], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const commitName = () => {
     const n = namePatch(name);
-    if (n) void onSave(n).then((ok) => setNameError(ok ? null : t.settings.saveFailed));
+    if (n) void send(n, 'name', name).then((ok) => setNameError(ok ? null : t.settings.saveFailed));
   };
   const commitReplyTo = () => {
     const r = replyPatch(replyTo);
     if (r === 'invalid') return setError(t.settings.replyToInvalid);
     setError(null);
-    if (r) void onSave(r).then((ok) => setError(ok ? null : t.settings.saveFailed));
+    if (r) void send(r, 'replyTo', replyTo).then((ok) => setError(ok ? null : t.settings.saveFailed));
   };
   const enter = (e: { key: string; currentTarget: HTMLInputElement }) => e.key === 'Enter' && e.currentTarget.blur();
   return (

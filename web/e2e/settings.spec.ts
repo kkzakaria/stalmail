@@ -168,6 +168,25 @@ test('profil : saisie enregistrée en quittant les réglages sans quitter le cha
   }
 });
 
+test('profil : valeur rétablie après un enregistrement, puis fermeture — la dernière saisie est gardée', async ({ page }) => {
+  try {
+    await page.getByRole('button', { name: 'Menu du compte' }).click();
+    await page.getByRole('button', { name: 'Réglages' }).click();
+    const name = page.getByLabel('Nom affiché');
+    await name.fill('Alice C');
+    await name.press('Enter');
+    await expect(page.getByRole('status').getByText('Réglage enregistré')).toBeVisible();
+    await name.fill('Alice B');
+    await page.evaluate(() => history.back());
+    await expectInbox(page);
+    await expect
+      .poll(async () => (await jmap([['Identity/get', {}, 'g']]))[0][1].list.find((i: { email: string }) => i.email === env('E2E_ALICE_EMAIL'))?.name)
+      .toBe('Alice B');
+  } finally {
+    await resetIdentity();
+  }
+});
+
 test('aide : ? ouvre, recherche sans accents, version affichée, Échap revient à la réception', async ({ page }) => {
   await page.keyboard.press('?');
   await expect(page).toHaveURL(/\/help$/);
