@@ -412,9 +412,9 @@ export function createStore(client: Pick<Client, 'request'>) {
       do {
         again = false;
         await syncOnce();
+        // Plusieurs pages de changements (hasMoreChanges) : une seule annonce pour toutes les arrivées, quand il n'y a plus rien à rejouer.
+        if (!again && created.length) await announce(created.splice(0));
       } while (again);
-      // Plusieurs pages de changements (hasMoreChanges) : une seule annonce pour toutes les arrivées.
-      if (created.length) await announce(created.splice(0));
     })().finally(() => {
       syncing = null;
     });

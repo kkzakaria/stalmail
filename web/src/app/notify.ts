@@ -54,11 +54,11 @@ const CHIME_GAP_MS = 10_000; // une rafale d'arrivées ne sonne qu'une fois
 
 export function chime() {
   if (Date.now() - lastChime < CHIME_GAP_MS) return;
-  lastChime = Date.now();
   try {
     audio ??= new AudioContext();
     void audio.resume();
     if (audio.state !== 'running') return; // pas de son différé en rafale quand le contexte se débloque
+    lastChime = Date.now(); // compté seulement si le son joue
     const o = audio.createOscillator();
     const g = audio.createGain();
     o.type = 'sine';

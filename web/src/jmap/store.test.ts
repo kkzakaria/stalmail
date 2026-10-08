@@ -145,6 +145,29 @@ describe('nouveaux messages (notifications)', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it('sync demandée pendant l’annonce : le changement est synchronisé, pas perdu', async () => {
+    const srv = fakeServer([item(1)]);
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    let held = false;
+    const s = createStore({ request: (calls: Invocation[]) => (calls[0][2] === 'n' && (held = true) ? gate : Promise.resolve()).then(() => srv.request(calls)) });
+    await s.load();
+    await s.showList(folder('inbox'));
+    const seen: string[] = [];
+    s.onNewMail((list) => seen.push(...list.map((e) => e.id)));
+    srv.arrive(item(2));
+    const first = s.sync();
+    await tick();
+    expect(held).toBe(true);
+    const before = srv.calls('Email/changes').length;
+    srv.arrive(item(3));
+    const second = s.sync(); // pendant l'annonce
+    open();
+    await Promise.all([first, second]);
+    expect(srv.calls('Email/changes').length).toBe(before + 1);
+    expect(seen).toEqual(['e2', 'e3']);
+  });
+
   it('reset pendant la relecture : arrivées de l’ancienne session ignorées ; un écouteur qui lève n’empêche pas les autres', async () => {
     const srv = fakeServer([item(1)]);
     let open!: () => void;
