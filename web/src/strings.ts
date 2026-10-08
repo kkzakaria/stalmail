@@ -183,6 +183,8 @@ export const t = {
     deleteLabelText: 'Aucun message n’est supprimé : ceux qui n’avaient que cette étiquette vont dans Archivés.',
     deleteLabelConfirm: 'Supprimer',
     labelDeleted: (name: string) => `Étiquette « ${name} » supprimée`,
+    labelExists: (name: string) => `Une étiquette « ${name} » existe déjà.`,
+    sigTooBig: 'Signature trop lourde (200 Ko au plus) : retirez une image.',
     send: 'Envoi',
     sendDelay: 'Annulation d’envoi',
     sendDelayDesc: 'Délai pour rappeler un message après l’envoi',

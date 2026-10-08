@@ -1,6 +1,6 @@
 // Réglages (spec §7.4 ; portage de design/mail-settings.jsx) : catégories à gauche, panneau à droite,
 // sur mobile liste puis panneau (« drill »). Compte : stocké sur le serveur ; appareil : localStorage.
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { canNotify, unlockAudio } from '../app/notify';
 import { ACCENTS, DENSITIES, FONTS, LIST_WIDTH, setPrefs, usePrefs, type Font } from '../app/prefs';
 import type { Theme } from '../app/theme';
@@ -131,23 +131,44 @@ function Appearance({ theme, onTheme }: { theme: Theme; onTheme: (v: Theme) => v
 type Save = (patch: IdentityPatch) => Promise<boolean>;
 const clean = (html: string) => sanitizeEmailHtml(html, { allowRemote: false, cid: () => undefined, editor: true }).html;
 const SIG_IMAGE_MAX = 100_000; // la signature est stockée dans l'identité, recopiée dans chaque message
+const SIG_MAX = 200_000; // signature complète (texte et images en data:), au-delà l'identité devient trop lourde
 
 function Profile({ identity, onSave, onToast }: { identity: Identity; onSave: Save; onToast: (msg: string) => void }) {
   const current = { name: fromOf(identity).name ?? '', replyTo: identity.replyTo?.[0]?.email ?? '' };
   const [name, setName] = useState(current.name);
   const [replyTo, setReplyTo] = useState(current.replyTo);
   const [error, setError] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
+  // Valeurs courantes lues aussi à la fermeture des réglages (sans blur, la saisie serait perdue).
+  const typed = useRef({ name, replyTo });
+  typed.current = { name, replyTo };
+  const save = useRef(onSave);
+  save.current = onSave;
+  const namePatch = (n: string) => (n.trim() !== current.name ? { name: n.trim() || identity.email } : null); // vide : nom par défaut de Stalwart
+  const replyPatch = (v: string): IdentityPatch | null | 'invalid' => {
+    if (v.trim() === current.replyTo) return null;
+    const r = parseRecipients(v.trim());
+    if (v.trim() && (r.valid.length !== 1 || r.invalid.length)) return 'invalid';
+    return { replyTo: v.trim() ? [{ email: r.valid[0].email }] : null };
+  };
+  useEffect(
+    () => () => {
+      const n = namePatch(typed.current.name);
+      const r = replyPatch(typed.current.replyTo);
+      const patch = { ...n, ...(r && r !== 'invalid' ? r : {}) };
+      if (Object.keys(patch).length) void save.current(patch);
+    },
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const commitName = () => {
-    const n = name.trim();
-    if (n !== current.name) void onSave({ name: n || identity.email }); // vide : nom par défaut de Stalwart (l'adresse)
+    const n = namePatch(name);
+    if (n) void onSave(n).then((ok) => setNameError(ok ? null : t.settings.saveFailed));
   };
   const commitReplyTo = () => {
-    const v = replyTo.trim();
-    if (v === current.replyTo) return setError(null);
-    const r = parseRecipients(v);
-    if (v && (r.valid.length !== 1 || r.invalid.length)) return setError(t.settings.replyToInvalid);
+    const r = replyPatch(replyTo);
+    if (r === 'invalid') return setError(t.settings.replyToInvalid);
     setError(null);
-    void onSave({ replyTo: v ? [{ email: r.valid[0].email }] : null });
+    if (r) void onSave(r).then((ok) => setError(ok ? null : t.settings.saveFailed));
   };
   const enter = (e: { key: string; currentTarget: HTMLInputElement }) => e.key === 'Enter' && e.currentTarget.blur();
   return (
@@ -162,8 +183,8 @@ function Profile({ identity, onSave, onToast }: { identity: Identity; onSave: Sa
         </div>
       </div>
       <Card title={t.settings.identity} last>
-        <Row title={t.settings.name} desc={t.settings.nameDesc}>
-          <input className="set-input" aria-label={t.settings.name} value={name} placeholder={t.settings.namePlaceholder} onChange={(e) => setName(e.target.value)} onBlur={commitName} onKeyDown={enter} />
+        <Row title={t.settings.name} desc={nameError ?? t.settings.nameDesc}>
+          <input className="set-input" aria-label={t.settings.name} aria-invalid={!!nameError} value={name} placeholder={t.settings.namePlaceholder} onChange={(e) => setName(e.target.value)} onBlur={commitName} onKeyDown={enter} />
         </Row>
         <Row title={t.settings.address} desc={t.settings.addressDesc}>
           <div className="set-copy">
@@ -200,6 +221,7 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
     const raw = el?.innerHTML ?? '';
     const html = (htmlToText(raw).trim() || el?.querySelector('img')) ? clean(raw) : ''; // vide : pas de signature
     if (html === saved.current) return;
+    if (html.length > SIG_MAX) return onToast(t.settings.sigTooBig);
     void save.current({ htmlSignature: html, textSignature: htmlToText(html).trim() }).then((ok) => {
       if (ok) saved.current = html; // en cas d'échec, le prochain blur réessaie
     });
@@ -215,6 +237,13 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
     document.execCommand(cmd, false, value);
   };
   const keep = (e: { preventDefault: () => void }) => e.preventDefault(); // le clic sur la barre garde la sélection
+  // Collage assaini dès l'insertion (pas seulement à l'enregistrement) : ce qui s'affiche est ce qui sera gardé.
+  const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
+    const html = e.clipboardData.getData('text/html');
+    e.preventDefault();
+    if (html) exec('insertHTML', clean(html));
+    else exec('insertText', e.clipboardData.getData('text/plain'));
+  };
   const addLink = () => {
     const url = window.prompt(t.compose.linkPrompt, 'https://');
     if (url && /^(https?:|mailto:)/i.test(url.trim()) && url.trim() !== 'https://') exec('createLink', url.trim());
@@ -224,7 +253,9 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
     e.target.value = '';
     if (!f) return;
     if (f.size > SIG_IMAGE_MAX) return onToast(t.settings.sigImageTooBig);
-    exec('insertImage', await readDataUrl(f).catch(() => ''));
+    const url = await readDataUrl(f).catch(() => null);
+    if (!url) return onToast(t.compose.imageUnreadable);
+    exec('insertImage', url);
     commit();
   };
   return (
@@ -238,7 +269,7 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
         <button type="button" className="tb-btn" aria-label={t.compose.image} onMouseDown={keep} onClick={() => fileRef.current?.click()}><Icon name="image" size={16} /></button>
         <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => void addImage(e)} />
       </div>
-      <div ref={ref} className="rte sig-rte" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={t.settings.signature} data-placeholder={t.settings.sigPlaceholder} onBlur={commit} />
+      <div ref={ref} className="rte sig-rte" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={t.settings.signature} data-placeholder={t.settings.sigPlaceholder} onBlur={commit} onPaste={onPaste} />
     </div>
   );
 }

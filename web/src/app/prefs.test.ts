@@ -22,6 +22,18 @@ describe('préférences de l’appareil', () => {
     localStorage.setItem('stalmail.prefs', '{pas du json');
     expect((await import('./prefs')).getPrefs()).toEqual(DEFAULT_PREFS);
   });
+  it('réglage changé dans un autre onglet : relu et signalé ; police qui n’est pas une chaîne refusée', async () => {
+    const p = await import('./prefs');
+    let calls = 0;
+    const unsubscribe = p.subscribePrefs(() => calls++);
+    localStorage.setItem('stalmail.prefs', JSON.stringify({ accent: '#c2417a' }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'stalmail.prefs' }));
+    expect([p.getPrefs().accent, calls]).toEqual(['#c2417a', 1]);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'autre' }));
+    expect(calls).toBe(1);
+    unsubscribe();
+    expect(p.sanitizePrefs({ font: ['inter'] }).font).toBe('onest');
+  });
   it('apparence appliquée au document', async () => {
     const { applyAppearance, DEFAULT_PREFS } = await import('./prefs');
     applyAppearance({ ...DEFAULT_PREFS, accent: '#7a5ae0', density: 'compact', listWidth: 360, font: 'inter' });

@@ -20,7 +20,7 @@ import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
 import { rememberAccount } from './account';
 import { isMove, toastFor, viewActions } from './actions';
-import { labelsOf, loadLabelColors, saveLabelColor } from './labels';
+import { labelsOf, loadLabelColors, removeLabelColor, saveLabelColor } from './labels';
 import { chime, summary, systemNotify } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
 import { navigate, useRoute, withThread, type Route } from './route';
@@ -84,6 +84,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const renderAccount = session?.accountId;
   const account = session?.accounts.find((a) => a.id === session.accountId);
   const shared = !!session && session.accountId !== session.primaryAccountId;
+  // Couleurs d'étiquettes propres au compte actif (identifiants de boîtes communs d'un compte à l'autre).
+  const colorScope = shared ? session.accountId : undefined;
+  useEffect(() => setColors(loadLabelColors(colorScope)), [colorScope]);
   // Nom affiché : celui du profil s'il est renseigné, sinon la partie locale de l'adresse (écart n° 7 du plan 4a).
   const email = shared && account ? account.name : username;
   const user = { email, name: (identity && fromOf(identity).name) || email.split('@')[0] };
@@ -252,11 +255,11 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const createLabel = async (name: string, color: string, ids: string[]) => {
     try {
       const id = await store.createLabel(name);
-      setColors((c) => saveLabelColor(c, id, color));
+      setColors((c) => saveLabelColor(c, id, color, colorScope));
       if (ids.length) await store.act({ type: 'label', id, on: true }, ids);
       show(t.toast.labelCreated(name));
-    } catch {
-      show(t.toast.failed);
+    } catch (e) {
+      show(e instanceof JmapError && e.type === 'alreadyExists' ? t.settings.labelExists(name) : t.toast.failed);
     }
   };
   // Réglages → Étiquettes : couleur sur cet appareil ; nom et suppression sur le serveur.
@@ -267,18 +270,19 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
         await store.renameLabel(id, name);
         show(t.settings.saved);
         return true;
-      } catch {
-        show(t.settings.saveFailed);
+      } catch (e) {
+        show(e instanceof JmapError && e.type === 'alreadyExists' ? t.settings.labelExists(name) : t.settings.saveFailed);
         return false;
       }
     },
-    onRecolor: (id: string, color: string) => setColors((c) => saveLabelColor(c, id, color)),
+    onRecolor: (id: string, color: string) => setColors((c) => saveLabelColor(c, id, color, colorScope)),
     onDelete: (label: Label) => setConfirm({ kind: 'label', label }),
   };
   const deleteLabel = async (label: Label) => {
     setConfirm(null);
     try {
       await store.deleteLabel(label.id);
+      setColors((c) => removeLabelColor(c, label.id, colorScope));
       show(t.settings.labelDeleted(label.name));
     } catch (e) {
       if (e instanceof JmapError && e.type === 'mailboxHasChild') show(t.settings.labelHasChildren);

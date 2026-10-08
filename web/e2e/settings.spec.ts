@@ -140,6 +140,34 @@ test('réglages au clavier : titre de section focalisé, segments au motif radio
   await expect(normal).toHaveAttribute('aria-checked', 'true');
 });
 
+test('réglage changé dans un onglet : appliqué dans l’autre sans rechargement', async ({ page, context }) => {
+  const other = await context.newPage();
+  await other.goto('/');
+  await expectInbox(other);
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Apparence/ }).click();
+  await page.getByRole('button', { name: 'Accent #c2417a' }).click();
+  await expect.poll(() => other.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim())).toBe('#c2417a');
+  await page.getByRole('button', { name: 'Accent #2a6fdb' }).click();
+  await other.close();
+});
+
+test('profil : saisie enregistrée en quittant les réglages sans quitter le champ', async ({ page }) => {
+  try {
+    await page.getByRole('button', { name: 'Menu du compte' }).click();
+    await page.getByRole('button', { name: 'Réglages' }).click();
+    await page.getByLabel('Nom affiché').fill('Alice Départ');
+    await page.evaluate(() => history.back()); // retour navigateur : le champ n'a pas perdu le focus avant le démontage
+    await expectInbox(page);
+    await expect
+      .poll(async () => (await jmap([['Identity/get', {}, 'g']]))[0][1].list.find((i: { email: string }) => i.email === env('E2E_ALICE_EMAIL'))?.name)
+      .toBe('Alice Départ');
+  } finally {
+    await resetIdentity();
+  }
+});
+
 test('aide : ? ouvre, recherche sans accents, version affichée, Échap revient à la réception', async ({ page }) => {
   await page.keyboard.press('?');
   await expect(page).toHaveURL(/\/help$/);
