@@ -153,7 +153,13 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
         const all = [...prev, ...list.filter((m) => !prev.some((p) => p.id === m.id))];
         arrivals.current = { at: Date.now(), list: all };
         const one = all.length === 1 ? all[0].threadId : undefined;
-        offer(summary(all).title, { label: one ? t.notify.open : t.notify.see, run: () => open(one) });
+        offer(summary(all).title, {
+          label: one ? t.notify.open : t.notify.see,
+          run: () => {
+            arrivals.current = { at: 0, list: [] }; // vues : la suivante repart de zéro
+            open(one);
+          },
+        });
         const p = getPrefs();
         if (p.notify) systemNotify(list, open);
         if (p.sound) chime();

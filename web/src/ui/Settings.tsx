@@ -132,6 +132,7 @@ type Save = (patch: IdentityPatch) => Promise<boolean>;
 const clean = (html: string) => sanitizeEmailHtml(html, { allowRemote: false, cid: () => undefined, editor: true }).html;
 const SIG_IMAGE_MAX = 100_000; // la signature est stockée dans l'identité, recopiée dans chaque message
 const SIG_MAX = 200_000; // signature complète (texte et images en data:), au-delà l'identité devient trop lourde
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']; // comme l'éditeur de messages
 
 function Profile({ identity, onSave, onToast }: { identity: Identity; onSave: Save; onToast: (msg: string) => void }) {
   const current = { name: fromOf(identity).name ?? '', replyTo: identity.replyTo?.[0]?.email ?? '' };
@@ -259,18 +260,23 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
   // Collage assaini dès l'insertion (pas seulement à l'enregistrement) : ce qui s'affiche est ce qui sera gardé.
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
     const html = e.clipboardData.getData('text/html');
+    const text = e.clipboardData.getData('text/plain');
+    const img = [...e.clipboardData.files].find((f) => IMAGE_TYPES.includes(f.type));
     e.preventDefault();
     if (html) exec('insertHTML', clean(html));
-    else exec('insertText', e.clipboardData.getData('text/plain'));
+    else if (text) exec('insertText', text);
+    else if (img) void insertImage(img); // capture d'écran : mêmes règles que le bouton Image
   };
   const addLink = () => {
     const url = window.prompt(t.compose.linkPrompt, 'https://');
     if (url && /^(https?:|mailto:)/i.test(url.trim()) && url.trim() !== 'https://') exec('createLink', url.trim());
   };
-  const addImage = async (e: ChangeEvent<HTMLInputElement>) => {
+  const addImage = (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     e.target.value = '';
-    if (!f) return;
+    if (f) void insertImage(f);
+  };
+  const insertImage = async (f: File) => {
     if (f.size > SIG_IMAGE_MAX) return onToast(t.settings.sigImageTooBig);
     const url = await readDataUrl(f).catch(() => null);
     if (!url) return onToast(t.compose.imageUnreadable);
@@ -286,7 +292,7 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
         <span className="tb-sep" />
         <button type="button" className="tb-btn" aria-label={t.compose.link} onMouseDown={keep} onClick={addLink}><Icon name="link" size={16} /></button>
         <button type="button" className="tb-btn" aria-label={t.compose.image} onMouseDown={keep} onClick={() => fileRef.current?.click()}><Icon name="image" size={16} /></button>
-        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => void addImage(e)} />
+        <input ref={fileRef} type="file" accept={IMAGE_TYPES.join(',')} hidden onChange={addImage} />
       </div>
       <div ref={ref} className="rte sig-rte" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={t.settings.signature} data-placeholder={t.settings.sigPlaceholder} onBlur={commit} onPaste={onPaste} />
     </div>

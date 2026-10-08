@@ -125,6 +125,24 @@ test('profil et signature : enregistrés sur le serveur, repris à l’envoi', a
   }
 });
 
+test('signature : une image collée (capture d’écran) est insérée', async ({ page }) => {
+  try {
+    await page.goto('/settings/compose');
+    const sig = page.getByRole('textbox', { name: 'Signature' });
+    await sig.click();
+    await sig.evaluate((el) => {
+      // PNG 1×1 transparent
+      const b = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([b], 'capture.png', { type: 'image/png' }));
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await expect(sig.locator('img[src^="data:image/png"]')).toHaveCount(1);
+  } finally {
+    await resetIdentity();
+  }
+});
+
 test('réglages au clavier : titre de section focalisé, segments au motif radio (flèches)', async ({ page }) => {
   await page.getByRole('button', { name: 'Menu du compte' }).click();
   await page.getByRole('button', { name: 'Réglages' }).click();
