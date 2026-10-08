@@ -10,6 +10,7 @@ import { applyTheme, getTheme } from './app/theme';
 import '@fontsource-variable/onest';
 import '@fontsource-variable/inter-tight';
 import '@fontsource-variable/newsreader';
+import '@fontsource-variable/newsreader/wght-italic.css'; // vraie italique (sinon italique synthétique)
 import '@fontsource-variable/geist-mono';
 import './mail.css';
 

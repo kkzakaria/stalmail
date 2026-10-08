@@ -10,7 +10,9 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-title" content="stalmail" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="theme-color" content="#f6f6f4" />
+    <!-- Avant le JS : couleur selon le système ; ensuite applyTheme les aligne sur le thème choisi. -->
+    <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)" />
   </head>
   <body>
     <div id="root"></div>

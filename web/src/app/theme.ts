@@ -17,7 +17,7 @@ const THEME_COLOR: Record<Theme, string> = { light: '#f6f6f4', dark: '#0e0f12' }
 
 export function applyTheme(theme: Theme, persist = false) {
   document.documentElement.setAttribute('data-theme', theme);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOR[theme]);
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', THEME_COLOR[theme]));
   if (!persist) return;
   try {
     localStorage.setItem(KEY, theme);

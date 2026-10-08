@@ -61,7 +61,7 @@ Raccourcis du webmail : `/` rechercher, `j`/`k` conversation suivante/précéden
 
 Performance (spec §8.3) : `tests/e2e-web.sh` charge 3 000 conversations dans le compte de test « perf » et vérifie la réactivité ; paliers plus lourds : `PERF_SEED=50000 PERF_ROWS=5000 bash tests/e2e-web.sh`.
 
-Publier une version : mettre la même version dans `VERSION` et `web/package.json`, dater sa section dans `CHANGELOG.md` (avec « Migration »), fusionner, puis `git tag vX.Y.Z && git push origin vX.Y.Z`. Le workflow `release` vérifie la version (tag = `VERSION` = `package.json`, section datée dans `CHANGELOG.md`, commit sur `main`) et publie l'image `ghcr.io/kkzakaria/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`) ; tant que le dépôt est privé, l'image l'est aussi.
+Publier une version : mettre la même version dans `VERSION` et `web/package.json`, dater sa section dans `CHANGELOG.md` (avec « Migration »), fusionner, puis `git tag vX.Y.Z && git push origin vX.Y.Z`. Le workflow `release` vérifie la version (tag = `VERSION` = `package.json`, section datée dans `CHANGELOG.md`, commit sur `main`) et publie l'image `ghcr.io/kkzakaria/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`) ; tant que le dépôt est privé, l'image l'est aussi ; si le dépôt devient public, rendre aussi le paquet public (Packages → stalmail-web → Package settings), sa visibilité ne suit pas.
 
 Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright contre une vraie installation en localhost, plusieurs minutes) ; `bash tests/unit.sh`, `bash tests/stack.sh`, `bash tests/e2e-install.sh` pour `install.sh` et la pile. Playwright demande les dépendances système de Chromium : `cd web && sudo npx playwright install-deps chromium`.
 

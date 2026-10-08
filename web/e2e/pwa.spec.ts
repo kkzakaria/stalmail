@@ -16,5 +16,6 @@ test('PWA : manifeste installable (nom, affichage autonome, icônes servies) ; c
   await expectInbox(page);
   await page.getByRole('button', { name: 'Menu du compte' }).click();
   await page.getByRole('button', { name: /Sombre/ }).click();
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0e0f12');
+  await expect(page.locator('meta[name="theme-color"]').first()).toHaveAttribute('content', '#0e0f12');
+  await expect(page.locator('meta[name="theme-color"]').last()).toHaveAttribute('content', '#0e0f12');
 });

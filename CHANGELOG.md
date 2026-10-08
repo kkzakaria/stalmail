@@ -5,6 +5,21 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-10-07
+
+Finitions (issue #13).
+
+### Corrigé
+- Accessibilité : sélecteurs des Réglages au clavier (flèches), titre de section focalisé à l'ouverture et au changement de section, focus rendu à la catégorie sur mobile, recherche focalisée à l'ouverture de l'Aide (titre unique) ; Échap ferme d'abord le menu ouvert ; `?` sur l'Aide n'empile plus l'historique ; dans la liste, le focus passe à la liste quand la ligne focalisée défile hors de l'écran (les flèches continuent).
+- Réglages : préférences synchronisées entre onglets ; profil enregistré aussi en quittant les réglages, erreur d'enregistrement affichée dans le champ ; signature collée assainie à l'insertion, taille plafonnée, image illisible signalée ; couleurs d'étiquettes propres à chaque compte et oubliées à la suppression ; message précis pour un nom d'étiquette déjà pris.
+- Notifications : arrivées d'une même synchronisation annoncées une seule fois, arrivées rapprochées cumulées dans le toast, son limité à un par rafale et débloqué au premier geste après un rechargement ; clic sur une notification d'avant un changement de compte sans effet sur l'autre compte ; relève des boîtes partagées suspendue onglet masqué.
+- Réponses et éditeur : « Répondre à tous » proposé seulement s'il ajoute des destinataires ; expéditeurs « soi et un autre » ; sélecteur d'images limité aux formats gardés ; échec de suppression d'un brouillon signalé ; enregistrement automatique reprogrammé si l'on reste après la confirmation de fermeture ; message clair quand le compte n'a pas d'adresse d'envoi ; « Annuler » ne renvoie que les changements effectifs.
+- PWA : couleur de la barre selon le système avant le chargement, puis selon le thème choisi ; italique réelle de Newsreader.
+- CI : actions `checkout` v7 et `setup-node` v7 (Node 24) ; tests : scénario « annuler » sans attente fixe, injection de performance idempotente, adresse de l'API transmise aux tests.
+
+### Migration
+- Aucune : `./install.sh upgrade 0.1.1` reconstruit l'image du webmail.
+
 ## [0.1.0] - 2026-10-06
 
 Première version publiée.
