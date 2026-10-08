@@ -204,6 +204,7 @@ export interface MailListProps {
   onMenu: (threadId: string, at: Point) => void;
   onCreateLabel: (name: string, color: string, threadIds: string[]) => void;
   onOpenNav: () => void;
+  onOpenUserMenu: () => void;
 }
 
 // Conteneur des lignes (react-virtuoso) : la liste d'options au sens ARIA, flèches haut/bas.
@@ -380,7 +381,7 @@ export function MailList(p: MailListProps) {
             <span className="kbd" aria-hidden="true">/</span>
           )}
         </div>
-        <button type="button" className="top-avatar" aria-label={t.nav.account} onClick={p.onOpenNav}>
+        <button type="button" className="top-avatar" aria-label={t.nav.account} aria-haspopup="dialog" onClick={p.onOpenUserMenu}>
           <Avatar name={p.user.name} color={colorFor(p.user.email)} size="sm" />
         </button>
       </div>

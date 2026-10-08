@@ -237,8 +237,30 @@ test('aide : ? ouvre, recherche sans accents, version affichée, Échap revient 
 test.describe('mobile 390 px', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
+  test('téléphone : l’avatar ouvre le menu du compte en feuille (réglages, aide, déconnexion)', async ({ page }) => {
+    const avatar = page.getByRole('button', { name: 'Compte' });
+    await avatar.click();
+    const sheet = page.getByRole('dialog', { name: 'Menu du compte' });
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByText(env('E2E_ALICE_EMAIL'))).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    await expect(avatar).toBeFocused(); // focus rendu
+    await avatar.click();
+    await sheet.getByRole('button', { name: 'Aide' }).click();
+    await expect(page).toHaveURL(/\/help$/);
+    await page.goto('/');
+    await expectInbox(page);
+    await page.getByRole('button', { name: 'Compte' }).click();
+    await sheet.getByRole('button', { name: 'Se déconnecter de cet appareil' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Se déconnecter' }).click();
+    await expect(page.getByLabel('Adresse e-mail')).toBeVisible();
+  });
+
   test('téléphone : ouvrir les réglages met le focus sur la catégorie courante', async ({ page }) => {
-    await page.goto('/settings/profile'); // le menu du compte est masqué sur téléphone : accès par l'adresse
+    await page.getByRole('button', { name: 'Compte' }).click();
+    await page.getByRole('dialog', { name: 'Menu du compte' }).getByRole('button', { name: 'Réglages' }).click();
+    await expect(page).toHaveURL(/\/settings\/profile$/);
     await expect(page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Profil/ })).toBeFocused();
   });
 });
