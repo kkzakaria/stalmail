@@ -44,6 +44,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const touch = useMedia('(hover: none) and (pointer: coarse)');
   const [theme, setTheme] = useState<Theme>(getTheme);
   const [navOpen, setNavOpen] = useState(false);
+  const [userSheet, setUserSheet] = useState(false); // téléphone : menu du compte en feuille
   const [confirm, setConfirm] = useState<{ kind: 'logout' } | { kind: 'destroy'; ids: string[] } | { kind: 'label'; label: Label } | null>(null);
   const [colors, setColors] = useState(loadLabelColors);
   const [rowMenu, setRowMenu] = useState<{ threadId: string; at: Point } | null>(null);
@@ -452,6 +453,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             setNavOpen(false);
             newMessage();
           }}
+          sheet={userSheet}
+          onCloseSheet={() => setUserSheet(false)}
         />
         {route.name === 'settings' ? (
           <Settings
@@ -507,6 +510,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
               onMenu={(threadId, at) => setRowMenu({ threadId, at })}
               onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
               onOpenNav={() => setNavOpen(true)}
+              onOpenUserMenu={() => setUserSheet(true)}
             />
             <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} />
           </>

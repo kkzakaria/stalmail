@@ -8,6 +8,7 @@ import type { Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import { Avatar, colorFor, type Label } from './bits';
 import { Icon } from './icons';
+import { Sheet } from './Popover';
 
 const ICONS: Record<Folder, string> = { inbox: 'inbox', starred: 'star', sent: 'send', drafts: 'draft', archive: 'archive', junk: 'spam', trash: 'trash' };
 const NAV_LABELS_MAX = 5;
@@ -22,17 +23,62 @@ export function folderCount(f: Folder, mailboxes: Mailbox[]) {
   return f === 'inbox' || f === 'junk' ? m.unreadThreads : 0;
 }
 
-function UserMenu({ user, others, theme, onTheme, onClose, onSwitch, onSettings, onHelp, onLogout }: {
+interface MenuActions {
   user: User;
   others: JmapAccount[];
   theme: Theme;
   onTheme: (v: Theme) => void;
-  onClose: () => void;
   onSwitch: (a: JmapAccount) => void;
   onSettings: () => void;
   onHelp: () => void;
   onLogout: () => void;
-}) {
+}
+
+// Contenu commun au menu du bureau et à la feuille du téléphone.
+function UserMenuItems({ others, theme, onTheme, onSwitch, onSettings, onHelp, onLogout }: Omit<MenuActions, 'user'>) {
+  return (
+    <>
+      {others.map((a) => (
+        <button key={a.id} type="button" className="um-secondary" aria-label={t.accounts.switchTo(a.name)} onClick={() => onSwitch(a)}>
+          <Avatar name={a.name.split('@')[0]} color={colorFor(a.name)} size="sm" />
+          <div className="meta">
+            <b>{a.name.split('@')[0]}</b>
+            <span>{a.isPersonal ? a.name : `${a.name} · ${t.accounts.shared}`}</span>
+          </div>
+        </button>
+      ))}
+      <div className="um-sep" />
+      <div className="theme-pick">
+        <div className="tp-label">{t.nav.theme}</div>
+        <div className="tp-options">
+          {(['light', 'dark'] as const).map((o) => (
+            <button key={o} type="button" className={'tp-opt' + (theme === o ? ' on' : '')} aria-pressed={theme === o} onClick={() => onTheme(o)}>
+              <span className="tp-swatch" data-theme={o}>
+                <span className="tp-bar" />
+                <span className="tp-dot" />
+                <Icon name={o === 'light' ? 'sun' : 'moon'} size={15} className="tp-ico" />
+              </span>
+              <span className="tp-name">{t.nav[o]}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="um-sep" />
+      <button type="button" className="pop-item" onClick={onSettings}>
+        <Icon name="settings" size={16} className="ico" /> {t.nav.settings}
+      </button>
+      <button type="button" className="pop-item" onClick={onHelp}>
+        <Icon name="help" size={16} className="ico" /> {t.nav.help}
+      </button>
+      <div className="um-sep" />
+      <button type="button" className="pop-item danger" onClick={onLogout}>
+        <Icon name="logout" size={16} className="ico" /> {t.nav.logout}
+      </button>
+    </>
+  );
+}
+
+function UserMenu({ onClose, ...p }: MenuActions & { onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, onClose);
   return (
@@ -40,48 +86,13 @@ function UserMenu({ user, others, theme, onTheme, onClose, onSwitch, onSettings,
       <div className="menu-scrim" onClick={onClose} />
       <div ref={ref} tabIndex={-1} className="user-menu fade-in" role="dialog" aria-label={t.nav.accountMenu}>
         <div className="um-acct">
-          <Avatar name={user.name} color={colorFor(user.email)} />
+          <Avatar name={p.user.name} color={colorFor(p.user.email)} />
           <div className="meta">
-            <b>{user.name}</b>
-            <span>{user.email}</span>
+            <b>{p.user.name}</b>
+            <span>{p.user.email}</span>
           </div>
         </div>
-        {others.map((a) => (
-          <button key={a.id} type="button" className="um-secondary" aria-label={t.accounts.switchTo(a.name)} onClick={() => onSwitch(a)}>
-            <Avatar name={a.name.split('@')[0]} color={colorFor(a.name)} size="sm" />
-            <div className="meta">
-              <b>{a.name.split('@')[0]}</b>
-              <span>{a.isPersonal ? a.name : `${a.name} · ${t.accounts.shared}`}</span>
-            </div>
-          </button>
-        ))}
-        <div className="um-sep" />
-        <div className="theme-pick">
-          <div className="tp-label">{t.nav.theme}</div>
-          <div className="tp-options">
-            {(['light', 'dark'] as const).map((o) => (
-              <button key={o} type="button" className={'tp-opt' + (theme === o ? ' on' : '')} aria-pressed={theme === o} onClick={() => onTheme(o)}>
-                <span className="tp-swatch" data-theme={o}>
-                  <span className="tp-bar" />
-                  <span className="tp-dot" />
-                  <Icon name={o === 'light' ? 'sun' : 'moon'} size={15} className="tp-ico" />
-                </span>
-                <span className="tp-name">{t.nav[o]}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="um-sep" />
-        <button type="button" className="pop-item" onClick={onSettings}>
-          <Icon name="settings" size={16} className="ico" /> {t.nav.settings}
-        </button>
-        <button type="button" className="pop-item" onClick={onHelp}>
-          <Icon name="help" size={16} className="ico" /> {t.nav.help}
-        </button>
-        <div className="um-sep" />
-        <button type="button" className="pop-item danger" onClick={onLogout}>
-          <Icon name="logout" size={16} className="ico" /> {t.nav.logout}
-        </button>
+        <UserMenuItems {...p} />
       </div>
     </>
   );
@@ -114,7 +125,7 @@ function NavLabels({ labels, active, onPick }: { labels: Label[]; active: string
   );
 }
 
-export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose }: {
+export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose, sheet, onCloseSheet }: {
   user: User;
   accounts: JmapAccount[];
   accountId: string;
@@ -130,8 +141,37 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
   onClose: () => void;
   onLogout: () => void;
   onCompose: () => void;
+  sheet: boolean; // téléphone : menu du compte en feuille, ouvert par l'avatar de la liste
+  onCloseSheet: () => void;
 }) {
   const [menu, setMenu] = useState(false);
+  const close = () => {
+    setMenu(false);
+    onCloseSheet();
+  };
+  const actions = {
+    user,
+    others: accounts.filter((a) => a.id !== accountId),
+    theme,
+    onTheme,
+    onSwitch: (a: JmapAccount) => {
+      close();
+      onSwitchAccount(a);
+    },
+    onSettings: () => {
+      close();
+      onNavigate({ name: 'settings', section: 'profile' });
+    },
+    onHelp: () => {
+      close();
+      onNavigate({ name: 'help' });
+    },
+    onLogout: () => {
+      close();
+      onClose();
+      onLogout();
+    },
+  };
   // Transition du tiroir activée après le premier rendu (sinon glissement parasite au chargement).
   const [anim, setAnim] = useState(false);
   useEffect(() => {
@@ -153,32 +193,7 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
             </div>
             <Icon name="chevDown" size={15} className={'acct-caret' + (menu ? ' up' : '')} />
           </button>
-          {menu && (
-            <UserMenu
-              user={user}
-              others={accounts.filter((a) => a.id !== accountId)}
-              onSwitch={(a) => {
-                setMenu(false);
-                onSwitchAccount(a);
-              }}
-              theme={theme}
-              onTheme={onTheme}
-              onClose={() => setMenu(false)}
-              onSettings={() => {
-                setMenu(false);
-                onNavigate({ name: 'settings', section: 'profile' });
-              }}
-              onHelp={() => {
-                setMenu(false);
-                onNavigate({ name: 'help' });
-              }}
-              onLogout={() => {
-                setMenu(false);
-                onClose();
-                onLogout();
-              }}
-            />
-          )}
+          {menu && <UserMenu {...actions} onClose={() => setMenu(false)} />}
         </div>
         <button type="button" className="compose-btn" onClick={onCompose}>
           <Icon name="compose" size={17} /> {t.compose.new}
@@ -204,6 +219,11 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
           )}
         </div>
       </aside>
+      {sheet && (
+        <Sheet className="user-sheet" title={user.name} sub={user.email} label={t.nav.accountMenu} head={<Avatar name={user.name} color={colorFor(user.email)} />} onClose={onCloseSheet}>
+          <UserMenuItems {...actions} />
+        </Sheet>
+      )}
     </>
   );
 }

@@ -5,6 +5,14 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-10-08
+
+### Corrigé
+- Téléphone : le menu du compte (autres comptes, thème, Réglages, Aide, déconnexion) était inaccessible ; l'avatar en haut de la liste l'ouvre désormais en feuille.
+
+### Migration
+- Aucune : `./install.sh upgrade 0.1.2` reconstruit l'image du webmail.
+
 ## [0.1.1] - 2026-10-08
 
 Finitions (issue #13).

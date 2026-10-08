@@ -27,13 +27,13 @@ export function Popover({ at, title, width = 252, onClose, children }: { at: Poi
   );
 }
 
-export function Sheet({ title, sub, head, onClose, children }: { title: string; sub?: string; head?: ReactNode; onClose: () => void; children: ReactNode }) {
+export function Sheet({ title, sub, head, label, className, onClose, children }: { title: string; sub?: string; head?: ReactNode; label?: string; className?: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, onClose);
   return (
     <>
       <div className="sheet-scrim" onClick={onClose} />
-      <div ref={ref} tabIndex={-1} className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={ref} tabIndex={-1} className={'sheet' + (className ? ` ${className}` : '')} role="dialog" aria-modal="true" aria-label={label ?? title}>
         <div className="sheet-grab" />
         <div className="sheet-head">
           {head}
