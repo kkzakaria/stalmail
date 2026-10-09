@@ -5,7 +5,7 @@
 **Goal:** Corriger ce qu'a révélé le premier essai en production (serveur Hetzner, `mail.getstalmail.com`, 2026-10-08/09) et publier la version 0.1.3.
 
 **Architecture:** Deux tâches portent sur `install.sh` :
-- la configuration de Stalwart par son API d'administration : DKIM sans rotation, journaux sur la sortie standard, nom affiché du premier utilisateur ;
+- la configuration de Stalwart par son API d'administration : journaux sur la sortie standard, nom affiché du premier utilisateur ;
 - les diagnostics : clés DKIM absentes du DNS, nouveaux essais du port 25.
 
 Deux tâches portent sur le webmail : aide pour plusieurs destinataires, en-tête de message sur téléphone. La dernière tâche fait passer la version à 0.1.3.
@@ -22,7 +22,7 @@ Deux tâches portent sur le webmail : aide pour plusieurs destinataires, en-têt
 
 | Constat | Tâche |
 |---|---|
-| Stalwart renouvelle ses clés DKIM tous les 90 jours (`rotateAfter` 7776000000) sans les publier dans le DNS : DKIM échouera au bout de 90 jours | 1, 2 |
+| ~~Stalwart renouvelle ses clés DKIM tous les 90 jours sans les publier~~ : **faux**, voir « Sources vérifiées ». Reste : une clé absente ou différente dans le DNS n'est signalée nulle part | 2 |
 | `docker compose logs stalwart` est vide : impossible de diagnostiquer une remise | 1 |
 | Le premier utilisateur n'a pas de nom affiché : `From: <postmaster@getstalmail.com>` | 1 |
 | Le test du port 25 a échoué une fois pendant l'installation, puis réussi à chaque nouvel essai | 2 |
@@ -33,8 +33,7 @@ Deux tâches portent sur le webmail : aide pour plusieurs destinataires, en-têt
 
 | Comportement | Documentation | Confirmation (Stalwart de dev, 2026-10-09) |
 |---|---|---|
-| `dkimManagement` : `{"@type":"Manual"}` ou `{"@type":"Automatic", …}`. `rotateAfter: 0` est refusé (`invalidPatch`). | https://stalw.art/docs/domains/dkim-rotation | Passer en `Manual` garde les 2 `DkimSignature` en `stage: "active"`, avec `nextTransitionAt: null`. `dnsZoneFile` les liste toujours. |
-| Un domaine créé directement en `Manual` n'a aucune clé. En `Automatic`, les clés sont générées de façon asynchrone (une par algorithme ; la RSA arrive quelques secondes après la Ed25519). | idem | Créé en `Automatic`, puis passé en `Manual` : clés générées une fois, jamais renouvelées. |
+| Rotation DKIM : elle n'a lieu que si le domaine a `dnsManagement: Automatic` (un `DnsServer` : Cloudflare, OVH, Hetzner…, 71 fournisseurs) avec `dkim` dans `publishRecords`. Stalwart publie alors lui-même la nouvelle clé, attend sa propagation, puis retire l'ancienne (`retireAfter` 7 j). En `dnsManagement: Manual` (cas de stalmail), les clés sont créées `active` avec `nextTransitionAt: null` et ne sont **jamais** renouvelées. | https://stalw.art/docs/domains/dkim-rotation, /docs/ref/object/domain | Code source v0.16.24 `crates/services/src/task_manager/dkim.rs` (`dkim_management` : sans `dns_updater`, aucune transition planifiée). Stalwart de dev : domaine `dkimManagement: Automatic`, `dnsManagement: Manual`, deux clés `active`, `nextTransitionAt: null` depuis le 2026-09-30. |
 | `x:DkimSignature/get {ids: null, properties: ["selector","stage","domainId","publicKey"]}` | idem | Exemple : `{"selector":"v1-ed25519-20260930","stage":"active","@type":"Dkim1Ed25519Sha256","publicKey":"Y3TJ…=","domainId":"b"}` |
 | Journaux sur la sortie standard : `x:Tracer` de type `Stdout` (`enable`, `level`). Au départ, seul un `Tracer` de type `Log` existe et écrit dans un fichier. | https://stalw.art/docs/telemetry/tracing/console | `x:Tracer/set {"create":{"t":{"@type":"Stdout","enable":true,"level":"info"}}}`. **Redémarrage nécessaire**, après quoi `docker logs` affiche l'écoute SMTP, `smtp.ehlo`, `smtp.mail-from` et SPF. |
 | Nom affiché par défaut : champ `description` de `x:Account` (type `User`) | https://stalw.art/docs/ref/object/account | Compte créé avec `description: "Prénom Nom"` : `Identity/get` renvoie `name: "Prénom Nom"`. |
@@ -42,10 +41,10 @@ Deux tâches portent sur le webmail : aide pour plusieurs destinataires, en-têt
 
 ## Écarts et décisions
 
-1. **Rotation DKIM coupée (`Manual`)** plutôt que publiée automatiquement : stalmail ne gère pas le DNS de l'utilisateur. Les clés générées à l'installation restent valables indéfiniment. Pour les changer, la procédure est manuelle et documentée dans le README.
+1. **DKIM laissé tel quel** : avec le DNS géré à la main, Stalwart ne fait jamais tourner les clés, il n'y a rien à couper. Un test d'installation fige ce comportement (deux clés actives, aucune transition prévue) pour qu'une future image de Stalwart qui changerait d'avis soit repérée. La rotation automatique par un fournisseur DNS (`DnsServer`) est une fonction de Stalwart que stalmail pourra proposer plus tard ; hors périmètre de 0.1.3.
 2. **Vérification DKIM dans `status`** par une requête DNS-over-HTTPS (`https://dns.google/resolve`) avec `curl`, déjà requis. `dig` n'est pas installé sur Debian minimal, et `getent` ne lit pas les TXT. Sans réseau, la vérification est sautée avec un avertissement.
 3. **Journaux au niveau `info`**, le niveau de la documentation : connexions, remises, SPF/DKIM/DMARC. La rotation est confiée à Docker (pilote `json-file`).
-4. **Installations existantes** : la note de migration de 0.1.3 demande de relancer `./install.sh` une fois après `upgrade`. Cela passe le DKIM en `Manual` et ajoute le traceur. Le nom affiché d'un compte existant n'est pas modifié : il se règle dans Réglages → Profil.
+4. **Installations existantes** : la note de migration de 0.1.3 demande de relancer `./install.sh` une fois après `upgrade`. Cela ajoute le traceur. Le nom affiché d'un compte existant n'est pas modifié : il se règle dans Réglages → Profil.
 5. **Nom affiché facultatif** : demandé en mode interactif, il peut être laissé vide. En mode non interactif, il est lu dans `ADMIN_NAME` s'il est défini.
 
 ## Global Constraints
@@ -62,7 +61,6 @@ Deux tâches portent sur le webmail : aide pour plusieurs destinataires, en-têt
 ## Review Focus
 
 - **`install.sh` relancé sur une installation existante** (déjà en `Automatic`, un traceur `Stdout` déjà présent) : rien n'est recréé, pas de redémarrage inutile — tâche 1 (e2e-install : second passage).
-- **Clés DKIM pas encore générées** quand `provision` s'exécute (génération asynchrone) : `install.sh` attend les deux clés avant de passer en `Manual`, sinon le domaine resterait sans RSA — tâche 1.
 - **Nom affiché avec guillemets, accents ou apostrophe** (« Zoé O'Brien ») : transmis tel quel par `jq --arg`, jamais interprété par le shell — tâche 1 (unitaire de la construction JSON).
 - **DNS injoignable ou TXT découpé en plusieurs chaînes** (une clé RSA de 400 caractères arrive en morceaux `"…" "…"`) : le contrôle recolle les morceaux et ne déclare pas « absente » une clé présente — tâche 2 (unitaire).
 - **Adresse sans espace très longue sur téléphone** (`postmaster@getstalmail.com` dans 390 px) : coupée par des points de suspension, jamais sous la date — tâche 4 (Playwright 390 px).
@@ -73,9 +71,9 @@ Deux tâches portent sur le webmail : aide pour plusieurs destinataires, en-têt
 
 | Fichier | Rôle |
 |---|---|
-| `install.sh` | `configure_env` (`ADMIN_NAME`), `provision` (DKIM `Manual`, traceur `Stdout`, `description`), `probe_port25` (3 essais), `dkim_dns_report` et appel dans `deliverability`. |
+| `install.sh` | `configure_env` (`ADMIN_NAME`), `provision` (traceur `Stdout`, `description`), `probe_port25` (3 essais), `dkim_dns_report` et appel dans `deliverability`. |
 | `tests/unit.sh` | Fonctions pures : `account_json`, `dkim_dns_report`, `probe_port25`. |
-| `tests/e2e-install.sh` | Installation réelle : DKIM `Manual`, traceur, journaux non vides, nom affiché, second passage sans redémarrage. |
+| `tests/e2e-install.sh` | Installation réelle : DKIM sans rotation prévue, traceur, journaux non vides, nom affiché, second passage sans redémarrage. |
 | `web/src/strings.ts`, `web/src/ui/Composer.tsx` | Aide sur les destinataires. |
 | `web/src/app/format.ts` (+ test), `web/src/ui/Reader.tsx`, `web/src/mail.css` | En-tête de message sur téléphone. |
 | `web/e2e/compose.spec.ts`, `web/e2e/reader.spec.ts` | Scénarios Playwright. |
@@ -83,14 +81,14 @@ Deux tâches portent sur le webmail : aide pour plusieurs destinataires, en-têt
 
 ---
 
-### Task 1: `install.sh` — DKIM sans rotation, journaux visibles, nom affiché
+### Task 1: `install.sh` — journaux visibles, nom affiché
 
 **Files:**
 - Modify: `install.sh` (`ENV_KEYS` ligne ~156, `configure_env` ~216, `provision` ~363)
 - Test: `tests/unit.sh`, `tests/e2e-install.sh`
 
 **Interfaces:**
-- Produces: `account_json LOCAL_PART DOMAIN_ID NAME` (affiche le JSON du compte, `description` seulement si NAME non vide ; le mot de passe vient de `env.PASS`) ; `provision_dkim DOMAIN_ID` ; `provision_tracer` (code retour 0 s'il a créé le traceur, 1 s'il existait) ; variable `.env` `ADMIN_NAME`.
+- Produces: `account_json LOCAL_PART DOMAIN_ID NAME` (affiche le JSON du compte, `description` seulement si NAME non vide ; le mot de passe vient de `env.PASS`) ; `provision_tracer` (code retour 0 s'il a créé le traceur, 1 s'il existait) ; variable `.env` `ADMIN_NAME`.
 
 - [ ] **Step 1: Tests unitaires (échouent)** — ajouter à `tests/unit.sh`, après la section `webmail_origin` :
 
@@ -131,27 +129,6 @@ account_json() {
     + (if $name == "" then {} else {description: $name} end)'
 }
 
-# DKIM : clés générées par Stalwart à la création du domaine (Automatic, asynchrone), puis rotation coupée
-# (Manual) : stalmail ne publie pas le DNS, une clé renouvelée sans publication casserait DKIM.
-provision_dkim() {
-  local n mode
-  for _ in $(seq 30); do
-    n=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["domainId", "stage"]}, "g"]]' | stalwart_api \
-      | jq --arg d "$1" '[.methodResponses[0][1].list[] | select(.domainId == $d and .stage == "active")] | length')
-    ((n >= 2)) && break
-    sleep 1
-  done
-  ((n >= 2)) || die "Stalwart n'a pas généré les clés DKIM du domaine"
-  mode=$(jq -cn --arg i "$1" '[["x:Domain/get", {ids: [$i], properties: ["dkimManagement"]}, "g"]]' | stalwart_api \
-    | jq -r '.methodResponses[0][1].list[0].dkimManagement["@type"]')
-  if [[ $mode != Manual ]]; then
-    jq -cn --arg i "$1" '[["x:Domain/set", {update: {($i): {dkimManagement: {"@type": "Manual"}}}}, "s"]]' \
-      | stalwart_api | jq -e --arg i "$1" '.methodResponses[0][1].updated | has($i)' >/dev/null \
-      || die "impossible de couper la rotation DKIM"
-    info "  DKIM : clés fixées (pas de rotation automatique)" >&2
-  fi
-}
-
 # Journaux sur la sortie standard (docker compose logs) ; pris en compte au redémarrage de Stalwart.
 provision_tracer() {
   local has
@@ -174,7 +151,6 @@ Dans `provision`, remplacer le bloc `PASS=$ADMIN_EMAIL_PASSWORD jq -cn … | ens
 et, à la fin de `provision` (après `provision_relay`) :
 
 ```bash
-  provision_dkim "$domain_id"
   if provision_tracer; then
     compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap" || die "Stalwart ne redémarre pas"
   fi
@@ -187,9 +163,14 @@ et, à la fin de `provision` (après `provision_relay`) :
   - après le test « compte alice avec alias abuse, postmaster », ajouter :
 
 ```bash
-t "DKIM : rotation coupée (Manual), 2 clés actives" test "$(
-  printf '%s' '[["x:Domain/get",{"ids":null,"properties":["dkimManagement"]},"d"],["x:DkimSignature/get",{"ids":null,"properties":["stage"]},"k"]]' | api \
-    | jq -r '[.methodResponses[0][1].list[0].dkimManagement["@type"], ([.methodResponses[1][1].list[] | select(.stage == "active")] | length)] | join(" ")')" = "Manual 2"
+# Garde-fou : DNS géré à la main → Stalwart ne doit prévoir aucune rotation (sinon clé non publiée, DKIM cassé).
+# Les clés sont générées de façon asynchrone : attendre les deux avant de conclure.
+for _ in $(seq 30); do
+  dkim=$(printf '%s' '[["x:DkimSignature/get",{"ids":null,"properties":["stage","nextTransitionAt"]},"k"]]' | api \
+    | jq -r '[.methodResponses[0][1].list[] | select(.stage == "active" and .nextTransitionAt == null)] | length')
+  [[ $dkim == 2 ]] && break; sleep 1
+done
+t "DKIM : 2 clés actives, aucune rotation prévue" test "$dkim" = 2
 t "journaux : traceur Stdout" test "$(printf '%s' '[["x:Tracer/get",{"ids":null},"t"]]' | api \
   | jq '[.methodResponses[0][1].list[] | select(.["@type"] == "Stdout")] | length')" = 1
 t "journaux : docker compose logs stalwart non vide" test -n "$(docker compose -p "$COMPOSE_PROJECT_NAME" logs --no-log-prefix stalwart 2>&1 | head -1)"
@@ -213,7 +194,7 @@ t "relance : Stalwart pas redémarré (traceur déjà présent)" test "$(docker 
 
 ```bash
 git add install.sh tests/unit.sh tests/e2e-install.sh
-git commit -m "feat(install): DKIM sans rotation, journaux de Stalwart sur la sortie standard, nom affiché du premier utilisateur"
+git commit -m "feat(install): journaux de Stalwart sur la sortie standard, nom affiché du premier utilisateur"
 ```
 
 ---
@@ -468,7 +449,7 @@ git commit -m "fix(web): en-tête de message sur téléphone — nom tronqué, d
 Retours du premier essai en production.
 
 ### Corrigé
-- DKIM : Stalwart ne renouvelle plus ses clés tous les 90 jours. Une clé renouvelée sans être publiée dans le DNS faisait échouer DKIM. `./install.sh status` signale une clé absente du DNS ou différente.
+- DKIM : `./install.sh status` signale une clé absente du DNS ou différente de celle de Stalwart.
 - Journaux de Stalwart visibles avec `docker compose logs stalwart` (connexions, remises, SPF, DKIM, DMARC).
 - Nom affiché du premier utilisateur demandé à l'installation (`ADMIN_NAME` en mode non interactif) : les messages ne partent plus avec l'adresse seule.
 - Port 25 sortant : trois essais avant de conclure à un blocage.
@@ -476,14 +457,14 @@ Retours du premier essai en production.
 - Téléphone : en-tête de message lisible (nom tronqué, date courte) ; l'ouverture d'un menu par le bas ne fait plus sauter l'écran.
 
 ### Migration
-- Après `./install.sh upgrade 0.1.3`, relancez `./install.sh` une fois. Il coupe la rotation DKIM et active les journaux. Stalwart redémarre quelques secondes.
+- Après `./install.sh upgrade 0.1.3`, relancez `./install.sh` une fois. Il active les journaux. Stalwart redémarre quelques secondes.
 - Le nom affiché d'un compte existant se règle dans Réglages → Profil.
 ```
 
 - [ ] **Step 3: README.**
   - Section « Installation », phrase « Mode non interactif : exportez … » : ajouter `ADMIN_NAME` (facultatif).
   - Tableau « Exploitation » : ajouter la ligne `docker compose logs stalwart` (« Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC »).
-  - Nouvelle sous-section « Clés DKIM » : les clés sont générées à l'installation et ne sont jamais renouvelées automatiquement ; `./install.sh status` vérifie qu'elles sont publiées dans le DNS. Pour les changer, générer de nouvelles clés dans l'administration de Stalwart (`https://<nom d'hôte>:8443/admin`, domaine, DKIM), publier les nouveaux enregistrements, attendre la propagation, puis retirer les anciennes.
+  - Nouvelle sous-section « Clés DKIM » : les clés sont générées à l'installation et ne sont jamais renouvelées automatiquement (Stalwart ne le fait que s'il publie lui-même le DNS) ; `./install.sh status` vérifie qu'elles sont publiées dans le DNS. Pour les changer, générer de nouvelles clés dans l'administration de Stalwart (`https://<nom d'hôte>:8443/admin`, domaine, DKIM), publier les nouveaux enregistrements, attendre la propagation, puis retirer les anciennes.
 
 - [ ] **Step 4:** `bash tests/unit.sh` (vérifie VERSION = package.json) ; `cd web && npm run build && npm test` ; `bash tests/e2e-web.sh` ; `bash tests/stack.sh` ; `bash tests/e2e-install.sh` ; `shellcheck install.sh tests/*.sh` → tout vert.
 
