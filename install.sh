@@ -489,11 +489,36 @@ print_summary() {
 }
 
 probe_port25() {
-  if timeout 5 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null; then echo ok; else echo closed; fi
+  local i
+  for i in 1 2 3; do
+    if timeout 5 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null; then echo ok; return; fi
+    ((i < 3)) && sleep 2
+  done
+  echo closed
 }
 public_ip() { curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; }
 resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $1 }'; }
 resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
+
+# TXT par DNS-over-HTTPS (curl seul ; dig absent des images minimales). Morceaux "…" "…" recollés.
+resolve_txt() {
+  { curl -fsS --max-time 5 "https://dns.google/resolve?name=$1&type=TXT" 2>/dev/null || true; } \
+    | jq -r '.Answer[]? | select(.type == 16) | .data | gsub("\" \""; "") | ltrimstr("\"") | rtrimstr("\"")' 2>/dev/null || true
+}
+
+dkim_dns_report() {
+  local sel key txt
+  while IFS=$'\t' read -r sel key; do
+    txt=$(resolve_txt "$sel._domainkey.$1")
+    if [[ -z $txt ]]; then
+      warn "DKIM $sel : enregistrement absent du DNS ($sel._domainkey.$1) — publiez-le (voir « Enregistrements DNS » de ./install.sh)"
+    elif [[ ${txt//[[:space:]]/} == *"p=${key}"* ]]; then
+      info "✓ DKIM $sel publiée"
+    else
+      warn "DKIM $sel : la clé publiée dans le DNS ne correspond pas à celle de Stalwart"
+    fi
+  done
+}
 
 is_tty() { [[ -t 0 ]]; }
 
@@ -505,6 +530,10 @@ deliverability() {
   info ""
   info "Diagnostic de délivrabilité :"
   deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
+  API_AUTH=${STALWART_ADMIN:-}
+  jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["selector", "stage", "publicKey"]}, "g"]]' | stalwart_api 2>/dev/null \
+    | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | "\(.selector)\t\(.publicKey)"' \
+    | dkim_dns_report "$MAIL_DOMAIN" || true
   if [[ $port25 == closed && -z $RELAY_HOST && $mode == interactive ]] && is_tty; then
     read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
     [[ -n $RELAY_HOST ]] || return 0

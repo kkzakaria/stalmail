@@ -116,6 +116,26 @@ out=$(deliverability_report closed "" "" "" mail.a.fr 2>&1)
 # shellcheck disable=SC2016
 t "message PTR avec l'IP publique fallback" bash -c 'grep -F "PTR) de l" <<<"$1" | grep -F "IP publique est" >/dev/null && ! grep -E "l\\\\" <<<"$1"' _ "$out"
 
+# probe_port25 : un échec passager n'est pas un blocage
+n=0; timeout() { n=$((n + 1)); ((n >= 2)); }; sleep() { :; }
+t "probe_port25 : réussit au 2e essai" eq "$(probe_port25)" "ok"
+n=0; timeout() { n=$((n + 1)); return 1; }
+t "probe_port25 : 3 échecs → closed" eq "$(probe_port25)" "closed"
+unset -f timeout sleep
+
+# dkim_dns_report (TXT découpé, DNS injoignable)
+real_resolve_txt=$(declare -f resolve_txt)
+resolve_txt() { case $1 in a._domainkey.ex.fr) echo 'v=DKIM1; k=rsa; p=AAA' ;; b._domainkey.ex.fr) echo 'v=DKIM1; k=ed25519; p=OLD' ;; esac; }
+out=$(printf 'a\tAAA\nb\tNEW\nc\tCCC\n' | dkim_dns_report ex.fr 2>&1)
+t "dkim : clé publiée" grep -q '^✓ DKIM a publiée' <<<"$out"
+t "dkim : clé différente signalée" grep -q 'DKIM b : .*ne correspond pas' <<<"$out"
+t "dkim : clé absente signalée" grep -q 'DKIM c : .*absent' <<<"$out"
+eval "$real_resolve_txt" # restaure la vraie fonction
+# shellcheck disable=SC2317
+t "resolve_txt recolle un TXT découpé" eq "$(curl() { echo '{"Answer":[{"type":16,"data":"\"v=DKIM1; p=AB\" \"CD\""}]}'; }; resolve_txt x)" 'v=DKIM1; p=ABCD'
+# shellcheck disable=SC2317
+t "resolve_txt : DNS injoignable → vide" eq "$(curl() { return 7; }; resolve_txt x)" ''
+
 # résolveurs et cert_expiry tolérants sous set -euo pipefail
 # shellcheck disable=SC2016
 t "resolve_ptr sans PTR : rc=0, vide" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; x=$(resolve_ptr 203.0.113.77); echo "rc=0 [$x]"' 2>&1)" "rc=0 []"
