@@ -375,7 +375,7 @@ export function Composer(p: ComposerProps) {
       <div className="composer-body-wrap">
         <div className="composer-field">
           <label htmlFor="cmp-to">{t.compose.to}</label>
-          <input id="cmp-to" autoComplete="off" placeholder="destinataire@exemple.fr" autoFocus={!p.init.to} {...field(to, setTo)} />
+          <input id="cmp-to" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} autoFocus={!p.init.to} {...field(to, setTo)} />
           <div className="cmp-toggles">
             {!showCc && <button type="button" tabIndex={-1} className="icon-btn sm" aria-label={t.compose.addCc} onClick={() => setShowCc(true)}>{t.compose.cc}</button>}
             {!showBcc && <button type="button" tabIndex={-1} className="icon-btn sm" aria-label={t.compose.addBcc} onClick={() => setShowBcc(true)}>{t.compose.bcc}</button>}
@@ -384,14 +384,14 @@ export function Composer(p: ComposerProps) {
         {showCc && (
           <div className="composer-field">
             <label htmlFor="cmp-cc">{t.compose.cc}</label>
-            <input id="cmp-cc" autoComplete="off" {...field(cc, setCc)} />
+            <input id="cmp-cc" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} {...field(cc, setCc)} />
             <button type="button" className="icon-btn sm" aria-label={t.compose.removeCc} onClick={() => { setShowCc(false); setCc(''); touch(); }}><Icon name="x" size={14} /></button>
           </div>
         )}
         {showBcc && (
           <div className="composer-field">
             <label htmlFor="cmp-bcc">{t.compose.bcc}</label>
-            <input id="cmp-bcc" autoComplete="off" {...field(bcc, setBcc)} />
+            <input id="cmp-bcc" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} {...field(bcc, setBcc)} />
             <button type="button" className="icon-btn sm" aria-label={t.compose.removeBcc} onClick={() => { setShowBcc(false); setBcc(''); touch(); }}><Icon name="x" size={14} /></button>
           </div>
         )}
