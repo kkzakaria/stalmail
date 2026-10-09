@@ -502,14 +502,15 @@ resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { prin
 
 # TXT par DNS-over-HTTPS (curl seul ; dig absent des images minimales). Morceaux "…" "…" recollés.
 resolve_txt() {
-  { curl -fsS --max-time 5 "https://dns.google/resolve?name=$1&type=TXT" 2>/dev/null || true; } \
-    | jq -r '.Answer[]? | select(.type == 16) | .data | gsub("\" \""; "") | ltrimstr("\"") | rtrimstr("\"")' 2>/dev/null || true
+  local resp
+  resp=$(curl -fsS --max-time 5 "https://dns.google/resolve?name=$1&type=TXT" 2>/dev/null) || return 1 # injoignable ≠ absent
+  jq -r '.Answer[]? | select(.type == 16) | .data | gsub("\" \""; "") | ltrimstr("\"") | rtrimstr("\"")' <<<"$resp" 2>/dev/null || true
 }
 
 dkim_dns_report() {
   local sel key txt
   while IFS=$'\t' read -r sel key; do
-    txt=$(resolve_txt "$sel._domainkey.$1")
+    txt=$(resolve_txt "$sel._domainkey.$1") || { warn "DKIM : vérification DNS impossible (résolveur injoignable)"; return 0; }
     if [[ -z $txt ]]; then
       warn "DKIM $sel : enregistrement absent du DNS ($sel._domainkey.$1) — publiez-le (voir « Enregistrements DNS » de ./install.sh)"
     elif [[ ${txt//[[:space:]]/} == *"p=${key}"* ]]; then
@@ -523,7 +524,7 @@ dkim_dns_report() {
 is_tty() { [[ -t 0 ]]; }
 
 deliverability() {
-  local mode=${1:-interactive} ip port25 ptr="" k
+  local mode=${1:-interactive} ip port25 ptr="" k keys
   ip=${PUBLIC_IP:-$(public_ip)}
   port25=$(probe_port25)
   [[ -z $ip ]] || ptr=$(resolve_ptr "$ip")
@@ -531,9 +532,9 @@ deliverability() {
   info "Diagnostic de délivrabilité :"
   deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
   API_AUTH=${STALWART_ADMIN:-}
-  jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["selector", "stage", "publicKey"]}, "g"]]' | stalwart_api 2>/dev/null \
-    | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | "\(.selector)\t\(.publicKey)"' \
-    | dkim_dns_report "$MAIL_DOMAIN" || true
+  keys=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["selector", "stage", "publicKey"]}, "g"]]' | stalwart_api 2>/dev/null \
+    | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | "\(.selector)\t\(.publicKey)"' 2>/dev/null) || keys=""
+  if [[ -n $keys ]]; then dkim_dns_report "$MAIL_DOMAIN" <<<"$keys"; else warn "DKIM : clés de Stalwart illisibles (vérification DNS ignorée)"; fi
   if [[ $port25 == closed && -z $RELAY_HOST && $mode == interactive ]] && is_tty; then
     read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
     [[ -n $RELAY_HOST ]] || return 0

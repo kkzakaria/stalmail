@@ -134,7 +134,22 @@ eval "$real_resolve_txt" # restaure la vraie fonction
 # shellcheck disable=SC2317
 t "resolve_txt recolle un TXT découpé" eq "$(curl() { echo '{"Answer":[{"type":16,"data":"\"v=DKIM1; p=AB\" \"CD\""}]}'; }; resolve_txt x)" 'v=DKIM1; p=ABCD'
 # shellcheck disable=SC2317
-t "resolve_txt : DNS injoignable → vide" eq "$(curl() { return 7; }; resolve_txt x)" ''
+t "resolve_txt : résolveur injoignable → rc 1" bash -c 'source ./install.sh; curl() { return 7; }; ! resolve_txt x'
+# shellcheck disable=SC2317
+t "resolve_txt : réponse sans TXT → vide, rc 0" eq "$(curl() { echo '{"Status":0}'; }; resolve_txt x; echo "rc=$?")" 'rc=0'
+resolve_txt() { return 1; }
+out=$(printf 'a\tAAA\nb\tBBB\n' | dkim_dns_report ex.fr 2>&1)
+t "dkim : résolveur injoignable → un seul avertissement" eq "$(grep -c . <<<"$out")$(grep -c 'vérification DNS impossible' <<<"$out")" "11"
+eval "$real_resolve_txt"
+# deliverability : liste de clés illisible signalée, sans échec
+# shellcheck disable=SC2016
+t "deliverability : clés Stalwart illisibles → avertissement, rc 0" bash -c '
+  source ./install.sh; set +e
+  probe_port25() { echo ok; }; public_ip() { :; }; resolve_a() { :; }; resolve_ptr() { :; }
+  deliverability_report() { :; }; stalwart_api() { cat >/dev/null; return 1; }
+  MAIL_HOSTNAME=mail.a.fr MAIL_DOMAIN=a.fr RELAY_HOST=
+  out=$(deliverability batch 2>&1); rc=$?
+  (( rc == 0 )) && grep -q "clés de Stalwart illisibles" <<<"$out"'
 
 # résolveurs et cert_expiry tolérants sous set -euo pipefail
 # shellcheck disable=SC2016
