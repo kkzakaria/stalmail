@@ -379,7 +379,7 @@ account_json() {
 provision_tracer() {
   local has
   has=$(jq -cn '[["x:Tracer/get", {ids: null}, "g"]]' | stalwart_api \
-    | jq '[.methodResponses[0][1].list[] | select(.["@type"] == "Stdout")] | length')
+    | jq '[.methodResponses[0][1].list[] | select(.["@type"] == "Stdout")] | length') || die "lecture impossible : Tracer"
   ((has == 0)) || return 1
   jq -cn '[["x:Tracer/set", {create: {t: {"@type": "Stdout", enable: true, level: "info"}}}, "s"]]' \
     | stalwart_api | jq -e '.methodResponses[0][1].created.t' >/dev/null || die "création impossible : Tracer"
@@ -511,12 +511,12 @@ resolve_txt() {
 }
 
 dkim_dns_report() {
-  local sel key txt
+  local sel key txt re='(^|;)p=([^;]*)'
   while IFS=$'\t' read -r sel key; do
     txt=$(resolve_txt "$sel._domainkey.$1") || { warn "DKIM : vérification DNS impossible (résolveur injoignable)"; return 0; }
     if [[ -z $txt ]]; then
       warn "DKIM $sel : enregistrement absent du DNS ($sel._domainkey.$1) — publiez-le (voir « Enregistrements DNS » de ./install.sh)"
-    elif [[ ${txt//[[:space:]]/} == *"p=${key}"* ]]; then
+    elif [[ ${txt//[[:space:]]/} =~ $re && ${BASH_REMATCH[2]} == "$key" ]]; then
       info "✓ DKIM $sel publiée"
     else
       warn "DKIM $sel : la clé publiée dans le DNS ne correspond pas à celle de Stalwart"

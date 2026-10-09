@@ -125,11 +125,12 @@ unset -f timeout sleep
 
 # dkim_dns_report (TXT découpé, DNS injoignable)
 real_resolve_txt=$(declare -f resolve_txt)
-resolve_txt() { case $1 in a._domainkey.ex.fr) echo 'v=DKIM1; k=rsa; p=AAA' ;; b._domainkey.ex.fr) echo 'v=DKIM1; k=ed25519; p=OLD' ;; esac; }
-out=$(printf 'a\tAAA\nb\tNEW\nc\tCCC\n' | dkim_dns_report ex.fr 2>&1)
+resolve_txt() { case $1 in a._domainkey.ex.fr) echo 'v=DKIM1; k=rsa; p=AAA' ;; b._domainkey.ex.fr) echo 'v=DKIM1; k=ed25519; p=OLD' ;; d._domainkey.ex.fr) echo 'v=DKIM1; p=DDDX' ;; esac; }
+out=$(printf 'a\tAAA\nb\tNEW\nc\tCCC\nd\tDDD\n' | dkim_dns_report ex.fr 2>&1)
 t "dkim : clé publiée" grep -q '^✓ DKIM a publiée' <<<"$out"
 t "dkim : clé différente signalée" grep -q 'DKIM b : .*ne correspond pas' <<<"$out"
 t "dkim : clé absente signalée" grep -q 'DKIM c : .*absent' <<<"$out"
+t "dkim : clé publiée plus longue → différente" grep -q 'DKIM d : .*ne correspond pas' <<<"$out"
 eval "$real_resolve_txt" # restaure la vraie fonction
 # shellcheck disable=SC2317
 t "resolve_txt recolle un TXT découpé" eq "$(curl() { echo '{"Answer":[{"type":16,"data":"\"v=DKIM1; p=AB\" \"CD\""}]}'; }; resolve_txt x)" 'v=DKIM1; p=ABCD'
