@@ -1,7 +1,7 @@
 // Lecteur de conversation (portage de design/mail-views.jsx : Reader, MessageItem, OriginalModal, ReaderSkeleton).
 import { useEffect, useRef, useState } from 'react';
 import type { ViewActions } from '../app/actions';
-import { fullDate } from '../app/format';
+import { fullDate, headDate } from '../app/format';
 import { useFocusTrap } from '../app/useFocusTrap';
 import { forwardInit, replyAllAdds, replyDraft, replyInit, replyRecipients, type ComposeInit, type Draft } from '../jmap/compose';
 import type { Action, Address, FullEmail } from '../jmap/mail';
@@ -116,7 +116,10 @@ function MessageItem({ email, defaultOpen, download, remote, onRemote }: { email
             <div className="preview">{email.preview}</div>
           )}
         </div>
-        <time className="when" dateTime={email.receivedAt}>{fullDate(email.receivedAt)}</time>
+        <time className="when" dateTime={email.receivedAt} title={fullDate(email.receivedAt)}>
+          <span className="when-full">{fullDate(email.receivedAt)}</span>
+          <span className="when-short">{headDate(email.receivedAt)}</span>
+        </time>
       </div>
       {open && (
         <div className="msg-body">

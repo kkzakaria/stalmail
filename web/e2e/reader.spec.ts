@@ -58,4 +58,24 @@ test.describe('mobile 390 px', () => {
     await expect(page.getByRole('heading', { name: subject })).toBeHidden();
     await expect(page).not.toHaveURL(/\/mail\/inbox\/.+/);
   });
+
+  test('en-tête replié : nom tronqué, date courte, rien ne se chevauche', async ({ page }) => {
+    const id = `entete-${Date.now()}`;
+    const subject = `entete ${id}`;
+    sendMail(env('E2E_ALICE_EMAIL'), subject, { messageId: `${id}@e2e.test` });
+    await expect(row(page, subject)).toBeVisible({ timeout: 15_000 });
+    sendMail(env('E2E_ALICE_EMAIL'), `Re: ${subject}`, { inReplyTo: `${id}@e2e.test` });
+    await expect(row(page, subject)).toContainText('· 2', { timeout: 20_000 });
+    await row(page, subject).click();
+    await expect(page.getByRole('article')).toHaveCount(2);
+    await page.getByRole('article').first().locator('.msg-head').click(); // les non lus s'ouvrent : on replie le premier
+    const head = page.locator('.msg.collapsed .msg-head').first();
+    const nm = head.locator('.nm');
+    const when = head.locator('.when');
+    await expect(when).toHaveText(/^\d{2}:\d{2}$/, { useInnerText: true });
+    await expect(nm).toHaveCSS('text-overflow', 'ellipsis');
+    const [n, w] = [await nm.boundingBox(), await when.boundingBox()];
+    expect(n!.x + n!.width).toBeLessThanOrEqual(w!.x);
+    await expect(page.locator('.msg:not(.collapsed) .msg-head .when')).toHaveText(/^\d{2}:\d{2}$/, { useInnerText: true }); // même balisage une fois ouvert
+  });
 });

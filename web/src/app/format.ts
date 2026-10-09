@@ -12,6 +12,14 @@ export function listDate(iso: string, now = new Date()) {
   return short.format(d);
 }
 
+// En-tête de message sur téléphone : la date complète (fullDate) ne tient pas à côté du nom.
+export function headDate(iso: string, now = new Date()) {
+  const d = new Date(iso);
+  if (d.toDateString() === now.toDateString()) return time.format(d);
+  if (d.getFullYear() === now.getFullYear()) return `${dayMonth.format(d)}, ${time.format(d)}`;
+  return short.format(d);
+}
+
 export const fullDate = (iso: string) => full.format(new Date(iso));
 export const dayLabel = (d: Date) => dayMonth.format(d);
 export const isoDay = (d: Date) =>
