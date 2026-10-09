@@ -22,7 +22,7 @@ Le script demande le nom d'hôte, le domaine et l'adresse du premier utilisateur
 - les enregistrements DNS à créer (MX, SPF, DKIM, DMARC, A) ;
 - un diagnostic de délivrabilité.
 
-Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et éventuellement `RELAY_HOST`, `RELAY_PORT`, `RELAY_USER`, `RELAY_PASS`).
+Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et éventuellement `ADMIN_NAME`, le nom affiché du premier utilisateur, `RELAY_HOST`, `RELAY_PORT`, `RELAY_USER`, `RELAY_PASS`).
 
 `./install.sh` peut être relancé sans risque : il ne recrée rien qui existe déjà.
 
@@ -32,6 +32,7 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 |---|---|
 | `./install.sh status` | État des services, espace disque, expiration des certificats, délivrabilité |
 | `./install.sh backup` | Arrêt de Stalwart quelques secondes, archive `backups/<date>.tar.gz` (données, configuration, `.env`) |
+| `docker compose logs stalwart` | Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC |
 | `./install.sh upgrade <version>` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec |
 
 `upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`.
@@ -39,6 +40,10 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 ### Sauvegardes hors du serveur
 
 `backups/` reste sur le serveur : copiez les archives ailleurs, par exemple avec [restic](https://restic.net) ou [rclone](https://rclone.org). Elles contiennent `.env` (secrets) : chiffrez la destination.
+
+### Clés DKIM
+
+Les clés sont générées à l'installation et ne sont jamais renouvelées automatiquement (Stalwart ne le fait que s'il publie lui-même le DNS). `./install.sh status` vérifie qu'elles sont publiées dans le DNS. Pour les changer : générez de nouvelles clés dans l'administration de Stalwart (`https://<nom d'hôte>:8443/admin`, domaine, DKIM), publiez les nouveaux enregistrements, attendez la propagation, puis retirez les anciennes.
 
 ### Espace compte des utilisateurs
 
