@@ -153,7 +153,7 @@ deliverability_report() {
 
 # ---------- Environnement et Docker ----------
 
-ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PASSWORD WEBMAIL_PORT ADMIN_PORT
+ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PASSWORD ADMIN_NAME WEBMAIL_PORT ADMIN_PORT
   STALWART_API_PORT TLS_MODE ACME_DIRECTORY RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS
   STALWART_ADMIN STALWART_RECOVERY_ADMIN)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
@@ -220,6 +220,12 @@ configure_env() {
   ask ADMIN_EMAIL "Adresse du premier utilisateur" "moi@$MAIL_DOMAIN"
   err=$(validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN") || die "$err"
   for k in MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL; do env_set "$k" "${!k}"; done
+  # Nom affiché du premier utilisateur (From:) : facultatif, demandé une fois.
+  ADMIN_NAME=${ADMIN_NAME:-$(env_get ADMIN_NAME)}
+  if [[ -z $ADMIN_NAME && -t 0 && -z $(env_get ADMIN_EMAIL_PASSWORD) ]]; then
+    read -r -p "Nom affiché du premier utilisateur (ex. Marie Dupont, vide pour passer) : " ADMIN_NAME
+  fi
+  env_set ADMIN_NAME "$ADMIN_NAME"
   set_default STALMAIL_VERSION "$(cat VERSION)"
   set_default WEBMAIL_PORT 443
   set_default ADMIN_PORT 8443
@@ -360,6 +366,24 @@ provision_acme() {
   fi
 }
 
+account_json() {
+  jq -cn --arg n "$1" --arg d "$2" --arg name "$3" '{"@type": "User", name: $n, domainId: $d,
+      credentials: {"0": {"@type": "Password", secret: env.PASS}},
+      aliases: {"0": {name: "postmaster", domainId: $d}, "1": {name: "abuse", domainId: $d}}}
+    + (if $name == "" then {} else {description: $name} end)'
+}
+
+# Journaux sur la sortie standard (docker compose logs) ; pris en compte au redémarrage de Stalwart.
+provision_tracer() {
+  local has
+  has=$(jq -cn '[["x:Tracer/get", {ids: null}, "g"]]' | stalwart_api \
+    | jq '[.methodResponses[0][1].list[] | select(.["@type"] == "Stdout")] | length')
+  ((has == 0)) || return 1
+  jq -cn '[["x:Tracer/set", {create: {t: {"@type": "Stdout", enable: true, level: "info"}}}, "s"]]' \
+    | stalwart_api | jq -e '.methodResponses[0][1].created.t' >/dev/null || die "création impossible : Tracer"
+  info "  Journaux : sortie standard (docker compose logs stalwart)" >&2
+}
+
 provision() {
   local domain_id local_part=${ADMIN_EMAIL%@*} existed
   API_AUTH=$STALWART_ADMIN
@@ -367,9 +391,7 @@ provision() {
   domain_id=$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}' | ensure Domain "$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}')")
   existed=$(jq -cn --arg n "$local_part" '[["x:Account/query", {filter: {name: $n}}, "q"]]' | stalwart_api \
     | jq -r '.methodResponses[0][1].ids | length')
-  PASS=$ADMIN_EMAIL_PASSWORD jq -cn --arg n "$local_part" --arg d "$domain_id" '{"@type": "User", name: $n, domainId: $d,
-      credentials: {"0": {"@type": "Password", secret: env.PASS}},
-      aliases: {"0": {name: "postmaster", domainId: $d}, "1": {name: "abuse", domainId: $d}}}' \
+  PASS=$ADMIN_EMAIL_PASSWORD account_json "$local_part" "$domain_id" "${ADMIN_NAME:-}" \
     | ensure Account "$(jq -cn --arg n "$local_part" '{name: $n}')" >/dev/null
   [[ $existed == 0 ]] && USER_CREATED=1
   jq -cn --arg o "$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")" \
@@ -377,6 +399,9 @@ provision() {
     | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
   if [[ $TLS_MODE != internal ]]; then provision_acme "$domain_id"; fi
   provision_relay
+  if provision_tracer; then
+    { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || die "Stalwart ne redémarre pas"
+  fi
 }
 
 oauth_login_ok() {

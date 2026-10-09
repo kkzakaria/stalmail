@@ -30,6 +30,13 @@ t "email mal formé refusé" eq "$(validate_admin_email pas-un-email exemple.fr 
 t "origine sans :443" eq "$(webmail_origin mail.a.fr 443)" "https://mail.a.fr"
 t "origine avec port non standard" eq "$(webmail_origin mail.a.fr 8444)" "https://mail.a.fr:8444"
 
+# account_json (Review Focus : nom avec apostrophe, guillemets, accents)
+t "account_json : description si nom" eq "$(PASS=s account_json zoe b "Zoé O'Brien \"Z\"" | jq -r .description)" "Zoé O'Brien \"Z\""
+t "account_json : pas de description sans nom" eq "$(PASS=s account_json zoe b "" | jq -c 'has("description")')" "false"
+# shellcheck disable=SC2016 # le $ littéral est voulu
+t "account_json : secret lu dans PASS" eq "$(PASS='p$1' account_json zoe b "" | jq -r '.credentials["0"].secret')" 'p$1'
+t "account_json : alias postmaster et abuse" eq "$(PASS=s account_json zoe b "" | jq -c '[.aliases[].name]')" '["postmaster","abuse"]'
+
 # env_set / env_get (Review Focus : caractères spéciaux)
 tmpd=$(mktemp -d); f="$tmpd/.env"
 # shellcheck disable=SC2016
