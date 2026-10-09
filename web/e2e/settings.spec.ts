@@ -257,6 +257,30 @@ test.describe('mobile 390 px', () => {
     await expect(page.getByLabel('Adresse e-mail')).toBeVisible();
   });
 
+  test('téléphone : l’ouverture de la feuille ne fait pas bouger l’écran principal', async ({ page }) => {
+    const top = () => page.locator('.list-top').evaluate((el) => el.getBoundingClientRect().top);
+    const before = await top();
+    // Position de l'en-tête relevée à chaque image pendant l'animation de la feuille.
+    const drift = page.evaluate(
+      () =>
+        new Promise<number>((done) => {
+          const el = document.querySelector('.list-top')!;
+          const y0 = el.getBoundingClientRect().top;
+          let max = 0;
+          const t0 = performance.now();
+          const tick = () => {
+            max = Math.max(max, Math.abs(el.getBoundingClientRect().top - y0));
+            if (performance.now() - t0 < 600) requestAnimationFrame(tick);
+            else done(max);
+          };
+          requestAnimationFrame(tick);
+        }),
+    );
+    await page.getByRole('button', { name: 'Compte' }).click();
+    expect(await drift).toBe(0);
+    expect(await top()).toBe(before);
+  });
+
   test('téléphone : ouvrir les réglages met le focus sur la catégorie courante', async ({ page }) => {
     await page.getByRole('button', { name: 'Compte' }).click();
     await page.getByRole('dialog', { name: 'Menu du compte' }).getByRole('button', { name: 'Réglages' }).click();
