@@ -151,6 +151,25 @@ t "deliverability : clés Stalwart illisibles → avertissement, rc 0" bash -c '
   out=$(deliverability batch 2>&1); rc=$?
   (( rc == 0 )) && grep -q "clés de Stalwart illisibles" <<<"$out"'
 
+# deliverability : liste valide mais sans clé active (génération asynchrone) → info, pas d'alarme
+# shellcheck disable=SC2016
+t "deliverability : aucune clé active encore → info, pas « illisibles », rc 0" bash -c '
+  source ./install.sh; set +e
+  probe_port25() { echo ok; }; public_ip() { :; }; resolve_a() { :; }; resolve_ptr() { :; }
+  deliverability_report() { :; }; stalwart_api() { cat >/dev/null; echo "{\"methodResponses\":[[\"x:DkimSignature/get\",{\"list\":[]},\"g\"]]}"; }
+  MAIL_HOSTNAME=mail.a.fr MAIL_DOMAIN=a.fr RELAY_HOST=
+  out=$(deliverability batch 2>&1); rc=$?
+  (( rc == 0 )) && grep -q "en cours de génération" <<<"$out" && ! grep -q illisibles <<<"$out"'
+
+# configure_env : l'apostrophe du nom affiché devient typographique (Compose ne l'échappe pas)
+# shellcheck disable=SC2016
+t "configure_env : nom avec apostrophe → N’Guessan, rc 0" bash -c '
+  source ./install.sh; set +e
+  d=$(mktemp -d); cd "$d"; echo 0.1.3 >VERSION; ENV_FILE=$d/.env
+  MAIL_HOSTNAME=mail.a.fr MAIL_DOMAIN=a.fr ADMIN_EMAIL=k@a.fr ADMIN_NAME="Koffi N'"'"'Guessan"
+  configure_env </dev/null; rc=$?
+  (( rc == 0 )) && [[ $(env_get ADMIN_NAME) == "Koffi N"$'"'"'\u2019'"'"'"Guessan" ]]'
+
 # résolveurs et cert_expiry tolérants sous set -euo pipefail
 # shellcheck disable=SC2016
 t "resolve_ptr sans PTR : rc=0, vide" eq "$(ROOT=$ROOT bash -c 'set -euo pipefail; source "$ROOT/install.sh"; x=$(resolve_ptr 203.0.113.77); echo "rc=0 [$x]"' 2>&1)" "rc=0 []"

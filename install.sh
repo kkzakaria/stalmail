@@ -225,6 +225,8 @@ configure_env() {
   if [[ -z $ADMIN_NAME && -t 0 && -z $(env_get ADMIN_EMAIL_PASSWORD) ]]; then
     read -r -p "Nom affiché du premier utilisateur (ex. Marie Dupont, vide pour passer) : " ADMIN_NAME
   fi
+  # Compose refuse l'apostrophe ASCII dans une valeur : on la rend typographique.
+  ADMIN_NAME=${ADMIN_NAME//\'/’}
   env_set ADMIN_NAME "$ADMIN_NAME"
   set_default STALMAIL_VERSION "$(cat VERSION)"
   set_default WEBMAIL_PORT 443
@@ -397,11 +399,12 @@ provision() {
   jq -cn --arg o "$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")" \
       '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}}' \
     | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
-  if [[ $TLS_MODE != internal ]]; then provision_acme "$domain_id"; fi
-  provision_relay
+  # Tracer + redémarrage avant l'ACME : un restart couperait la demande Let's Encrypt en cours.
   if provision_tracer; then
     { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || die "Stalwart ne redémarre pas"
   fi
+  if [[ $TLS_MODE != internal ]]; then provision_acme "$domain_id"; fi
+  provision_relay
 }
 
 oauth_login_ok() {
@@ -532,9 +535,11 @@ deliverability() {
   info "Diagnostic de délivrabilité :"
   deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
   API_AUTH=${STALWART_ADMIN:-}
-  keys=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["selector", "stage", "publicKey"]}, "g"]]' | stalwart_api 2>/dev/null \
-    | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | "\(.selector)\t\(.publicKey)"' 2>/dev/null) || keys=""
-  if [[ -n $keys ]]; then dkim_dns_report "$MAIL_DOMAIN" <<<"$keys"; else warn "DKIM : clés de Stalwart illisibles (vérification DNS ignorée)"; fi
+  if keys=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["selector", "stage", "publicKey"]}, "g"]]' | stalwart_api 2>/dev/null \
+    | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | "\(.selector)\t\(.publicKey)"' 2>/dev/null); then
+    if [[ -n $keys ]]; then dkim_dns_report "$MAIL_DOMAIN" <<<"$keys"
+    else info "DKIM : clés en cours de génération par Stalwart — relancez ./install.sh status dans une minute"; fi
+  else warn "DKIM : clés de Stalwart illisibles (vérification DNS ignorée)"; fi
   if [[ $port25 == closed && -z $RELAY_HOST && $mode == interactive ]] && is_tty; then
     read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
     [[ -n $RELAY_HOST ]] || return 0
