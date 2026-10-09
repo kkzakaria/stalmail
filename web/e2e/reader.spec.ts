@@ -79,6 +79,8 @@ test.describe('mobile 390 px', () => {
     const nm = head.locator('.nm');
     const when = head.locator('.when');
     await expect(when).toHaveText(/^\d{2}:\d{2}$/, { useInnerText: true });
+    await expect(nm).toHaveCSS('overflow-x', 'hidden');
+    await expect(nm).toHaveCSS('text-overflow', 'ellipsis');
     expect(await nm.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true); // l'adresse déborde vraiment
     const [n, w] = [await nm.boundingBox(), await when.boundingBox()];
     expect(n!.x + n!.width).toBeLessThanOrEqual(w!.x);
