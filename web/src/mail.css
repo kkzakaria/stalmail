@@ -723,8 +723,7 @@ button { font-family: inherit; cursor: pointer; }
 .msg-head { display: flex; align-items: flex-start; gap: 12px; padding: 13px 16px; cursor: pointer; }
 .msg-head > .avatar, .msg-head > .msg-time, .msg-head > button { flex: none; }
 .msg-head .who { min-width: 0; flex: 1; }
-.msg-head .who .nm { font-size: 13.5px; font-weight: 600; }
-.msg-head .who .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-head .who .nm { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-head .when-short { display: none; }
 .msg-head .who .nm span { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 6px; }
 .msg-head .who .to { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
