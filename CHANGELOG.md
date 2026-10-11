@@ -5,7 +5,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
-## [0.1.3] - 2026-10-09
+## [0.1.3] - 2026-10-11
 
 Retours du premier essai en production.
 
