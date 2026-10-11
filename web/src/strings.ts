@@ -354,6 +354,7 @@ export const t = {
     downloadFailed: 'Téléchargement impossible.',
   },
   compose: {
+    recipientsPlaceholder: 'nom@exemple.fr, autre@exemple.fr',
     new: 'Nouveau message',
     dialog: 'Rédaction',
     to: 'À',

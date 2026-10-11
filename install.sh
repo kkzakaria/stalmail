@@ -153,7 +153,7 @@ deliverability_report() {
 
 # ---------- Environnement et Docker ----------
 
-ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PASSWORD WEBMAIL_PORT ADMIN_PORT
+ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PASSWORD ADMIN_NAME WEBMAIL_PORT ADMIN_PORT
   STALWART_API_PORT TLS_MODE ACME_DIRECTORY RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS
   STALWART_ADMIN STALWART_RECOVERY_ADMIN)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
@@ -220,6 +220,14 @@ configure_env() {
   ask ADMIN_EMAIL "Adresse du premier utilisateur" "moi@$MAIL_DOMAIN"
   err=$(validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN") || die "$err"
   for k in MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL; do env_set "$k" "${!k}"; done
+  # Nom affiché du premier utilisateur (From:) : facultatif, demandé une fois.
+  ADMIN_NAME=${ADMIN_NAME:-$(env_get ADMIN_NAME)}
+  if [[ -z $ADMIN_NAME && -t 0 && -z $(env_get ADMIN_EMAIL_PASSWORD) ]]; then
+    read -r -p "Nom affiché du premier utilisateur (ex. Marie Dupont, vide pour passer) : " ADMIN_NAME
+  fi
+  # Compose refuse l'apostrophe ASCII dans une valeur : on la rend typographique.
+  ADMIN_NAME=${ADMIN_NAME//\'/’}
+  env_set ADMIN_NAME "$ADMIN_NAME"
   set_default STALMAIL_VERSION "$(cat VERSION)"
   set_default WEBMAIL_PORT 443
   set_default ADMIN_PORT 8443
@@ -360,6 +368,24 @@ provision_acme() {
   fi
 }
 
+account_json() {
+  jq -cn --arg n "$1" --arg d "$2" --arg name "$3" '{"@type": "User", name: $n, domainId: $d,
+      credentials: {"0": {"@type": "Password", secret: env.PASS}},
+      aliases: {"0": {name: "postmaster", domainId: $d}, "1": {name: "abuse", domainId: $d}}}
+    + (if $name == "" then {} else {description: $name} end)'
+}
+
+# Journaux sur la sortie standard (docker compose logs) ; pris en compte au redémarrage de Stalwart.
+provision_tracer() {
+  local has
+  has=$(jq -cn '[["x:Tracer/get", {ids: null}, "g"]]' | stalwart_api \
+    | jq '[.methodResponses[0][1].list[] | select(.["@type"] == "Stdout")] | length') || die "lecture impossible : Tracer"
+  ((has == 0)) || return 1
+  jq -cn '[["x:Tracer/set", {create: {t: {"@type": "Stdout", enable: true, level: "info"}}}, "s"]]' \
+    | stalwart_api | jq -e '.methodResponses[0][1].created.t' >/dev/null || die "création impossible : Tracer"
+  info "  Journaux : sortie standard (docker compose logs stalwart)" >&2
+}
+
 provision() {
   local domain_id local_part=${ADMIN_EMAIL%@*} existed
   API_AUTH=$STALWART_ADMIN
@@ -367,14 +393,16 @@ provision() {
   domain_id=$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}' | ensure Domain "$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}')")
   existed=$(jq -cn --arg n "$local_part" '[["x:Account/query", {filter: {name: $n}}, "q"]]' | stalwart_api \
     | jq -r '.methodResponses[0][1].ids | length')
-  PASS=$ADMIN_EMAIL_PASSWORD jq -cn --arg n "$local_part" --arg d "$domain_id" '{"@type": "User", name: $n, domainId: $d,
-      credentials: {"0": {"@type": "Password", secret: env.PASS}},
-      aliases: {"0": {name: "postmaster", domainId: $d}, "1": {name: "abuse", domainId: $d}}}' \
+  PASS=$ADMIN_EMAIL_PASSWORD account_json "$local_part" "$domain_id" "${ADMIN_NAME:-}" \
     | ensure Account "$(jq -cn --arg n "$local_part" '{name: $n}')" >/dev/null
   [[ $existed == 0 ]] && USER_CREATED=1
   jq -cn --arg o "$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")" \
       '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}}' \
     | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
+  # Tracer + redémarrage avant l'ACME : un restart couperait la demande Let's Encrypt en cours.
+  if provision_tracer; then
+    { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || die "Stalwart ne redémarre pas"
+  fi
   if [[ $TLS_MODE != internal ]]; then provision_acme "$domain_id"; fi
   provision_relay
 }
@@ -464,22 +492,54 @@ print_summary() {
 }
 
 probe_port25() {
-  if timeout 5 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null; then echo ok; else echo closed; fi
+  local i
+  for i in 1 2 3; do
+    if timeout 5 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null; then echo ok; return; fi
+    ((i < 3)) && sleep 2
+  done
+  echo closed
 }
 public_ip() { curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; }
 resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $1 }'; }
 resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
 
+# TXT par DNS-over-HTTPS (curl seul ; dig absent des images minimales). Morceaux "…" "…" recollés.
+resolve_txt() {
+  local resp
+  resp=$(curl -fsS --max-time 5 "https://dns.google/resolve?name=$1&type=TXT" 2>/dev/null) || return 1 # injoignable ≠ absent
+  jq -r '.Answer[]? | select(.type == 16) | .data | gsub("\" \""; "") | ltrimstr("\"") | rtrimstr("\"")' <<<"$resp" 2>/dev/null || true
+}
+
+dkim_dns_report() {
+  local sel key txt re='(^|;)p=([^;]*)'
+  while IFS=$'\t' read -r sel key; do
+    txt=$(resolve_txt "$sel._domainkey.$1") || { warn "DKIM : vérification DNS impossible (résolveur injoignable)"; return 0; }
+    if [[ -z $txt ]]; then
+      warn "DKIM $sel : enregistrement absent du DNS ($sel._domainkey.$1) — publiez-le (voir « Enregistrements DNS » de ./install.sh)"
+    elif [[ ${txt//[[:space:]]/} =~ $re && ${BASH_REMATCH[2]} == "$key" ]]; then
+      info "✓ DKIM $sel publiée"
+    else
+      warn "DKIM $sel : la clé publiée dans le DNS ne correspond pas à celle de Stalwart"
+    fi
+  done
+}
+
 is_tty() { [[ -t 0 ]]; }
 
 deliverability() {
-  local mode=${1:-interactive} ip port25 ptr="" k
+  local mode=${1:-interactive} ip port25 ptr="" k keys
   ip=${PUBLIC_IP:-$(public_ip)}
   port25=$(probe_port25)
   [[ -z $ip ]] || ptr=$(resolve_ptr "$ip")
   info ""
   info "Diagnostic de délivrabilité :"
   deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
+  API_AUTH=${STALWART_ADMIN:-}
+  if keys=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["selector", "stage", "publicKey"]}, "g"]]' | stalwart_api 2>/dev/null \
+    | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | "\(.selector)\t\(.publicKey)"' 2>/dev/null); then
+    if [[ -n $keys ]]; then dkim_dns_report "$MAIL_DOMAIN" <<<"$keys"
+    else info "DKIM : clés en cours de génération par Stalwart — relancez ./install.sh status dans une minute"; fi
+  else warn "DKIM : clés de Stalwart illisibles (vérification DNS ignorée)"; fi
   if [[ $port25 == closed && -z $RELAY_HOST && $mode == interactive ]] && is_tty; then
     read -r -p "Hôte du relais SMTP (vide pour passer) : " RELAY_HOST
     [[ -n $RELAY_HOST ]] || return 0

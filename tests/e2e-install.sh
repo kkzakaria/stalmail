@@ -9,7 +9,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMPDIR=$(mktemp -d); export TMPDIR # privé : permet de vérifier qu'aucun fichier d'identifiants ne survit
 W=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=stalmail-e2e
-export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
+export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test ADMIN_NAME="Alice Martin" STALMAIL_ASSUME_YES=1
 cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR"; }
 trap cleanup EXIT
 
@@ -39,6 +39,19 @@ t "secret admin affiché une fois" test "$(grep -c '^Mot de passe (affiché une 
 t "compte alice avec alias abuse, postmaster" test "$(
   echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"],["x:Account/get",{"#ids":{"resultOf":"q","name":"x:Account/query","path":"/ids"},"properties":["aliases"]},"g"]]' \
     | api | jq -r '[.methodResponses[1][1].list[0].aliases[].name] | sort | join(",")')" = "abuse,postmaster"
+# Garde-fou : DNS géré à la main → Stalwart ne doit prévoir aucune rotation (sinon clé non publiée, DKIM cassé).
+# Les clés sont générées de façon asynchrone : attendre les deux avant de conclure.
+for _ in $(seq 30); do
+  dkim=$(printf '%s' '[["x:DkimSignature/get",{"ids":null,"properties":["stage","nextTransitionAt"]},"k"]]' | api \
+    | jq -r '[.methodResponses[0][1].list[] | select(.stage == "active" and .nextTransitionAt == null)] | length')
+  [[ $dkim == 2 ]] && break; sleep 1
+done
+t "DKIM : 2 clés actives, aucune rotation prévue" test "$dkim" = 2
+t "journaux : traceur Stdout" test "$(printf '%s' '[["x:Tracer/get",{"ids":null},"t"]]' | api \
+  | jq '[.methodResponses[0][1].list[] | select(.["@type"] == "Stdout")] | length')" = 1
+t "journaux : docker compose logs stalwart non vide" test -n "$(docker compose -p "$COMPOSE_PROJECT_NAME" logs --no-log-prefix stalwart 2>&1 | head -1)"
+t "nom affiché d'alice : description du compte" test "$(printf '%s' '[["x:Account/query",{"filter":{"name":"alice"}},"q"],["x:Account/get",{"#ids":{"resultOf":"q","name":"x:Account/query","path":"/ids"},"properties":["description"]},"g"]]' | api \
+  | jq -r '.methodResponses[1][1].list[0].description')" = "Alice Martin"
 t "client OAuth stalmail-web (origine https://localhost)" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
     | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
@@ -51,7 +64,9 @@ t "OAuth : authorization_endpoint sur le port de l'admin" \
   bash -c 'curl -sk https://localhost:8443/.well-known/oauth-authorization-server | jq -e '"'"'.authorization_endpoint | startswith("https://localhost:8443/")'"'"' >/dev/null'
 
 # --- Idempotence (Review Focus) ---
+started=$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalwart)")
 run out-rerun.txt ./install.sh
+t "relance : Stalwart pas redémarré (traceur déjà présent)" test "$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalwart)")" = "$started"
 t "2e passage : aucun secret réaffiché" test "$(grep -c 'affiché une seule fois' out-rerun.txt)" = 0
 t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
 t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
@@ -142,7 +157,7 @@ make_tag() {
   sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [$v] - 2026-10-02\n### Migration\n- Test e2e./" CHANGELOG.md
   if (($#)); then sed -i -E "$@" docker-compose.yml; fi
   git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : $v"
-  git tag "v$v"
+  git -c tag.gpgSign=false tag "v$v"
   git checkout -q "$head"
 }
 webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalmail-web)"; }

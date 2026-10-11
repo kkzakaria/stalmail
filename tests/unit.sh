@@ -30,6 +30,13 @@ t "email mal formé refusé" eq "$(validate_admin_email pas-un-email exemple.fr 
 t "origine sans :443" eq "$(webmail_origin mail.a.fr 443)" "https://mail.a.fr"
 t "origine avec port non standard" eq "$(webmail_origin mail.a.fr 8444)" "https://mail.a.fr:8444"
 
+# account_json (Review Focus : nom avec apostrophe, guillemets, accents)
+t "account_json : description si nom" eq "$(PASS=s account_json zoe b "Zoé O'Brien \"Z\"" | jq -r .description)" "Zoé O'Brien \"Z\""
+t "account_json : pas de description sans nom" eq "$(PASS=s account_json zoe b "" | jq -c 'has("description")')" "false"
+# shellcheck disable=SC2016 # le $ littéral est voulu
+t "account_json : secret lu dans PASS" eq "$(PASS='p$1' account_json zoe b "" | jq -r '.credentials["0"].secret')" 'p$1'
+t "account_json : alias postmaster et abuse" eq "$(PASS=s account_json zoe b "" | jq -c '[.aliases[].name]')" '["postmaster","abuse"]'
+
 # env_set / env_get (Review Focus : caractères spéciaux)
 tmpd=$(mktemp -d); f="$tmpd/.env"
 # shellcheck disable=SC2016
@@ -108,6 +115,61 @@ t "PTR absent signalé" bash -c 'grep -q "reverse DNS" <<<"$1"' _ "$out"
 out=$(deliverability_report closed "" "" "" mail.a.fr 2>&1)
 # shellcheck disable=SC2016
 t "message PTR avec l'IP publique fallback" bash -c 'grep -F "PTR) de l" <<<"$1" | grep -F "IP publique est" >/dev/null && ! grep -E "l\\\\" <<<"$1"' _ "$out"
+
+# probe_port25 : un échec passager n'est pas un blocage
+n=0; timeout() { n=$((n + 1)); ((n >= 2)); }; sleep() { :; }
+t "probe_port25 : réussit au 2e essai" eq "$(probe_port25)" "ok"
+n=0; timeout() { n=$((n + 1)); return 1; }
+t "probe_port25 : 3 échecs → closed" eq "$(probe_port25)" "closed"
+unset -f timeout sleep
+
+# dkim_dns_report (TXT découpé, DNS injoignable)
+real_resolve_txt=$(declare -f resolve_txt)
+resolve_txt() { case $1 in a._domainkey.ex.fr) echo 'v=DKIM1; k=rsa; p=AAA' ;; b._domainkey.ex.fr) echo 'v=DKIM1; k=ed25519; p=OLD' ;; d._domainkey.ex.fr) echo 'v=DKIM1; p=DDDX' ;; esac; }
+out=$(printf 'a\tAAA\nb\tNEW\nc\tCCC\nd\tDDD\n' | dkim_dns_report ex.fr 2>&1)
+t "dkim : clé publiée" grep -q '^✓ DKIM a publiée' <<<"$out"
+t "dkim : clé différente signalée" grep -q 'DKIM b : .*ne correspond pas' <<<"$out"
+t "dkim : clé absente signalée" grep -q 'DKIM c : .*absent' <<<"$out"
+t "dkim : clé publiée plus longue → différente" grep -q 'DKIM d : .*ne correspond pas' <<<"$out"
+eval "$real_resolve_txt" # restaure la vraie fonction
+# shellcheck disable=SC2317
+t "resolve_txt recolle un TXT découpé" eq "$(curl() { echo '{"Answer":[{"type":16,"data":"\"v=DKIM1; p=AB\" \"CD\""}]}'; }; resolve_txt x)" 'v=DKIM1; p=ABCD'
+# shellcheck disable=SC2317
+t "resolve_txt : résolveur injoignable → rc 1" bash -c 'source ./install.sh; curl() { return 7; }; ! resolve_txt x'
+# shellcheck disable=SC2317
+t "resolve_txt : réponse sans TXT → vide, rc 0" eq "$(curl() { echo '{"Status":0}'; }; resolve_txt x; echo "rc=$?")" 'rc=0'
+resolve_txt() { return 1; }
+out=$(printf 'a\tAAA\nb\tBBB\n' | dkim_dns_report ex.fr 2>&1)
+t "dkim : résolveur injoignable → un seul avertissement" eq "$(grep -c . <<<"$out")$(grep -c 'vérification DNS impossible' <<<"$out")" "11"
+eval "$real_resolve_txt"
+# deliverability : liste de clés illisible signalée, sans échec
+# shellcheck disable=SC2016
+t "deliverability : clés Stalwart illisibles → avertissement, rc 0" bash -c '
+  source ./install.sh; set +e
+  probe_port25() { echo ok; }; public_ip() { :; }; resolve_a() { :; }; resolve_ptr() { :; }
+  deliverability_report() { :; }; stalwart_api() { cat >/dev/null; return 1; }
+  MAIL_HOSTNAME=mail.a.fr MAIL_DOMAIN=a.fr RELAY_HOST=
+  out=$(deliverability batch 2>&1); rc=$?
+  (( rc == 0 )) && grep -q "clés de Stalwart illisibles" <<<"$out"'
+
+# deliverability : liste valide mais sans clé active (génération asynchrone) → info, pas d'alarme
+# shellcheck disable=SC2016
+t "deliverability : aucune clé active encore → info, pas « illisibles », rc 0" bash -c '
+  source ./install.sh; set +e
+  probe_port25() { echo ok; }; public_ip() { :; }; resolve_a() { :; }; resolve_ptr() { :; }
+  deliverability_report() { :; }; stalwart_api() { cat >/dev/null; echo "{\"methodResponses\":[[\"x:DkimSignature/get\",{\"list\":[]},\"g\"]]}"; }
+  MAIL_HOSTNAME=mail.a.fr MAIL_DOMAIN=a.fr RELAY_HOST=
+  out=$(deliverability batch 2>&1); rc=$?
+  (( rc == 0 )) && grep -q "en cours de génération" <<<"$out" && ! grep -q illisibles <<<"$out"'
+
+# configure_env : l'apostrophe du nom affiché devient typographique (Compose ne l'échappe pas)
+# shellcheck disable=SC2016
+t "configure_env : nom avec apostrophe → N’Guessan, rc 0" bash -c '
+  source ./install.sh; set +e
+  d=$(mktemp -d); cd "$d"; echo 0.1.3 >VERSION; ENV_FILE=$d/.env
+  MAIL_HOSTNAME=mail.a.fr MAIL_DOMAIN=a.fr ADMIN_EMAIL=k@a.fr ADMIN_NAME="Koffi N'"'"'Guessan"
+  configure_env </dev/null; rc=$?
+  (( rc == 0 )) && [[ $(env_get ADMIN_NAME) == "Koffi N"$'"'"'\u2019'"'"'"Guessan" ]]'
 
 # résolveurs et cert_expiry tolérants sous set -euo pipefail
 # shellcheck disable=SC2016

@@ -5,6 +5,22 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-10-11
+
+Retours du premier essai en production.
+
+### Corrigé
+- DKIM : `./install.sh status` signale une clé absente du DNS ou différente de celle de Stalwart (et prévient quand la vérification DNS est impossible).
+- Journaux de Stalwart visibles avec `docker compose logs stalwart` (connexions, remises, SPF, DKIM, DMARC).
+- Nom affiché du premier utilisateur demandé à l'installation (`ADMIN_NAME` en mode non interactif) : les messages ne partent plus avec l'adresse seule.
+- Port 25 sortant : trois essais avant de conclure à un blocage.
+- Compositeur : le champ des destinataires indique qu'on peut saisir plusieurs adresses.
+- Téléphone : en-tête de message lisible (nom tronqué, date courte) ; l'ouverture d'une feuille par le bas ne fait plus sauter l'écran.
+
+### Migration
+- Après `./install.sh upgrade 0.1.3`, relancez `./install.sh` une fois. Il active les journaux. Stalwart redémarre quelques secondes.
+- Le nom affiché d'un compte existant se règle dans Réglages → Profil.
+
 ## [0.1.2] - 2026-10-08
 
 ### Corrigé

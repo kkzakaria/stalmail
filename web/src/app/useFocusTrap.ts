@@ -11,7 +11,8 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, onClose: () => 
     if (!el) return;
     const back = document.activeElement as HTMLElement | null;
     const items = () => [...el.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    (items()[0] ?? el).focus();
+    // preventScroll : une feuille qui monte part de sous l'écran ; sans lui, le navigateur fait défiler le cadre pour l'atteindre.
+    (items()[0] ?? el).focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -33,7 +34,7 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, onClose: () => 
     el.addEventListener('keydown', onKey);
     return () => {
       el.removeEventListener('keydown', onKey);
-      back?.focus?.();
+      back?.focus?.({ preventScroll: true });
     };
   }, [ref]);
 }

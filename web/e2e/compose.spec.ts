@@ -106,3 +106,25 @@ test('destinataire non valide, puis un seul éditeur à la fois', async ({ page 
   await expect(page.getByRole('status').getByText('Un message est déjà en cours de rédaction')).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Rédaction' })).toHaveCount(1);
 });
+
+test('plusieurs destinataires : le champ l’indique, les deux reçoivent le message', async ({ page }) => {
+  await start(page, '0');
+  await page.getByRole('button', { name: 'Nouveau message' }).first().click();
+  const c = page.getByRole('dialog', { name: 'Rédaction' });
+  const to = c.getByLabel('À', { exact: true });
+  await expect(to).toHaveAttribute('placeholder', /,/);
+  const subject = `deux destinataires ${Date.now()}`;
+  await to.fill(`${alice()}, Alice Deux <${alice()}>`);
+  await c.getByLabel('Objet').fill(subject);
+  await c.getByRole('button', { name: 'Envoyer' }).click();
+  await expect(page.getByRole('status').getByText('Message envoyé')).toBeVisible();
+  await expect
+    .poll(async () => {
+      const r = await jmap([
+        ['Email/query', { filter: { subject } }, 'q'],
+        ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['to'] }, 'g'],
+      ]);
+      return r[1][1].list[0]?.to?.length;
+    })
+    .toBe(2);
+});
