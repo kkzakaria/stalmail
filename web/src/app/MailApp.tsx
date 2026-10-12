@@ -330,6 +330,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       await store.deleteLabel(label.id);
       setColors((c) => removeLabelColor(c, label.id, colorScope));
       show(t.settings.labelDeleted(label.name));
+      if (route.name === 'label' && route.id === label.id) navigate({ name: 'folder', folder: 'inbox' }, { replace: true });
     } catch (e) {
       if (e instanceof JmapError && e.type === 'mailboxHasChild') show(t.settings.labelHasChildren);
       else if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
@@ -449,6 +450,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
           }}
           onClose={() => setNavOpen(false)}
           onCreateLabel={(n, c) => void createLabel(n, c, [])}
+          onDeleteLabel={(label) => setConfirm({ kind: 'label', label })}
           onLogout={() => setConfirm({ kind: 'logout' })}
           onCompose={() => {
             setNavOpen(false);

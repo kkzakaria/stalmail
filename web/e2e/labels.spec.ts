@@ -127,3 +127,18 @@ test('barre latérale : « + » crée une étiquette sans quitter la boîte', as
   const boxes = (await jmap([['Mailbox/get', { ids: null, properties: ['name'] }, 'm']]))[0][1].list as { name: string }[];
   expect(boxes.some((b) => b.name === name)).toBe(true);
 });
+
+test('barre latérale : clic droit sur une étiquette → supprimer, après confirmation', async ({ page }) => {
+  const name = `Clic droit ${Date.now()}`;
+  await jmap([['Mailbox/set', { create: { l: { name, isSubscribed: true } } }, 's']]);
+  const section = page.getByRole('navigation', { name: 'Étiquettes' });
+  const more = section.getByRole('button', { name: /de plus$/ });
+  await expect(section.getByRole('button', { name }).or(more)).toBeVisible({ timeout: 15_000 });
+  if (await more.count()) await more.click();
+  await section.getByRole('button', { name }).click({ button: 'right' });
+  await page.getByRole('dialog').getByRole('button', { name: `Supprimer « ${name} »` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
+  await expect(section.getByRole('button', { name })).toHaveCount(0);
+  const boxes = (await jmap([['Mailbox/get', { ids: null, properties: ['name'] }, 'm']]))[0][1].list as { name: string }[];
+  expect(boxes.some((b) => b.name === name)).toBe(false);
+});
