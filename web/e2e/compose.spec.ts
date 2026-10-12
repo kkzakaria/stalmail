@@ -38,7 +38,7 @@ test('annuler pendant le délai : rien n’est envoyé, le brouillon revient dan
   // sendAt = envoi + délai (10 s) : 5 s d'avance écarte les envois immédiats des autres scénarios.
   const t0 = new Date(Date.now() + 5000).toISOString();
   await c.getByRole('button', { name: 'Envoyer' }).click();
-  await expect(page.getByRole('status').getByText('Message programmé — envoi dans 10 s')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Message envoyé')).toBeVisible();
   await page.getByRole('status').getByRole('button', { name: 'Annuler' }).click();
   await expect(page.getByRole('dialog', { name: 'Rédaction' }).getByLabel('Objet')).toHaveValue(subject);
   // La soumission est annulée côté serveur (undoStatus « canceled ») : plus besoin d'attendre la fin du délai.

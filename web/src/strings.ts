@@ -405,7 +405,6 @@ export const t = {
     invalid: (list: string) => `Adresse non valide : ${list}`,
     noRecipient: 'Ajoutez au moins un destinataire.',
     sent: 'Message envoyé',
-    sending: (s: number) => `Message programmé — envoi dans ${s} s`,
     otherAccount: 'Impossible d’annuler : vous avez changé de compte.',
     tooLate: 'Trop tard : le message est déjà parti.',
     failed: 'L’envoi a échoué. Le brouillon est conservé.',
