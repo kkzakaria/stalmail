@@ -448,6 +448,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             navigate(r);
           }}
           onClose={() => setNavOpen(false)}
+          onCreateLabel={(n, c) => void createLabel(n, c, [])}
           onLogout={() => setConfirm({ kind: 'logout' })}
           onCompose={() => {
             setNavOpen(false);

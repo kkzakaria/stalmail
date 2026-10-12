@@ -4,21 +4,47 @@ import { t } from '../strings';
 import { PALETTE, type Label } from './bits';
 import { Icon } from './icons';
 
-export function LabelMenu({ labels, active, onToggle, onCreate }: { labels: Label[]; active: string[]; onToggle: (id: string, on: boolean) => void; onCreate: (name: string, color: string) => void }) {
-  const [creating, setCreating] = useState(false);
+// Formulaire de création : nom et couleur. Échap ou « Annuler » appellent onCancel.
+export function LabelCreate({ onCreate, onCancel }: { onCreate: (name: string, color: string) => void; onCancel: () => void }) {
   const [name, setName] = useState('');
   const [color, setColor] = useState(PALETTE[0]);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (creating) input.current?.focus();
-  }, [creating]);
+  useEffect(() => input.current?.focus(), []);
   const submit = () => {
     const n = name.trim();
-    if (!n) return;
-    onCreate(n, color);
-    setName('');
-    setCreating(false);
+    if (n) onCreate(n, color);
   };
+  return (
+    <div className="label-create">
+      <input
+        ref={input}
+        value={name}
+        aria-label={t.labels.name}
+        placeholder={t.labels.name}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') submit();
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            onCancel();
+          }
+        }}
+      />
+      <div className="swatches">
+        {PALETTE.map((c) => (
+          <button key={c} type="button" className={'sw' + (color === c ? ' on' : '')} style={{ background: c }} aria-label={t.labels.color(c)} title={t.labels.color(c)} aria-pressed={color === c} onClick={() => setColor(c)} />
+        ))}
+      </div>
+      <div className="lc-foot">
+        <button type="button" className="btn-primary lc-create" disabled={!name.trim()} onClick={submit}>{t.labels.createBtn}</button>
+        <button type="button" className="icon-btn sm" onClick={onCancel}>{t.labels.cancel}</button>
+      </div>
+    </div>
+  );
+}
+
+export function LabelMenu({ labels, active, onToggle, onCreate }: { labels: Label[]; active: string[]; onToggle: (id: string, on: boolean) => void; onCreate: (name: string, color: string) => void }) {
+  const [creating, setCreating] = useState(false);
   return (
     <div className="label-menu" onClick={(e) => e.stopPropagation()}>
       <div className="label-list scroll">
@@ -35,31 +61,13 @@ export function LabelMenu({ labels, active, onToggle, onCreate }: { labels: Labe
       </div>
       <div className="um-sep" />
       {creating ? (
-        <div className="label-create">
-          <input
-            ref={input}
-            value={name}
-            aria-label={t.labels.name}
-            placeholder={t.labels.name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') submit();
-              if (e.key === 'Escape') {
-                e.stopPropagation();
-                setCreating(false);
-              }
-            }}
-          />
-          <div className="swatches">
-            {PALETTE.map((c) => (
-              <button key={c} type="button" className={'sw' + (color === c ? ' on' : '')} style={{ background: c }} aria-label={t.labels.color(c)} title={t.labels.color(c)} aria-pressed={color === c} onClick={() => setColor(c)} />
-            ))}
-          </div>
-          <div className="lc-foot">
-            <button type="button" className="btn-primary lc-create" disabled={!name.trim()} onClick={submit}>{t.labels.createBtn}</button>
-            <button type="button" className="icon-btn sm" onClick={() => { setCreating(false); setName(''); }}>{t.labels.cancel}</button>
-          </div>
-        </div>
+        <LabelCreate
+          onCreate={(n, c) => {
+            onCreate(n, c);
+            setCreating(false);
+          }}
+          onCancel={() => setCreating(false)}
+        />
       ) : (
         <button type="button" className="pop-item create" onClick={() => setCreating(true)}>
           <Icon name="plus" size={16} className="ico" /> {t.labels.create}

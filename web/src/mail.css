@@ -268,8 +268,9 @@ button { font-family: inherit; cursor: pointer; }
   color: var(--faint); font-weight: 700;
   padding: 4px 10px; display: flex; justify-content: space-between; align-items: center;
 }
-.nav-section > .label .add { opacity: 0; cursor: pointer; color: var(--muted); transition: opacity .12s; }
-.nav-section:hover > .label .add { opacity: 1; }
+.nav-section > .label .add { opacity: 0; cursor: pointer; color: var(--muted); transition: opacity .12s; background: none; border: none; padding: 2px; border-radius: 5px; display: grid; place-items: center; }
+.nav-section:hover > .label .add, .nav-section > .label .add:focus-visible, .nav-section > .label .add[aria-expanded="true"] { opacity: 1; }
+.nav-section > .label .add:hover { color: var(--accent); background: var(--accent-soft); }
 
 .nav-item {
   width: 100%;

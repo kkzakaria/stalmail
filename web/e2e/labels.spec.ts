@@ -20,7 +20,7 @@ test('étiqueter un fil de deux messages : les deux emails reçoivent l’étiqu
   await expect(r).toContainText('· 2', { timeout: 20_000 });
   await r.click();
   await page.getByRole('button', { name: 'Ajouter une étiquette' }).click();
-  await page.getByRole('button', { name: 'Nouvelle étiquette' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Nouvelle étiquette' }).click();
   await page.getByLabel('Nom de l’étiquette').fill(name);
   await page.getByRole('button', { name: 'Créer' }).click();
   await expect(page.getByRole('navigation', { name: 'Étiquettes' }).getByRole('button', { name })).toBeVisible();
@@ -111,4 +111,19 @@ test('réglages → étiquettes : renommer, puis supprimer sans perdre le messag
   const archive = (await roleId('archive'))!;
   await expect.poll(async () => (await emailsBySubject(subject)).map((e) => e.mailboxIds)).toEqual([{ [archive]: true }]);
   expect((await jmap([['Mailbox/get', { ids: [labelId] }, 'g']]))[0][1].notFound).toEqual([labelId]);
+});
+
+test('barre latérale : « + » crée une étiquette sans quitter la boîte', async ({ page }) => {
+  const name = `Barre ${Date.now()}`;
+  const section = page.getByRole('navigation', { name: 'Étiquettes' });
+  await section.hover();
+  await section.getByRole('button', { name: 'Nouvelle étiquette' }).click();
+  await page.getByRole('dialog', { name: 'Nouvelle étiquette' }).getByLabel('Nom de l’étiquette').fill(name);
+  await page.getByRole('dialog', { name: 'Nouvelle étiquette' }).getByRole('button', { name: 'Créer' }).click();
+  const more = section.getByRole('button', { name: /de plus$/ }); // plus de 5 étiquettes : liste repliée
+  if (await more.count()) await more.click();
+  await expect(section.getByRole('button', { name })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Boîte de réception' })).toBeVisible();
+  const boxes = (await jmap([['Mailbox/get', { ids: null, properties: ['name'] }, 'm']]))[0][1].list as { name: string }[];
+  expect(boxes.some((b) => b.name === name)).toBe(true);
 });

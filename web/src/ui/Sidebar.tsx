@@ -8,7 +8,8 @@ import type { Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import { Avatar, colorFor, type Label } from './bits';
 import { Icon } from './icons';
-import { Sheet } from './Popover';
+import { LabelCreate } from './LabelMenu';
+import { below, Popover, Sheet, type Point } from './Popover';
 
 const ICONS: Record<Folder, string> = { inbox: 'inbox', starred: 'star', sent: 'send', drafts: 'draft', archive: 'archive', junk: 'spam', trash: 'trash' };
 const NAV_LABELS_MAX = 5;
@@ -125,7 +126,7 @@ function NavLabels({ labels, active, onPick }: { labels: Label[]; active: string
   );
 }
 
-export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose, sheet, onCloseSheet }: {
+export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose, onCreateLabel, sheet, onCloseSheet }: {
   user: User;
   accounts: JmapAccount[];
   accountId: string;
@@ -141,10 +142,12 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
   onClose: () => void;
   onLogout: () => void;
   onCompose: () => void;
+  onCreateLabel: (name: string, color: string) => void;
   sheet: boolean; // téléphone : menu du compte en feuille, ouvert par l'avatar de la liste
   onCloseSheet: () => void;
 }) {
   const [menu, setMenu] = useState(false);
+  const [createAt, setCreateAt] = useState<Point | null>(null);
   const close = () => {
     setMenu(false);
     onCloseSheet();
@@ -211,11 +214,25 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
               );
             })}
           </nav>
-          {labels.length > 0 && (
-            <nav className="nav-section" aria-label={t.nav.labels}>
-              <div className="label">{t.nav.labels}</div>
-              <NavLabels labels={labels} active={label} onPick={(id) => onNavigate({ name: 'label', id })} />
-            </nav>
+          <nav className="nav-section" aria-label={t.nav.labels}>
+            <div className="label">
+              {t.nav.labels}
+              <button type="button" className="add" aria-label={t.labels.create} title={t.labels.create} aria-haspopup="dialog" aria-expanded={!!createAt} onClick={(e) => setCreateAt(createAt ? null : below(e.currentTarget, 234, 'right'))}>
+                <Icon name="plus" size={14} />
+              </button>
+            </div>
+            <NavLabels labels={labels} active={label} onPick={(id) => onNavigate({ name: 'label', id })} />
+          </nav>
+          {createAt && (
+            <Popover at={createAt} title={t.labels.create} width={234} onClose={() => setCreateAt(null)}>
+              <LabelCreate
+                onCreate={(n, c) => {
+                  setCreateAt(null);
+                  onCreateLabel(n, c);
+                }}
+                onCancel={() => setCreateAt(null)}
+              />
+            </Popover>
           )}
         </div>
       </aside>
