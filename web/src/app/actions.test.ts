@@ -6,7 +6,7 @@ describe('actions selon le dossier (écart n° 6)', () => {
     expect(viewActions({ name: 'folder', folder: 'inbox' })).toMatchObject({ primary: { a: { type: 'archive' } }, del: { a: { type: 'trash' } }, spam: { a: { type: 'spam' } } }));
   it('archivés, indésirables, corbeille : retour à la réception ; corbeille : suppression définitive', () => {
     expect(viewActions({ name: 'folder', folder: 'archive' }).primary).toMatchObject({ a: { type: 'inbox' }, label: 'Déplacer vers la réception' });
-    expect(viewActions({ name: 'folder', folder: 'junk' })).toMatchObject({ primary: { label: 'Ce n’est pas un spam' }, spam: null });
+    expect(viewActions({ name: 'folder', folder: 'junk' })).toMatchObject({ primary: { label: 'Non-spam' }, spam: null });
     expect(viewActions({ name: 'folder', folder: 'trash' })).toMatchObject({ primary: { label: 'Restaurer' }, del: { a: { type: 'destroy' } }, spam: null });
   });
   it('grille par dossier : favori, épingle et étiquettes seulement là où on garde le message', () => {

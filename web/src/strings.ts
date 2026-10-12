@@ -263,7 +263,7 @@ export const t = {
     archive: 'Archiver',
     toInbox: 'Déplacer vers la réception',
     restore: 'Restaurer',
-    notSpam: 'Ce n’est pas un spam',
+    notSpam: 'Non-spam',
     trash: 'Supprimer',
     destroy: 'Supprimer définitivement',
     destroyDraft: 'Supprimer le brouillon',
