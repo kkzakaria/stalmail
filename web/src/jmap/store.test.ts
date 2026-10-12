@@ -402,6 +402,13 @@ describe('store', () => {
     expect(s.getState().list!.items).toEqual([]);
   });
 
+  it('supprimer définitivement : seulement les emails du dossier affiché, pas le reste du fil', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { in: true } }), item(2, { threadId: 't1', mailboxIds: { tr: true } })]);
+    const s = await ready(srv, folder('trash'));
+    await s.act({ type: 'destroy' }, ['t1']);
+    expect(srv.calls('Email/set')[0].args).toEqual({ destroy: ['e2'] });
+  });
+
   it('cannotCalculateChanges : boîtes et liste rechargées', async () => {
     const srv = fakeServer([item(1)]);
     const s = await ready(srv);

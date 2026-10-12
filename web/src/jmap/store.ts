@@ -238,7 +238,13 @@ export function createStore(client: Pick<Client, 'request'>) {
     optimistic(a, threadIds, leads);
     try {
       if (a.type === 'destroy') {
-        setResult(await client.request([['Email/set', { destroy: emailIds }, 'd']]), 'd');
+        // Seulement les emails du dossier affiché : un brouillon de réponse ne détruit pas le message reçu du même fil.
+        const view = before.list?.params.view;
+        const r = await client.request([['Email/get', { ids: emailIds, properties: ['mailboxIds', 'keywords'] }, 'g']]);
+        const doomed = view ? result<{ list: EmailState[] }>(r, 'g').list.filter((e) => inView(e, view, roles())).map((e) => e.id) : [];
+        if (!doomed.length) return null;
+        if (g !== gen) throw new JmapError('accountChanged');
+        setResult(await client.request([['Email/set', { destroy: doomed }, 'd']]), 'd');
         return null;
       }
       if (a.type === 'archive' || (a.type === 'label' && !a.on)) await ensureArchive();
