@@ -285,9 +285,11 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
         <button type="button" className="icon-btn sm" aria-label={t.reader.back} onClick={onBack}>
           <Icon name="chevLeft" size={18} />
         </button>
-        <button type="button" className="icon-btn sm act-pos" aria-label={acts.primary.label} onClick={() => onAct(acts.primary.a, ids)}>
-          <Icon name={acts.primary.icon} size={17} />
-        </button>
+        {acts.primary && (
+          <button type="button" className="icon-btn sm act-pos" aria-label={acts.primary.label} onClick={() => onAct(acts.primary!.a, ids)}>
+            <Icon name={acts.primary.icon} size={17} />
+          </button>
+        )}
         <button type="button" className="icon-btn sm act-danger" aria-label={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
           <Icon name="trash2" size={17} />
         </button>
@@ -297,12 +299,14 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
           </button>
         )}
         <span className="sp" />
+        {acts.organize && <>
         <button type="button" className={'icon-btn sm act-pin' + (pinned ? ' on' : '')} aria-label={pinned ? t.act.unpin : t.act.pin} aria-pressed={pinned} onClick={() => onAct({ type: 'pin', on: !pinned }, ids)}>
           <Icon name={pinned ? 'pinOff' : 'pin'} size={17} />
         </button>
         <button type="button" className={'icon-btn sm act-star' + (flagged ? ' on' : '')} aria-label={flagged ? t.act.unstar : t.act.star} aria-pressed={flagged} onClick={() => onAct({ type: 'flag', on: !flagged }, ids)}>
           <Icon name={flagged ? 'star-fill' : 'star'} size={17} />
         </button>
+        </>}
         <button ref={moreBtn} type="button" className={'icon-btn sm' + (menu ? ' on-soft' : '')} aria-label={t.reader.more} aria-haspopup="dialog" aria-expanded={!!menu} onClick={() => setMenu(menu ? null : below(moreBtn.current!, 240, 'right'))}>
           <Icon name="moreV" size={17} />
         </button>
@@ -325,10 +329,12 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
               <div className="thread-head">
                 <h1 className="thread-subject">{last.subject || t.list.noSubject}</h1>
                 <div className="thread-meta">
-                  {tags.map((l) => <Tag key={l.id} label={l} onRemove={(id) => onAct({ type: 'label', id, on: false }, ids)} />)}
-                  <button type="button" className="add-label" aria-haspopup="dialog" aria-expanded={!!labelAt} onClick={(e) => setLabelAt(labelAt ? null : below(e.currentTarget, 234))}>
-                    <Icon name="tag" size={13} /> {tags.length ? t.reader.label : t.reader.addLabel}
-                  </button>
+                  {tags.map((l) => <Tag key={l.id} label={l} onRemove={acts.organize ? (id) => onAct({ type: 'label', id, on: false }, ids) : undefined} />)}
+                  {acts.organize && (
+                    <button type="button" className="add-label" aria-haspopup="dialog" aria-expanded={!!labelAt} onClick={(e) => setLabelAt(labelAt ? null : below(e.currentTarget, 234))}>
+                      <Icon name="tag" size={13} /> {tags.length ? t.reader.label : t.reader.addLabel}
+                    </button>
+                  )}
                   <span className="thread-n">{t.reader.count(emails.length)}</span>
                 </div>
               </div>

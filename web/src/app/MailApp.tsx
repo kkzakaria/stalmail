@@ -397,14 +397,14 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     }),
     archive: () => {
       const id = !mode && current();
-      if (id) onAct(acts.primary.a, [id]);
+      if (id && acts.primary) onAct(acts.primary.a, [id]);
     },
     trash: () => {
       const id = !mode && current();
       if (id) onAct(acts.del.a, [id]);
     },
     star: () => {
-      const id = !mode && current();
+      const id = !mode && acts.organize && current();
       if (!id) return;
       const row = items.find((i) => i.threadId === id);
       const flagged = row ? !!row.keywords.$flagged : !!s.thread?.emails.some((e) => e.keywords.$flagged);

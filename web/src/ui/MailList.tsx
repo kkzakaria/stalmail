@@ -65,7 +65,7 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
   const ids = [item.threadId];
   const sw = useSwipe({
     enabled: touch,
-    onRight: () => onAct(acts.primary.a, ids),
+    onRight: acts.primary ? () => onAct(acts.primary!.a, ids) : null,
     onLeft: () => onAct(acts.del.a, ids),
     onLongPress: (x, y) => onMenu(item.threadId, { x, y }),
   });
@@ -110,10 +110,10 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
     >
       {touch && (
         <>
-          <div className={'row-swipe-bg arch' + (sw.dx > 0 ? ' live' : '') + (sw.dx > SWIPE_TRIGGER ? ' armed' : '')} aria-hidden="true">
+          {acts.primary && <div className={'row-swipe-bg arch' + (sw.dx > 0 ? ' live' : '') + (sw.dx > SWIPE_TRIGGER ? ' armed' : '')} aria-hidden="true">
             <Icon name={acts.primary.icon} size={19} />
             <span>{acts.primary.label}</span>
-          </div>
+          </div>}
           <div className={'row-swipe-bg del' + (sw.dx < 0 ? ' live' : '') + (sw.dx < -SWIPE_TRIGGER ? ' armed' : '')} aria-hidden="true">
             <span>{acts.del.label}</span>
             <Icon name="trash2" size={19} />
@@ -146,23 +146,31 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
           )}
         </div>
         <div className="row-right">
-          <button type="button" tabIndex={-1} className={'star-btn' + (flagged ? ' on' : '')} aria-label={flagged ? t.act.unstar : t.act.star} aria-pressed={flagged} onClick={stop(() => onAct({ type: 'flag', on: !flagged }, ids))}>
-            <Icon name={flagged ? 'star-fill' : 'star'} size={17} />
-          </button>
+          {acts.organize && (
+            <button type="button" tabIndex={-1} className={'star-btn' + (flagged ? ' on' : '')} aria-label={flagged ? t.act.unstar : t.act.star} aria-pressed={flagged} onClick={stop(() => onAct({ type: 'flag', on: !flagged }, ids))}>
+              <Icon name={flagged ? 'star-fill' : 'star'} size={17} />
+            </button>
+          )}
           {pinned && <span className="row-pin" role="img" aria-label={t.list.pinnedIcon}><Icon name="pin" size={16} /></span>}
           {item.hasAttachment && <span className="row-clip" role="img" aria-label={t.list.attachment}><Icon name="paperclip" size={16} /></span>}
           <span className="row-time">{listDate(item.receivedAt)}</span>
         </div>
         <div className="row-actions" onClick={(e) => e.stopPropagation()}>
-          <button type="button" tabIndex={-1} className={'mini-btn' + (pinned ? ' on' : '')} aria-label={pinned ? t.act.unpin : t.act.pin} onClick={() => onAct({ type: 'pin', on: !pinned }, ids)}>
-            <Icon name={pinned ? 'pinOff' : 'pin'} size={15} />
-          </button>
-          <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.primary.label} onClick={() => onAct(acts.primary.a, ids)}>
-            <Icon name={acts.primary.icon} size={15} />
-          </button>
-          <button type="button" tabIndex={-1} className="mini-btn" aria-label={t.act.label} onClick={(e) => onMenu(item.threadId, below(e.currentTarget, 248, 'right'))}>
-            <Icon name="tag" size={15} />
-          </button>
+          {acts.organize && (
+            <button type="button" tabIndex={-1} className={'mini-btn' + (pinned ? ' on' : '')} aria-label={pinned ? t.act.unpin : t.act.pin} onClick={() => onAct({ type: 'pin', on: !pinned }, ids)}>
+              <Icon name={pinned ? 'pinOff' : 'pin'} size={15} />
+            </button>
+          )}
+          {acts.primary && (
+            <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.primary.label} onClick={() => onAct(acts.primary!.a, ids)}>
+              <Icon name={acts.primary.icon} size={15} />
+            </button>
+          )}
+          {acts.organize && (
+            <button type="button" tabIndex={-1} className="mini-btn" aria-label={t.act.label} onClick={(e) => onMenu(item.threadId, below(e.currentTarget, 248, 'right'))}>
+              <Icon name="tag" size={15} />
+            </button>
+          )}
           <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
             <Icon name="trash2" size={15} />
           </button>
@@ -400,15 +408,18 @@ export function MailList(p: MailListProps) {
             </button>
             <span className="sel-count">{t.sel.count(p.checked.size)}</span>
             <div className="sel-actions">
-              <button type="button" className="icon-btn sm" aria-label={p.acts.primary.label} onClick={() => p.onAct(p.acts.primary.a, sel)}>
-                <Icon name={p.acts.primary.icon} size={17} />
-              </button>
+              {p.acts.primary && (
+                <button type="button" className="icon-btn sm" aria-label={p.acts.primary.label} onClick={() => p.onAct(p.acts.primary!.a, sel)}>
+                  <Icon name={p.acts.primary.icon} size={17} />
+                </button>
+              )}
               <button type="button" className="icon-btn sm" aria-label={p.acts.del.label} onClick={() => p.onAct(p.acts.del.a, sel)}>
                 <Icon name="trash2" size={17} />
               </button>
               <button type="button" className="icon-btn sm" aria-label={allRead ? t.act.unread : t.act.read} onClick={() => p.onAct({ type: 'seen', on: !allRead }, sel)}>
                 <Icon name={allRead ? 'mail' : 'mailOpen'} size={17} />
               </button>
+              {p.acts.organize && <>
               <button type="button" className={'icon-btn sm' + (allStar ? ' act-star on' : '')} aria-label={allStar ? t.act.unstar : t.act.star} onClick={() => p.onAct({ type: 'flag', on: !allStar }, sel)}>
                 <Icon name={allStar ? 'star-fill' : 'star'} size={17} />
               </button>
@@ -420,6 +431,7 @@ export function MailList(p: MailListProps) {
                   <LabelMenu labels={p.labels} active={common} onToggle={(id, on) => p.onAct({ type: 'label', id, on }, sel)} onCreate={(n, c) => p.onCreateLabel(n, c, sel)} />
                 </Popover>
               )}
+              </>}
               <div className="sel-sep" />
               <button type="button" className="icon-btn sm" aria-label={t.sel.clear} onClick={p.onClearChecks}>
                 <Icon name="x" size={17} />

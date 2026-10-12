@@ -266,6 +266,7 @@ export const t = {
     notSpam: 'Ce n’est pas un spam',
     trash: 'Supprimer',
     destroy: 'Supprimer définitivement',
+    destroyDraft: 'Supprimer le brouillon',
     spam: 'Signaler comme spam',
     star: 'Mettre en favori',
     unstar: 'Retirer des favoris',

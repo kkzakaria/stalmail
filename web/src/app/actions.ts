@@ -5,16 +5,28 @@ import type { Label } from '../ui/bits';
 import type { Route } from './route';
 
 export interface ViewAction { a: Action; label: string; icon: string }
-export interface ViewActions { primary: ViewAction; del: ViewAction; spam: ViewAction | null }
+// organize : favori, épingle, étiquettes — absents des dossiers qu'on vide (brouillons, indésirables, corbeille).
+export interface ViewActions { primary: ViewAction | null; del: ViewAction; spam: ViewAction | null; organize: boolean }
 
 export function viewActions(r: Route): ViewActions {
   const f = r.name === 'folder' ? r.folder : null;
   const toInbox = (label: string): ViewAction => ({ a: { type: 'inbox' }, label, icon: 'inbox' });
-  const primary: ViewAction =
-    f === 'archive' ? toInbox(t.act.toInbox) : f === 'junk' ? toInbox(t.act.notSpam) : f === 'trash' ? toInbox(t.act.restore) : { a: { type: 'archive' }, label: t.act.archive, icon: 'archive' };
-  const del: ViewAction = f === 'trash' ? { a: { type: 'destroy' }, label: t.act.destroy, icon: 'trash2' } : { a: { type: 'trash' }, label: t.act.trash, icon: 'trash2' };
-  const spam: ViewAction | null = f === 'junk' || f === 'trash' ? null : { a: { type: 'spam' }, label: t.act.spam, icon: 'spam' };
-  return { primary, del, spam };
+  const trash: ViewAction = { a: { type: 'trash' }, label: t.act.trash, icon: 'trash2' };
+  const spam: ViewAction = { a: { type: 'spam' }, label: t.act.spam, icon: 'spam' };
+  switch (f) {
+    case 'drafts':
+      return { primary: null, del: { a: { type: 'destroy' }, label: t.act.destroyDraft, icon: 'trash2' }, spam: null, organize: false };
+    case 'junk':
+      return { primary: toInbox(t.act.notSpam), del: trash, spam: null, organize: false };
+    case 'trash':
+      return { primary: toInbox(t.act.restore), del: { a: { type: 'destroy' }, label: t.act.destroy, icon: 'trash2' }, spam: null, organize: false };
+    case 'sent':
+      return { primary: null, del: trash, spam: null, organize: true };
+    case 'archive':
+      return { primary: toInbox(t.act.toInbox), del: trash, spam, organize: true };
+    default:
+      return { primary: { a: { type: 'archive' }, label: t.act.archive, icon: 'archive' }, del: trash, spam, organize: true };
+  }
 }
 
 export const isMove = (a: Action) => a.type === 'archive' || a.type === 'trash' || a.type === 'spam' || a.type === 'inbox' || a.type === 'destroy';

@@ -60,7 +60,7 @@ test('menu contextuel : mettre en favori', async ({ page }) => {
   await expect.poll(async () => (await emailsBySubject(subject))[0]?.keywords.$flagged ?? false).toBe(true);
 });
 
-test('corbeille : suppression définitive après confirmation', async ({ page }) => {
+test('corbeille : restaurer ou supprimer définitivement, ni favori ni épingle ni étiquette', async ({ page }) => {
   const subject = `définitif ${Date.now()}`;
   sendMail(alice(), subject);
   await expect(row(page, subject)).toBeVisible({ timeout: 15_000 });
@@ -69,6 +69,8 @@ test('corbeille : suppression définitive après confirmation', async ({ page })
   await page.getByRole('navigation', { name: 'Dossiers' }).getByRole('button', { name: 'Corbeille' }).click();
   await expect(page.getByRole('heading', { name: 'Corbeille' })).toBeVisible();
   await row(page, subject).hover();
+  await expect(row(page, subject).getByRole('button', { name: 'Restaurer' })).toBeVisible();
+  for (const name of ['Mettre en favori', 'Épingler', 'Étiqueter']) await expect(row(page, subject).getByRole('button', { name })).toHaveCount(0);
   await row(page, subject).getByRole('button', { name: 'Supprimer définitivement' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
   await expect(row(page, subject)).toHaveCount(0);
