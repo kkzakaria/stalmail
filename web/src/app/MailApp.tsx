@@ -538,7 +538,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             onError={(msg) => show(msg)}
           />
         ) : (
-          <button type="button" className="fab" aria-label={t.compose.new} onClick={newMessage}>
+          <button type="button" className="fab" aria-label={t.compose.new} title={t.compose.new} onClick={newMessage}>
             <Icon name="compose" size={19} />
             <span className="fab-label">{t.compose.new}</span>
           </button>

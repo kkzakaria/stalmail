@@ -39,12 +39,12 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
   return (
     <section className="help" aria-label={t.help.title}>
       <div className="set-top">
-        <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} onClick={onOpenNav}>
+        <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} title={t.nav.menu} onClick={onOpenNav}>
           <Icon name="menu" size={20} />
         </button>
         <h2 ref={title} tabIndex={-1}>{t.help.title}</h2>
         <span className="set-top-sp" />
-        <button type="button" className="icon-btn sm" aria-label={t.help.close} onClick={onClose}>
+        <button type="button" className="icon-btn sm" aria-label={t.help.close} title={t.help.close} onClick={onClose}>
           <Icon name="x" size={18} />
         </button>
       </div>
@@ -63,7 +63,7 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
             <Icon name="search" size={16} />
             <input ref={search} value={q} aria-label={t.help.search} placeholder={t.help.search} onChange={(e) => setQ(e.target.value)} />
             {q && (
-              <button type="button" className="icon-btn sm" aria-label={t.help.clear} onClick={() => setQ('')}>
+              <button type="button" className="icon-btn sm" aria-label={t.help.clear} title={t.help.clear} onClick={() => setQ('')}>
                 <Icon name="x" size={14} />
               </button>
             )}

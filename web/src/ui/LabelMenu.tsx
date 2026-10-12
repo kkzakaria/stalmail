@@ -52,7 +52,7 @@ export function LabelMenu({ labels, active, onToggle, onCreate }: { labels: Labe
           />
           <div className="swatches">
             {PALETTE.map((c) => (
-              <button key={c} type="button" className={'sw' + (color === c ? ' on' : '')} style={{ background: c }} aria-label={t.labels.color(c)} aria-pressed={color === c} onClick={() => setColor(c)} />
+              <button key={c} type="button" className={'sw' + (color === c ? ' on' : '')} style={{ background: c }} aria-label={t.labels.color(c)} title={t.labels.color(c)} aria-pressed={color === c} onClick={() => setColor(c)} />
             ))}
           </div>
           <div className="lc-foot">

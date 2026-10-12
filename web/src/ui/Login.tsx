@@ -111,7 +111,7 @@ export function Login({ auth }: { auth: Pick<Auth, 'login'> }) {
             )}
             {step !== 'email' && (
               <div className="aa-pane" key={step}>
-                <button type="button" className="aa-chip" onClick={back} disabled={busy} aria-label={t.login.editEmail}>
+                <button type="button" className="aa-chip" onClick={back} disabled={busy} aria-label={t.login.editEmail} title={t.login.editEmail}>
                   <Icon name="chevLeft" size={15} />
                   <span>{email}</span>
                 </button>
@@ -126,7 +126,7 @@ export function Login({ auth }: { auth: Pick<Auth, 'login'> }) {
                         value={password} disabled={busy} aria-invalid={!!fieldErr} aria-describedby="aa-ferr"
                         onChange={(e) => setPassword(e.target.value)} />
                       <button type="button" className="aa-eye" onClick={() => setShow((s) => !s)} disabled={busy}
-                        aria-label={show ? t.login.hide : t.login.show}>
+                        aria-label={show ? t.login.hide : t.login.show} title={show ? t.login.hide : t.login.show}>
                         <Icon name={show ? 'eyeOff' : 'eye'} size={16} />
                       </button>
                     </span>

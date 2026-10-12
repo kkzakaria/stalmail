@@ -42,7 +42,7 @@ export function Tag({ label, onRemove }: { label: Label; onRemove?: (id: string)
       <span className="tdot" />
       {label.name}
       {onRemove && (
-        <button type="button" className="tag-x" aria-label={t.reader.removeLabel(label.name)} onClick={(e) => { e.stopPropagation(); onRemove(label.id); }}>
+        <button type="button" className="tag-x" aria-label={t.reader.removeLabel(label.name)} title={t.reader.removeLabel(label.name)} onClick={(e) => { e.stopPropagation(); onRemove(label.id); }}>
           <Icon name="x" size={11} />
         </button>
       )}

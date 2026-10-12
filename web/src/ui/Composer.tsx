@@ -362,13 +362,13 @@ export function Composer(p: ComposerProps) {
     <div className={'composer composer--' + mode} role="dialog" aria-label={t.compose.dialog} onKeyDown={onKey}>
       <div className="composer-head" onClick={() => minimized && setMode('normal')}>
         <b>{minimized ? subject.trim() || t.compose.new : t.compose.new}</b>
-        <button type="button" className="icon-btn sm composer-mode-btn cmp-first" aria-label={minimized ? t.compose.expand : t.compose.minimize} onClick={(e) => { e.stopPropagation(); setMode(minimized ? 'normal' : 'min'); }}>
+        <button type="button" className="icon-btn sm composer-mode-btn cmp-first" aria-label={minimized ? t.compose.expand : t.compose.minimize} title={minimized ? t.compose.expand : t.compose.minimize} onClick={(e) => { e.stopPropagation(); setMode(minimized ? 'normal' : 'min'); }}>
           <Icon name={minimized ? 'chevUp' : 'minimize'} size={16} />
         </button>
-        <button type="button" className="icon-btn sm composer-mode-btn" aria-label={mode === 'max' ? t.compose.shrink : t.compose.fullscreen} onClick={(e) => { e.stopPropagation(); setMode(mode === 'max' ? 'normal' : 'max'); }}>
+        <button type="button" className="icon-btn sm composer-mode-btn" aria-label={mode === 'max' ? t.compose.shrink : t.compose.fullscreen} title={mode === 'max' ? t.compose.shrink : t.compose.fullscreen} onClick={(e) => { e.stopPropagation(); setMode(mode === 'max' ? 'normal' : 'max'); }}>
           <Icon name={mode === 'max' ? 'shrink' : 'expand'} size={15} />
         </button>
-        <button type="button" className="icon-btn sm" aria-label={t.compose.close} onClick={(e) => { e.stopPropagation(); void close(); }}>
+        <button type="button" className="icon-btn sm" aria-label={t.compose.close} title={t.compose.close} onClick={(e) => { e.stopPropagation(); void close(); }}>
           <Icon name="x" size={16} />
         </button>
       </div>
@@ -377,22 +377,22 @@ export function Composer(p: ComposerProps) {
           <label htmlFor="cmp-to">{t.compose.to}</label>
           <input id="cmp-to" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} autoFocus={!p.init.to} {...field(to, setTo)} />
           <div className="cmp-toggles">
-            {!showCc && <button type="button" tabIndex={-1} className="icon-btn sm" aria-label={t.compose.addCc} onClick={() => setShowCc(true)}>{t.compose.cc}</button>}
-            {!showBcc && <button type="button" tabIndex={-1} className="icon-btn sm" aria-label={t.compose.addBcc} onClick={() => setShowBcc(true)}>{t.compose.bcc}</button>}
+            {!showCc && <button type="button" tabIndex={-1} className="icon-btn sm" aria-label={t.compose.addCc} title={t.compose.addCc} onClick={() => setShowCc(true)}>{t.compose.cc}</button>}
+            {!showBcc && <button type="button" tabIndex={-1} className="icon-btn sm" aria-label={t.compose.addBcc} title={t.compose.addBcc} onClick={() => setShowBcc(true)}>{t.compose.bcc}</button>}
           </div>
         </div>
         {showCc && (
           <div className="composer-field">
             <label htmlFor="cmp-cc">{t.compose.cc}</label>
             <input id="cmp-cc" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} {...field(cc, setCc)} />
-            <button type="button" className="icon-btn sm" aria-label={t.compose.removeCc} onClick={() => { setShowCc(false); setCc(''); touch(); }}><Icon name="x" size={14} /></button>
+            <button type="button" className="icon-btn sm" aria-label={t.compose.removeCc} title={t.compose.removeCc} onClick={() => { setShowCc(false); setCc(''); touch(); }}><Icon name="x" size={14} /></button>
           </div>
         )}
         {showBcc && (
           <div className="composer-field">
             <label htmlFor="cmp-bcc">{t.compose.bcc}</label>
             <input id="cmp-bcc" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} {...field(bcc, setBcc)} />
-            <button type="button" className="icon-btn sm" aria-label={t.compose.removeBcc} onClick={() => { setShowBcc(false); setBcc(''); touch(); }}><Icon name="x" size={14} /></button>
+            <button type="button" className="icon-btn sm" aria-label={t.compose.removeBcc} title={t.compose.removeBcc} onClick={() => { setShowBcc(false); setBcc(''); touch(); }}><Icon name="x" size={14} /></button>
           </div>
         )}
         <div className="composer-field">
@@ -426,7 +426,7 @@ export function Composer(p: ComposerProps) {
                   <div className="fn">{a.name}</div>
                   <div className="fs">{formatSize(a.size)}</div>
                 </div>
-                <button type="button" className="icon-btn sm attach-dl" aria-label={t.compose.removeAttachment(a.name)} onClick={() => { setAttachments((l) => l.filter((x) => x.blobId !== a.blobId)); touch(); }}>
+                <button type="button" className="icon-btn sm attach-dl" aria-label={t.compose.removeAttachment(a.name)} title={t.compose.removeAttachment(a.name)} onClick={() => { setAttachments((l) => l.filter((x) => x.blobId !== a.blobId)); touch(); }}>
                   <Icon name="x" size={14} />
                 </button>
               </div>
@@ -438,14 +438,14 @@ export function Composer(p: ComposerProps) {
         <input ref={imageRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => void onPickImage(e)} />
         {showFormat && (
           <div className="composer-toolbar">
-            <button type="button" className="tb-btn" aria-label={t.compose.undo} onMouseDown={tb} onClick={() => exec('undo')}><Icon name="undo" size={16} /></button>
-            <button type="button" className="tb-btn" aria-label={t.compose.redo} onMouseDown={tb} onClick={() => exec('redo')}><Icon name="redo" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.undo} title={t.compose.undo} onMouseDown={tb} onClick={() => exec('undo')}><Icon name="undo" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.redo} title={t.compose.redo} onMouseDown={tb} onClick={() => exec('redo')}><Icon name="redo" size={16} /></button>
             <span className="tb-sep" />
             <select className="tb-font" value={font} aria-label={t.compose.font} onMouseDown={saveSel} onChange={(e) => { setFont(e.target.value); exec('fontName', FONTS[e.target.value]); }}>
               {Object.keys(FONTS).map((f) => <option key={f} value={f}>{f}</option>)}
             </select>
             <div className="tb-menu-wrap">
-              <button type="button" className={'tb-btn tb-size' + (menu === 'size' ? ' on' : '')} aria-label={t.compose.size} onMouseDown={tb} onClick={() => openMenu('size')}>
+              <button type="button" className={'tb-btn tb-size' + (menu === 'size' ? ' on' : '')} aria-label={t.compose.size} title={t.compose.size} onMouseDown={tb} onClick={() => openMenu('size')}>
                 <b>T</b><b className="sm">T</b><Icon name="chevDown" size={11} />
               </button>
               {menu === 'size' && (
@@ -458,36 +458,36 @@ export function Composer(p: ComposerProps) {
               )}
             </div>
             <span className="tb-sep" />
-            <button type="button" className="tb-btn" aria-label={t.compose.bold} onMouseDown={tb} onClick={() => exec('bold')}><Icon name="bold" size={16} /></button>
-            <button type="button" className="tb-btn" aria-label={t.compose.italic} onMouseDown={tb} onClick={() => exec('italic')}><Icon name="italic" size={16} /></button>
-            <button type="button" className="tb-btn" aria-label={t.compose.underline} onMouseDown={tb} onClick={() => exec('underline')}><Icon name="underline" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.bold} title={t.compose.bold} onMouseDown={tb} onClick={() => exec('bold')}><Icon name="bold" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.italic} title={t.compose.italic} onMouseDown={tb} onClick={() => exec('italic')}><Icon name="italic" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.underline} title={t.compose.underline} onMouseDown={tb} onClick={() => exec('underline')}><Icon name="underline" size={16} /></button>
             <div className="tb-menu-wrap">
-              <button type="button" className={'tb-btn' + (menu === 'color' ? ' on' : '')} aria-label={t.compose.color} onMouseDown={tb} onClick={() => openMenu('color')}><Icon name="textColor" size={16} /></button>
+              <button type="button" className={'tb-btn' + (menu === 'color' ? ' on' : '')} aria-label={t.compose.color} title={t.compose.color} onMouseDown={tb} onClick={() => openMenu('color')}><Icon name="textColor" size={16} /></button>
               {menu === 'color' && (
                 <>
                   <div className="menu-scrim2" onClick={() => setMenu(null)} />
                   <div className="tb-pop swatches">
-                    {COLORS.map((c) => <button type="button" key={c} className="swatch" style={{ background: c }} aria-label={c} onMouseDown={tb} onClick={() => { exec('foreColor', c); setMenu(null); }} />)}
+                    {COLORS.map((c) => <button type="button" key={c} className="swatch" style={{ background: c }} aria-label={c} title={c} onMouseDown={tb} onClick={() => { exec('foreColor', c); setMenu(null); }} />)}
                   </div>
                 </>
               )}
             </div>
             <span className="tb-sep" />
             <div className="tb-menu-wrap">
-              <button type="button" className={'tb-btn' + (menu === 'align' ? ' on' : '')} aria-label={t.compose.align} onMouseDown={tb} onClick={() => openMenu('align')}><Icon name="alignLeft" size={16} /><Icon name="chevDown" size={11} /></button>
+              <button type="button" className={'tb-btn' + (menu === 'align' ? ' on' : '')} aria-label={t.compose.align} title={t.compose.align} onMouseDown={tb} onClick={() => openMenu('align')}><Icon name="alignLeft" size={16} /><Icon name="chevDown" size={11} /></button>
               {menu === 'align' && (
                 <>
                   <div className="menu-scrim2" onClick={() => setMenu(null)} />
                   <div className="tb-pop row">
-                    {ALIGNS.map((a) => <button type="button" key={a.cmd} className="tb-btn" aria-label={a.label} onMouseDown={tb} onClick={() => { exec(a.cmd); setMenu(null); }}><Icon name={a.icon} size={16} /></button>)}
+                    {ALIGNS.map((a) => <button type="button" key={a.cmd} className="tb-btn" aria-label={a.label} title={a.label} onMouseDown={tb} onClick={() => { exec(a.cmd); setMenu(null); }}><Icon name={a.icon} size={16} /></button>)}
                   </div>
                 </>
               )}
             </div>
-            <button type="button" className="tb-btn" aria-label={t.compose.listNumber} onMouseDown={tb} onClick={() => exec('insertOrderedList')}><Icon name="listNumber" size={16} /></button>
-            <button type="button" className="tb-btn" aria-label={t.compose.listBullet} onMouseDown={tb} onClick={() => exec('insertUnorderedList')}><Icon name="listBullet" size={16} /></button>
-            <button type="button" className="tb-btn" aria-label={t.compose.outdent} onMouseDown={tb} onClick={() => exec('outdent')}><Icon name="outdent" size={16} /></button>
-            <button type="button" className="tb-btn" aria-label={t.compose.indent} onMouseDown={tb} onClick={() => exec('indent')}><Icon name="indent" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.listNumber} title={t.compose.listNumber} onMouseDown={tb} onClick={() => exec('insertOrderedList')}><Icon name="listNumber" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.listBullet} title={t.compose.listBullet} onMouseDown={tb} onClick={() => exec('insertUnorderedList')}><Icon name="listBullet" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.outdent} title={t.compose.outdent} onMouseDown={tb} onClick={() => exec('outdent')}><Icon name="outdent" size={16} /></button>
+            <button type="button" className="tb-btn" aria-label={t.compose.indent} title={t.compose.indent} onMouseDown={tb} onClick={() => exec('indent')}><Icon name="indent" size={16} /></button>
           </div>
         )}
         <div className="composer-foot">
@@ -496,11 +496,11 @@ export function Composer(p: ComposerProps) {
               <Icon name="send" size={16} /> {t.compose.send}
             </button>
           </div>
-          <button type="button" className={'icon-btn' + (showFormat ? ' on' : '')} aria-label={t.compose.format} aria-pressed={showFormat} onClick={() => setShowFormat((v) => !v)}><span className="aa-glyph">Aa</span></button>
-          <button type="button" className="icon-btn" aria-label={t.compose.attach} onClick={() => fileRef.current?.click()}><Icon name="paperclip" size={17} /></button>
-          <button type="button" className="icon-btn" aria-label={t.compose.link} onClick={insertLink}><Icon name="link" size={17} /></button>
+          <button type="button" className={'icon-btn' + (showFormat ? ' on' : '')} aria-label={t.compose.format} title={t.compose.format} aria-pressed={showFormat} onClick={() => setShowFormat((v) => !v)}><span className="aa-glyph">Aa</span></button>
+          <button type="button" className="icon-btn" aria-label={t.compose.attach} title={t.compose.attach} onClick={() => fileRef.current?.click()}><Icon name="paperclip" size={17} /></button>
+          <button type="button" className="icon-btn" aria-label={t.compose.link} title={t.compose.link} onClick={insertLink}><Icon name="link" size={17} /></button>
           <div className="tb-emoji-wrap">
-            <button type="button" className={'icon-btn' + (menu === 'emoji' ? ' on' : '')} aria-label={t.compose.emoji} onClick={() => openMenu('emoji')}><Icon name="smile" size={17} /></button>
+            <button type="button" className={'icon-btn' + (menu === 'emoji' ? ' on' : '')} aria-label={t.compose.emoji} title={t.compose.emoji} onClick={() => openMenu('emoji')}><Icon name="smile" size={17} /></button>
             {menu === 'emoji' && (
               <>
                 <div className="emoji-scrim" onClick={() => setMenu(null)} />
@@ -510,9 +510,9 @@ export function Composer(p: ComposerProps) {
               </>
             )}
           </div>
-          <button type="button" className="icon-btn" aria-label={t.compose.image} onClick={() => imageRef.current?.click()}><Icon name="image" size={17} /></button>
-          <button type="button" className="icon-btn" aria-label={t.compose.signature} onClick={toggleSignature}><Icon name="signature" size={17} /></button>
-          <button type="button" className="icon-btn cmp-discard" aria-label={t.compose.discard} onClick={() => void discard()}><Icon name="trash2" size={17} /></button>
+          <button type="button" className="icon-btn" aria-label={t.compose.image} title={t.compose.image} onClick={() => imageRef.current?.click()}><Icon name="image" size={17} /></button>
+          <button type="button" className="icon-btn" aria-label={t.compose.signature} title={t.compose.signature} onClick={toggleSignature}><Icon name="signature" size={17} /></button>
+          <button type="button" className="icon-btn cmp-discard" aria-label={t.compose.discard} title={t.compose.discard} onClick={() => void discard()}><Icon name="trash2" size={17} /></button>
         </div>
       </div>
     </div>

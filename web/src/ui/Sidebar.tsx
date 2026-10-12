@@ -185,7 +185,7 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
       <div className={'nav-scrim' + (open ? ' show' : '')} onClick={onClose} />
       <aside className={'nav' + (open ? ' open' : '') + (anim ? ' nav-anim' : '')} aria-label={t.nav.label}>
         <div className="account-wrap">
-          <button type="button" className={'account' + (menu ? ' open' : '')} aria-label={t.nav.accountMenu} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+          <button type="button" className={'account' + (menu ? ' open' : '')} aria-label={t.nav.accountMenu} title={t.nav.accountMenu} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
             <Avatar name={user.name} color={colorFor(user.email)} />
             <div className="meta">
               <b>{user.name}</b>

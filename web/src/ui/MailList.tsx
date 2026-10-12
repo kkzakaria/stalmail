@@ -123,7 +123,7 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
       <div className="row-fg" style={touch ? { transform: `translateX(${sw.dx}px)`, transition: sw.snap ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none' } : undefined}>
         <div className="row-rail">
           <div className="rail-top">
-            <button type="button" tabIndex={-1} className={'row-cb' + (checked ? ' on' : '')} aria-label={checked ? t.act.unselect : t.act.select} aria-pressed={checked} onClick={stop(() => onCheck(item.threadId, false))}>
+            <button type="button" tabIndex={-1} className={'row-cb' + (checked ? ' on' : '')} aria-label={checked ? t.act.unselect : t.act.select} title={checked ? t.act.unselect : t.act.select} aria-pressed={checked} onClick={stop(() => onCheck(item.threadId, false))}>
               <Icon name="check" size={12} />
             </button>
             <span className="unread-dot" />
@@ -147,7 +147,7 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
         </div>
         <div className="row-right">
           {acts.organize && (
-            <button type="button" tabIndex={-1} className={'star-btn' + (flagged ? ' on' : '')} aria-label={flagged ? t.act.unstar : t.act.star} aria-pressed={flagged} onClick={stop(() => onAct({ type: 'flag', on: !flagged }, ids))}>
+            <button type="button" tabIndex={-1} className={'star-btn' + (flagged ? ' on' : '')} aria-label={flagged ? t.act.unstar : t.act.star} title={flagged ? t.act.unstar : t.act.star} aria-pressed={flagged} onClick={stop(() => onAct({ type: 'flag', on: !flagged }, ids))}>
               <Icon name={flagged ? 'star-fill' : 'star'} size={17} />
             </button>
           )}
@@ -157,21 +157,21 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
         </div>
         <div className="row-actions" onClick={(e) => e.stopPropagation()}>
           {acts.organize && (
-            <button type="button" tabIndex={-1} className={'mini-btn' + (pinned ? ' on' : '')} aria-label={pinned ? t.act.unpin : t.act.pin} onClick={() => onAct({ type: 'pin', on: !pinned }, ids)}>
+            <button type="button" tabIndex={-1} className={'mini-btn' + (pinned ? ' on' : '')} aria-label={pinned ? t.act.unpin : t.act.pin} title={pinned ? t.act.unpin : t.act.pin} onClick={() => onAct({ type: 'pin', on: !pinned }, ids)}>
               <Icon name={pinned ? 'pinOff' : 'pin'} size={15} />
             </button>
           )}
           {acts.primary && (
-            <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.primary.label} onClick={() => onAct(acts.primary!.a, ids)}>
+            <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.primary.label} title={acts.primary.label} onClick={() => onAct(acts.primary!.a, ids)}>
               <Icon name={acts.primary.icon} size={15} />
             </button>
           )}
           {acts.organize && (
-            <button type="button" tabIndex={-1} className="mini-btn" aria-label={t.act.label} onClick={(e) => onMenu(item.threadId, below(e.currentTarget, 248, 'right'))}>
+            <button type="button" tabIndex={-1} className="mini-btn" aria-label={t.act.label} title={t.act.label} onClick={(e) => onMenu(item.threadId, below(e.currentTarget, 248, 'right'))}>
               <Icon name="tag" size={15} />
             </button>
           )}
-          <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
+          <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.del.label} title={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
             <Icon name="trash2" size={15} />
           </button>
         </div>
@@ -375,21 +375,21 @@ export function MailList(p: MailListProps) {
   return (
     <section className="list" aria-label={p.title}>
       <div className="list-top">
-        <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} onClick={p.onOpenNav}>
+        <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} title={t.nav.menu} onClick={p.onOpenNav}>
           <Icon name="menu" size={20} />
         </button>
         <div className="search" role="search">
           {loading && p.query ? <span className="ring-spin" role="status" aria-label={t.list.searching} /> : <Icon name="search" size={17} className="search-ico" />}
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.list.search} aria-label={t.list.searchLabel} />
           {q ? (
-            <button type="button" className="icon-btn sm search-x" aria-label={t.list.clearSearch} onClick={() => { setQ(''); p.onQuery(''); }}>
+            <button type="button" className="icon-btn sm search-x" aria-label={t.list.clearSearch} title={t.list.clearSearch} onClick={() => { setQ(''); p.onQuery(''); }}>
               <Icon name="x" size={14} />
             </button>
           ) : (
             <span className="kbd" aria-hidden="true">/</span>
           )}
         </div>
-        <button type="button" className="top-avatar" aria-label={t.nav.account} aria-haspopup="dialog" onClick={p.onOpenUserMenu}>
+        <button type="button" className="top-avatar" aria-label={t.nav.account} title={t.nav.account} aria-haspopup="dialog" onClick={p.onOpenUserMenu}>
           <Avatar name={p.user.name} color={colorFor(p.user.email)} size="sm" />
         </button>
       </div>
@@ -403,27 +403,27 @@ export function MailList(p: MailListProps) {
         </div>
         {selecting ? (
           <div className="sel-bar" role="toolbar" aria-label={t.sel.toolbar}>
-            <button type="button" role="checkbox" className={'sel-check' + (allSel ? ' on' : ' ind')} aria-checked={allSel ? 'true' : 'mixed'} aria-label={allSel ? t.sel.none : t.sel.all} onClick={p.onCheckAll}>
+            <button type="button" role="checkbox" className={'sel-check' + (allSel ? ' on' : ' ind')} aria-checked={allSel ? 'true' : 'mixed'} aria-label={allSel ? t.sel.none : t.sel.all} title={allSel ? t.sel.none : t.sel.all} onClick={p.onCheckAll}>
               {allSel ? <Icon name="check" size={14} /> : <span className="dash" />}
             </button>
             <span className="sel-count">{t.sel.count(p.checked.size)}</span>
             <div className="sel-actions">
               {p.acts.primary && (
-                <button type="button" className="icon-btn sm" aria-label={p.acts.primary.label} onClick={() => p.onAct(p.acts.primary!.a, sel)}>
+                <button type="button" className="icon-btn sm" aria-label={p.acts.primary.label} title={p.acts.primary.label} onClick={() => p.onAct(p.acts.primary!.a, sel)}>
                   <Icon name={p.acts.primary.icon} size={17} />
                 </button>
               )}
-              <button type="button" className="icon-btn sm" aria-label={p.acts.del.label} onClick={() => p.onAct(p.acts.del.a, sel)}>
+              <button type="button" className="icon-btn sm" aria-label={p.acts.del.label} title={p.acts.del.label} onClick={() => p.onAct(p.acts.del.a, sel)}>
                 <Icon name="trash2" size={17} />
               </button>
-              <button type="button" className="icon-btn sm" aria-label={allRead ? t.act.unread : t.act.read} onClick={() => p.onAct({ type: 'seen', on: !allRead }, sel)}>
+              <button type="button" className="icon-btn sm" aria-label={allRead ? t.act.unread : t.act.read} title={allRead ? t.act.unread : t.act.read} onClick={() => p.onAct({ type: 'seen', on: !allRead }, sel)}>
                 <Icon name={allRead ? 'mail' : 'mailOpen'} size={17} />
               </button>
               {p.acts.organize && <>
-              <button type="button" className={'icon-btn sm' + (allStar ? ' act-star on' : '')} aria-label={allStar ? t.act.unstar : t.act.star} onClick={() => p.onAct({ type: 'flag', on: !allStar }, sel)}>
+              <button type="button" className={'icon-btn sm' + (allStar ? ' act-star on' : '')} aria-label={allStar ? t.act.unstar : t.act.star} title={allStar ? t.act.unstar : t.act.star} onClick={() => p.onAct({ type: 'flag', on: !allStar }, sel)}>
                 <Icon name={allStar ? 'star-fill' : 'star'} size={17} />
               </button>
-              <button type="button" className={'icon-btn sm' + (bulkAt ? ' on-soft' : '')} aria-label={t.act.label} aria-haspopup="dialog" aria-expanded={!!bulkAt} onClick={(e) => setBulkAt(bulkAt ? null : below(e.currentTarget, 234, 'right'))}>
+              <button type="button" className={'icon-btn sm' + (bulkAt ? ' on-soft' : '')} aria-label={t.act.label} title={t.act.label} aria-haspopup="dialog" aria-expanded={!!bulkAt} onClick={(e) => setBulkAt(bulkAt ? null : below(e.currentTarget, 234, 'right'))}>
                 <Icon name="tag" size={17} />
               </button>
               {bulkAt && (
@@ -433,7 +433,7 @@ export function MailList(p: MailListProps) {
               )}
               </>}
               <div className="sel-sep" />
-              <button type="button" className="icon-btn sm" aria-label={t.sel.clear} onClick={p.onClearChecks}>
+              <button type="button" className="icon-btn sm" aria-label={t.sel.clear} title={t.sel.clear} onClick={p.onClearChecks}>
                 <Icon name="x" size={17} />
               </button>
             </div>
@@ -449,10 +449,10 @@ export function MailList(p: MailListProps) {
               <DateFilter value={p.date} onChange={p.onDate} touch={p.touch} />
             </div>
             <div className="lt-tools">
-              <button type="button" className="icon-btn sm" aria-label={p.sort === 'desc' ? t.list.sortDesc : t.list.sortAsc} onClick={p.onSort}>
+              <button type="button" className="icon-btn sm" aria-label={p.sort === 'desc' ? t.list.sortDesc : t.list.sortAsc} title={p.sort === 'desc' ? t.list.sortDesc : t.list.sortAsc} onClick={p.onSort}>
                 <Icon name={p.sort === 'desc' ? 'sortDesc' : 'sortAsc'} size={17} />
               </button>
-              <button type="button" className="icon-btn sm lt-refresh" aria-label={t.list.refresh} onClick={p.onRefresh}>
+              <button type="button" className="icon-btn sm lt-refresh" aria-label={t.list.refresh} title={t.list.refresh} onClick={p.onRefresh}>
                 <Icon name="refresh" size={16} className={p.refreshing ? 'spin' : ''} />
               </button>
             </div>
@@ -466,7 +466,7 @@ export function MailList(p: MailListProps) {
           <span className="sh-seg"><Icon name="archive" size={14} /> {t.swipe.hintArchive}</span>
           <span className="sh-seg">{t.swipe.hintTrash} <Icon name="trash2" size={14} /></span>
           <span className="sh-seg sh-lp">{t.swipe.hintLong}</span>
-          <button type="button" className="sh-x" aria-label={t.swipe.hide} onClick={dismissHint}>
+          <button type="button" className="sh-x" aria-label={t.swipe.hide} title={t.swipe.hide} onClick={dismissHint}>
             <Icon name="x" size={14} />
           </button>
         </div>
