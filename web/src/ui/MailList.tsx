@@ -171,7 +171,7 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
               <Icon name="tag" size={15} />
             </button>
           )}
-          <button type="button" tabIndex={-1} className="mini-btn" aria-label={acts.del.label} title={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
+          <button type="button" tabIndex={-1} className={'mini-btn' + (acts.del.a.type === 'destroy' ? ' danger' : '')} aria-label={acts.del.label} title={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
             <Icon name="trash2" size={15} />
           </button>
         </div>
@@ -413,7 +413,7 @@ export function MailList(p: MailListProps) {
                   <Icon name={p.acts.primary.icon} size={17} />
                 </button>
               )}
-              <button type="button" className="icon-btn sm" aria-label={p.acts.del.label} title={p.acts.del.label} onClick={() => p.onAct(p.acts.del.a, sel)}>
+              <button type="button" className={'icon-btn sm' + (p.acts.del.a.type === 'destroy' ? ' act-danger' : '')} aria-label={p.acts.del.label} title={p.acts.del.label} onClick={() => p.onAct(p.acts.del.a, sel)}>
                 <Icon name="trash2" size={17} />
               </button>
               <button type="button" className="icon-btn sm" aria-label={allRead ? t.act.unread : t.act.read} title={allRead ? t.act.unread : t.act.read} onClick={() => p.onAct({ type: 'seen', on: !allRead }, sel)}>

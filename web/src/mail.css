@@ -532,6 +532,9 @@ button { font-family: inherit; cursor: pointer; }
   display: grid; place-items: center; box-shadow: var(--shadow-sm);
 }
 .mini-btn:hover { color: var(--accent); border-color: var(--accent); }
+/* suppression définitive (corbeille, brouillons) */
+.mini-btn.danger, .mini-btn.danger:hover { color: #d6493b; }
+.mini-btn.danger:hover { border-color: #d6493b; }
 
 .star-btn { color: var(--faint); background: none; border: none; padding: 2px; display: grid; place-items: center; }
 .star-btn.on { color: #e8b23a; }

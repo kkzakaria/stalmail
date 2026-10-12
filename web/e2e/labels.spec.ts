@@ -71,6 +71,7 @@ test('corbeille : restaurer ou supprimer définitivement, ni favori ni épingle 
   await row(page, subject).hover();
   await expect(row(page, subject).getByRole('button', { name: 'Restaurer' })).toBeVisible();
   for (const name of ['Mettre en favori', 'Épingler', 'Étiqueter']) await expect(row(page, subject).getByRole('button', { name })).toHaveCount(0);
+  await expect(row(page, subject).getByRole('button', { name: 'Supprimer définitivement' })).toHaveCSS('color', 'rgb(214, 73, 59)');
   await row(page, subject).getByRole('button', { name: 'Supprimer définitivement' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
   await expect(row(page, subject)).toHaveCount(0);
