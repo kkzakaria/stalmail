@@ -5,6 +5,23 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-10-13
+
+Petites améliorations du webmail.
+
+### Corrigé
+- Suppression définitive : seuls les messages du dossier affiché sont détruits, plus tout le fil (un brouillon de réponse supprimé emportait le message reçu). Si rien n'est à détruire, ou si un message a changé entre-temps, l'action échoue sans rien détruire.
+- Notification d'envoi : « Message envoyé », avec Annuler pendant le délai.
+- Infobulles sur tous les boutons à icône.
+- « Non-spam » au lieu de « Ce n'est pas un spam » ; suppression définitive en rouge.
+
+### Ajouté
+- Actions adaptées au dossier : restaurer depuis la corbeille, non-spam depuis les indésirables, déplacer vers la réception depuis les archives ; ni favori, ni épingle, ni étiquette dans les brouillons, les indésirables et la corbeille.
+- Barre latérale : « + » pour créer une étiquette sur place ; clic droit (appui long au doigt) pour la supprimer.
+
+### Migration
+- Aucune : `./install.sh upgrade 0.1.4` reconstruit l'image du webmail.
+
 ## [0.1.3] - 2026-10-11
 
 Retours du premier essai en production.
