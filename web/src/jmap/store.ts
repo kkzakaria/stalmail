@@ -247,10 +247,8 @@ export function createStore(client: Pick<Client, 'request'>) {
         const view = before.list?.params.view;
         const r = await client.request([['Email/get', { ids: emailIds, properties: ['mailboxIds', 'keywords'] }, 'g']]);
         const doomed = view ? result<{ list: EmailState[] }>(r, 'g').list.filter((e) => inView(e, view, roles())).map((e) => e.id) : [];
-        if (!doomed.length) {
-          restore(); // rien à faire : les lignes retirées d'avance reviennent
-          return null;
-        }
+        // Rien à détruire (vue inconnue, emails déplacés entre-temps) : échec visible, le catch remet les lignes.
+        if (!doomed.length) throw new JmapError('nothingToDestroy');
         if (g !== gen) throw new JmapError('accountChanged');
         setResult(await client.request([['Email/set', { destroy: doomed }, 'd']]), 'd');
         return null;
