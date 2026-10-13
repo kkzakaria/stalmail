@@ -37,13 +37,17 @@ export function RowMenu({ item, labels, acts, touch, at, onClose, onOpen, onSele
       <button type="button" className="pop-item" onClick={run(() => onSelect(item.threadId))}>
         <Icon name="check" size={16} className="ico" /> {t.act.select}
       </button>
-      <button type="button" className="pop-item" onClick={run(() => onAct({ type: 'flag', on: !flagged }, ids))}>
-        <Icon name={flagged ? 'star-fill' : 'star'} size={16} className="ico" /> {flagged ? t.act.unstar : t.act.star}
-      </button>
-      <button type="button" className="pop-item" onClick={run(() => onAct(acts.primary.a, ids))}>
-        <Icon name={acts.primary.icon} size={16} className="ico" /> {acts.primary.label}
-      </button>
-      {touch ? (
+      {acts.organize && (
+        <button type="button" className="pop-item" onClick={run(() => onAct({ type: 'flag', on: !flagged }, ids))}>
+          <Icon name={flagged ? 'star-fill' : 'star'} size={16} className="ico" /> {flagged ? t.act.unstar : t.act.star}
+        </button>
+      )}
+      {acts.primary && (
+        <button type="button" className="pop-item" onClick={run(() => onAct(acts.primary!.a, ids))}>
+          <Icon name={acts.primary.icon} size={16} className="ico" /> {acts.primary.label}
+        </button>
+      )}
+      {!acts.organize ? null : touch ? (
         <button type="button" className="pop-item sheet-nav" onClick={() => setTab('labels')}>
           <Icon name="tag" size={16} className="ico" /> {t.act.label}
           <span className="sheet-nav-end">

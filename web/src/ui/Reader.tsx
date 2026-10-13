@@ -153,7 +153,7 @@ function OriginalModal({ email, download, onClose }: { email: FullEmail; downloa
             <Icon name="code" size={18} />
             <b>{t.reader.originalTitle}</b>
           </div>
-          <button type="button" className="icon-btn" aria-label={t.reader.close} onClick={onClose}>
+          <button type="button" className="icon-btn" aria-label={t.reader.close} title={t.reader.close} onClick={onClose}>
             <Icon name="x" size={18} />
           </button>
         </div>
@@ -282,28 +282,32 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   return (
     <section className="reader" aria-label={last?.subject || t.reader.loading}>
       <div className="reader-bar">
-        <button type="button" className="icon-btn sm" aria-label={t.reader.back} onClick={onBack}>
+        <button type="button" className="icon-btn sm" aria-label={t.reader.back} title={t.reader.back} onClick={onBack}>
           <Icon name="chevLeft" size={18} />
         </button>
-        <button type="button" className="icon-btn sm act-pos" aria-label={acts.primary.label} onClick={() => onAct(acts.primary.a, ids)}>
-          <Icon name={acts.primary.icon} size={17} />
-        </button>
-        <button type="button" className="icon-btn sm act-danger" aria-label={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
+        {acts.primary && (
+          <button type="button" className="icon-btn sm act-pos" aria-label={acts.primary.label} title={acts.primary.label} onClick={() => onAct(acts.primary!.a, ids)}>
+            <Icon name={acts.primary.icon} size={17} />
+          </button>
+        )}
+        <button type="button" className="icon-btn sm act-danger" aria-label={acts.del.label} title={acts.del.label} onClick={() => onAct(acts.del.a, ids)}>
           <Icon name="trash2" size={17} />
         </button>
         {spam && (
-          <button type="button" className="icon-btn sm act-danger" aria-label={spam.label} onClick={() => onAct(spam.a, ids)}>
+          <button type="button" className="icon-btn sm act-danger" aria-label={spam.label} title={spam.label} onClick={() => onAct(spam.a, ids)}>
             <Icon name="spam" size={17} />
           </button>
         )}
         <span className="sp" />
-        <button type="button" className={'icon-btn sm act-pin' + (pinned ? ' on' : '')} aria-label={pinned ? t.act.unpin : t.act.pin} aria-pressed={pinned} onClick={() => onAct({ type: 'pin', on: !pinned }, ids)}>
+        {acts.organize && <>
+        <button type="button" className={'icon-btn sm act-pin' + (pinned ? ' on' : '')} aria-label={pinned ? t.act.unpin : t.act.pin} title={pinned ? t.act.unpin : t.act.pin} aria-pressed={pinned} onClick={() => onAct({ type: 'pin', on: !pinned }, ids)}>
           <Icon name={pinned ? 'pinOff' : 'pin'} size={17} />
         </button>
-        <button type="button" className={'icon-btn sm act-star' + (flagged ? ' on' : '')} aria-label={flagged ? t.act.unstar : t.act.star} aria-pressed={flagged} onClick={() => onAct({ type: 'flag', on: !flagged }, ids)}>
+        <button type="button" className={'icon-btn sm act-star' + (flagged ? ' on' : '')} aria-label={flagged ? t.act.unstar : t.act.star} title={flagged ? t.act.unstar : t.act.star} aria-pressed={flagged} onClick={() => onAct({ type: 'flag', on: !flagged }, ids)}>
           <Icon name={flagged ? 'star-fill' : 'star'} size={17} />
         </button>
-        <button ref={moreBtn} type="button" className={'icon-btn sm' + (menu ? ' on-soft' : '')} aria-label={t.reader.more} aria-haspopup="dialog" aria-expanded={!!menu} onClick={() => setMenu(menu ? null : below(moreBtn.current!, 240, 'right'))}>
+        </>}
+        <button ref={moreBtn} type="button" className={'icon-btn sm' + (menu ? ' on-soft' : '')} aria-label={t.reader.more} title={t.reader.more} aria-haspopup="dialog" aria-expanded={!!menu} onClick={() => setMenu(menu ? null : below(moreBtn.current!, 240, 'right'))}>
           <Icon name="moreV" size={17} />
         </button>
       </div>
@@ -325,10 +329,12 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
               <div className="thread-head">
                 <h1 className="thread-subject">{last.subject || t.list.noSubject}</h1>
                 <div className="thread-meta">
-                  {tags.map((l) => <Tag key={l.id} label={l} onRemove={(id) => onAct({ type: 'label', id, on: false }, ids)} />)}
-                  <button type="button" className="add-label" aria-haspopup="dialog" aria-expanded={!!labelAt} onClick={(e) => setLabelAt(labelAt ? null : below(e.currentTarget, 234))}>
-                    <Icon name="tag" size={13} /> {tags.length ? t.reader.label : t.reader.addLabel}
-                  </button>
+                  {tags.map((l) => <Tag key={l.id} label={l} onRemove={acts.organize ? (id) => onAct({ type: 'label', id, on: false }, ids) : undefined} />)}
+                  {acts.organize && (
+                    <button type="button" className="add-label" aria-haspopup="dialog" aria-expanded={!!labelAt} onClick={(e) => setLabelAt(labelAt ? null : below(e.currentTarget, 234))}>
+                      <Icon name="tag" size={13} /> {tags.length ? t.reader.label : t.reader.addLabel}
+                    </button>
+                  )}
                   <span className="thread-n">{t.reader.count(emails.length)}</span>
                 </div>
               </div>
@@ -343,10 +349,10 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
                     <Icon name={replyMode === 'replyAll' ? 'replyAll' : 'reply'} size={15} />
                     {replyMode === 'replyAll' ? t.compose.replyAllTitle : t.compose.replyTitle}
                     {replyMode === 'reply' && <b className="qr-who"> {nameOf(replyRecipients(last, 'reply', me).to[0])}</b>}
-                    <button type="button" className="icon-btn sm qr-expand" aria-label={t.compose.openEditor} onClick={() => { if (onCompose(replyInit(last, replyMode, replyText, me, quoteDate))) closeReply(); }}>
+                    <button type="button" className="icon-btn sm qr-expand" aria-label={t.compose.openEditor} title={t.compose.openEditor} onClick={() => { if (onCompose(replyInit(last, replyMode, replyText, me, quoteDate))) closeReply(); }}>
                       <Icon name="expand" size={15} />
                     </button>
-                    <button type="button" className="icon-btn sm" aria-label={t.compose.cancelReply} onClick={closeReply}>
+                    <button type="button" className="icon-btn sm" aria-label={t.compose.cancelReply} title={t.compose.cancelReply} onClick={closeReply}>
                       <Icon name="x" size={16} />
                     </button>
                   </div>

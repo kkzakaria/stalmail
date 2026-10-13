@@ -41,7 +41,7 @@ export function Sheet({ title, sub, head, label, className, onClose, children }:
             <b>{title}</b>
             {sub && <span>{sub}</span>}
           </div>
-          <button type="button" className="icon-btn sm" onClick={onClose} aria-label={t.common.close}>
+          <button type="button" className="icon-btn sm" onClick={onClose} aria-label={t.common.close} title={t.common.close}>
             <Icon name="x" size={17} />
           </button>
         </div>

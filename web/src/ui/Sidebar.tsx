@@ -1,5 +1,5 @@
 // Barre latérale (portage de design/mail-views.jsx : Sidebar, NavLabels, ThemePicker, menu utilisateur).
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { FOLDERS, type Folder, type Route } from '../app/route';
 import type { Theme } from '../app/theme';
 import { useFocusTrap } from '../app/useFocusTrap';
@@ -8,7 +8,8 @@ import type { Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import { Avatar, colorFor, type Label } from './bits';
 import { Icon } from './icons';
-import { Sheet } from './Popover';
+import { LabelCreate } from './LabelMenu';
+import { below, Popover, Sheet, type Point } from './Popover';
 
 const ICONS: Record<Folder, string> = { inbox: 'inbox', starred: 'star', sent: 'send', drafts: 'draft', archive: 'archive', junk: 'spam', trash: 'trash' };
 const NAV_LABELS_MAX = 5;
@@ -98,8 +99,34 @@ function UserMenu({ onClose, ...p }: MenuActions & { onClose: () => void }) {
   );
 }
 
-function NavLabels({ labels, active, onPick }: { labels: Label[]; active: string | null; onPick: (id: string) => void }) {
+// Clic droit (appui long au doigt) sur une étiquette : menu avec la suppression, confirmée ensuite par MailApp.
+function NavLabels({ labels, active, onPick, onMenu }: { labels: Label[]; active: string | null; onPick: (id: string) => void; onMenu: (label: Label, at: Point) => void }) {
   const [expanded, setExpanded] = useState(false);
+  const press = useRef<{ timer?: ReturnType<typeof setTimeout>; x: number; y: number; fired: boolean }>({ x: 0, y: 0, fired: false });
+  useEffect(() => () => clearTimeout(press.current.timer), []);
+  // Le clic qui suit l'appui long part juste après pointerup ; sans clic (doigt glissé, annulé), fired ne doit pas survivre.
+  const release = () => {
+    const p = press.current;
+    clearTimeout(p.timer);
+    if (p.fired) setTimeout(() => (p.fired = false));
+  };
+  const touchHandlers = (l: Label) => ({
+    onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
+      if (e.pointerType !== 'touch') return;
+      const p = press.current;
+      Object.assign(p, { x: e.clientX, y: e.clientY, fired: false });
+      p.timer = setTimeout(() => {
+        p.fired = true;
+        onMenu(l, { x: p.x, y: p.y });
+      }, 460);
+    },
+    onPointerMove: (e: PointerEvent<HTMLButtonElement>) => {
+      const p = press.current;
+      if (Math.abs(e.clientX - p.x) > 9 || Math.abs(e.clientY - p.y) > 9) clearTimeout(p.timer);
+    },
+    onPointerUp: release,
+    onPointerCancel: release,
+  });
   const overflow = labels.length > NAV_LABELS_MAX;
   let shown = expanded || !overflow ? labels : labels.slice(0, NAV_LABELS_MAX);
   if (!expanded && active && !shown.some((l) => l.id === active)) {
@@ -110,7 +137,21 @@ function NavLabels({ labels, active, onPick }: { labels: Label[]; active: string
   return (
     <>
       {shown.map((l) => (
-        <button key={l.id} type="button" className={'nav-item' + (active === l.id ? ' active' : '')} aria-current={active === l.id ? 'page' : undefined} onClick={() => onPick(l.id)}>
+        <button
+          key={l.id}
+          type="button"
+          className={'nav-item' + (active === l.id ? ' active' : '')}
+          aria-current={active === l.id ? 'page' : undefined}
+          onClick={() => {
+            if (press.current.fired) press.current.fired = false; // le clic qui suit l'appui long n'ouvre pas l'étiquette
+            else onPick(l.id);
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            if (!press.current.fired) onMenu(l, { x: e.clientX, y: e.clientY });
+          }}
+          {...touchHandlers(l)}
+        >
           <span className="dot" style={{ background: l.color }} />
           <span className="txt">{l.name}</span>
         </button>
@@ -125,7 +166,7 @@ function NavLabels({ labels, active, onPick }: { labels: Label[]; active: string
   );
 }
 
-export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose, sheet, onCloseSheet }: {
+export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes, labels, route, open, loading, theme, onTheme, onNavigate, onClose, onLogout, onCompose, onCreateLabel, onDeleteLabel, sheet, onCloseSheet }: {
   user: User;
   accounts: JmapAccount[];
   accountId: string;
@@ -141,10 +182,14 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
   onClose: () => void;
   onLogout: () => void;
   onCompose: () => void;
+  onCreateLabel: (name: string, color: string) => void;
+  onDeleteLabel: (label: Label) => void;
   sheet: boolean; // téléphone : menu du compte en feuille, ouvert par l'avatar de la liste
   onCloseSheet: () => void;
 }) {
   const [menu, setMenu] = useState(false);
+  const [createAt, setCreateAt] = useState<Point | null>(null);
+  const [labelMenu, setLabelMenu] = useState<{ label: Label; at: Point } | null>(null);
   const close = () => {
     setMenu(false);
     onCloseSheet();
@@ -185,7 +230,7 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
       <div className={'nav-scrim' + (open ? ' show' : '')} onClick={onClose} />
       <aside className={'nav' + (open ? ' open' : '') + (anim ? ' nav-anim' : '')} aria-label={t.nav.label}>
         <div className="account-wrap">
-          <button type="button" className={'account' + (menu ? ' open' : '')} aria-label={t.nav.accountMenu} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+          <button type="button" className={'account' + (menu ? ' open' : '')} aria-label={t.nav.accountMenu} title={t.nav.accountMenu} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
             <Avatar name={user.name} color={colorFor(user.email)} />
             <div className="meta">
               <b>{user.name}</b>
@@ -211,11 +256,39 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
               );
             })}
           </nav>
-          {labels.length > 0 && (
-            <nav className="nav-section" aria-label={t.nav.labels}>
-              <div className="label">{t.nav.labels}</div>
-              <NavLabels labels={labels} active={label} onPick={(id) => onNavigate({ name: 'label', id })} />
-            </nav>
+          <nav className="nav-section" aria-label={t.nav.labels}>
+            <div className="label">
+              {t.nav.labels}
+              <button type="button" className="add" aria-label={t.labels.create} title={t.labels.create} aria-haspopup="dialog" aria-expanded={!!createAt} onClick={(e) => setCreateAt(createAt ? null : below(e.currentTarget, 234, 'right'))}>
+                <Icon name="plus" size={14} />
+              </button>
+            </div>
+            <NavLabels labels={labels} active={label} onPick={(id) => onNavigate({ name: 'label', id })} onMenu={(l, at) => setLabelMenu({ label: l, at })} />
+          </nav>
+          {labelMenu && (
+            <Popover at={labelMenu.at} title={labelMenu.label.name} width={220} onClose={() => setLabelMenu(null)}>
+              <button
+                type="button"
+                className="pop-item danger"
+                onClick={() => {
+                  setLabelMenu(null);
+                  onDeleteLabel(labelMenu.label);
+                }}
+              >
+                <Icon name="trash2" size={16} className="ico" /> {t.settings.labelDelete(labelMenu.label.name)}
+              </button>
+            </Popover>
+          )}
+          {createAt && (
+            <Popover at={createAt} title={t.labels.create} width={234} onClose={() => setCreateAt(null)}>
+              <LabelCreate
+                onCreate={(n, c) => {
+                  setCreateAt(null);
+                  onCreateLabel(n, c);
+                }}
+                onCancel={() => setCreateAt(null)}
+              />
+            </Popover>
           )}
         </div>
       </aside>

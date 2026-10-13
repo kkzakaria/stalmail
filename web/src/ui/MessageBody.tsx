@@ -158,7 +158,7 @@ export function MessageBody({ email, download, allowRemote, onAllowRemote }: { e
                   <div className="fn">{name}</div>
                   <div className="fs">{formatSize(a.size)}</div>
                 </div>
-                <button type="button" className="icon-btn sm attach-dl" aria-label={t.reader.download(name)} onClick={() => void save(a.blobId!, name, a.type)}>
+                <button type="button" className="icon-btn sm attach-dl" aria-label={t.reader.download(name)} title={t.reader.download(name)} onClick={() => void save(a.blobId!, name, a.type)}>
                   <Icon name="download" size={16} />
                 </button>
               </div>

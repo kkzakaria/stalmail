@@ -87,7 +87,7 @@ export function DateFilter({ value, onChange, touch }: { value: Value; onChange:
         className={'chip date-chip' + (value.id !== 'all' ? ' on' : '') + (at ? ' open' : '')}
         aria-haspopup="dialog"
         aria-expanded={!!at}
-        aria-label={custom ? customLabel(value) : t.date.label}
+        aria-label={custom ? customLabel(value) : t.date.label} title={custom ? customLabel(value) : t.date.label}
         onClick={() => (at ? close() : setAt(below(btn.current!, 268)))}
       >
         <Icon name={custom ? 'calendar' : cur.icon} size={14} className="ico" />

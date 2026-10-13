@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { emailsBySubject, env, expectInbox, jmap, roleId, row, sendMail, signIn } from './helpers';
 
 const alice = () => env('E2E_ALICE_EMAIL');
@@ -20,7 +20,7 @@ test('étiqueter un fil de deux messages : les deux emails reçoivent l’étiqu
   await expect(r).toContainText('· 2', { timeout: 20_000 });
   await r.click();
   await page.getByRole('button', { name: 'Ajouter une étiquette' }).click();
-  await page.getByRole('button', { name: 'Nouvelle étiquette' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Nouvelle étiquette' }).click();
   await page.getByLabel('Nom de l’étiquette').fill(name);
   await page.getByRole('button', { name: 'Créer' }).click();
   await expect(page.getByRole('navigation', { name: 'Étiquettes' }).getByRole('button', { name })).toBeVisible();
@@ -60,7 +60,7 @@ test('menu contextuel : mettre en favori', async ({ page }) => {
   await expect.poll(async () => (await emailsBySubject(subject))[0]?.keywords.$flagged ?? false).toBe(true);
 });
 
-test('corbeille : suppression définitive après confirmation', async ({ page }) => {
+test('corbeille : restaurer ou supprimer définitivement, ni favori ni épingle ni étiquette', async ({ page }) => {
   const subject = `définitif ${Date.now()}`;
   sendMail(alice(), subject);
   await expect(row(page, subject)).toBeVisible({ timeout: 15_000 });
@@ -69,6 +69,9 @@ test('corbeille : suppression définitive après confirmation', async ({ page })
   await page.getByRole('navigation', { name: 'Dossiers' }).getByRole('button', { name: 'Corbeille' }).click();
   await expect(page.getByRole('heading', { name: 'Corbeille' })).toBeVisible();
   await row(page, subject).hover();
+  await expect(row(page, subject).getByRole('button', { name: 'Restaurer' })).toBeVisible();
+  for (const name of ['Mettre en favori', 'Épingler', 'Étiqueter']) await expect(row(page, subject).getByRole('button', { name })).toHaveCount(0);
+  await expect(row(page, subject).getByRole('button', { name: 'Supprimer définitivement' })).toHaveCSS('color', 'rgb(214, 73, 59)');
   await row(page, subject).getByRole('button', { name: 'Supprimer définitivement' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
   await expect(row(page, subject)).toHaveCount(0);
@@ -108,4 +111,53 @@ test('réglages → étiquettes : renommer, puis supprimer sans perdre le messag
   const archive = (await roleId('archive'))!;
   await expect.poll(async () => (await emailsBySubject(subject)).map((e) => e.mailboxIds)).toEqual([{ [archive]: true }]);
   expect((await jmap([['Mailbox/get', { ids: [labelId] }, 'g']]))[0][1].notFound).toEqual([labelId]);
+});
+
+test('barre latérale : « + » crée une étiquette sans quitter la boîte', async ({ page }) => {
+  const name = `Barre ${Date.now()}`;
+  const section = page.getByRole('navigation', { name: 'Étiquettes' });
+  await section.hover();
+  await section.getByRole('button', { name: 'Nouvelle étiquette' }).click();
+  await page.getByRole('dialog', { name: 'Nouvelle étiquette' }).getByLabel('Nom de l’étiquette').fill(name);
+  await page.getByRole('dialog', { name: 'Nouvelle étiquette' }).getByRole('button', { name: 'Créer' }).click();
+  const more = section.getByRole('button', { name: /de plus$/ }); // plus de 5 étiquettes : liste repliée
+  if (await more.count()) await more.click();
+  await expect(section.getByRole('button', { name })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Boîte de réception' })).toBeVisible();
+  const boxes = (await jmap([['Mailbox/get', { ids: null, properties: ['name'] }, 'm']]))[0][1].list as { name: string }[];
+  expect(boxes.some((b) => b.name === name)).toBe(true);
+});
+
+// Étiquette créée côté serveur, puis rechargement : ne dépend pas du délai de la notification push.
+async function sidebarLabel(page: Page, name: string) {
+  await jmap([['Mailbox/set', { create: { l: { name, isSubscribed: true } } }, 's']]);
+  await page.reload();
+  const section = page.getByRole('navigation', { name: 'Étiquettes' });
+  const more = section.getByRole('button', { name: /de plus$/ });
+  await expect(section.getByRole('button', { name }).or(more)).toBeVisible({ timeout: 15_000 });
+  if (await more.count()) await more.click();
+  return section;
+}
+
+test('barre latérale : clic droit sur une étiquette → supprimer, après confirmation', async ({ page }) => {
+  const name = `Clic droit ${Date.now()}`;
+  const section = await sidebarLabel(page, name);
+  await section.getByRole('button', { name }).click({ button: 'right' });
+  await page.getByRole('dialog').getByRole('button', { name: `Supprimer « ${name} »` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
+  await expect(section.getByRole('button', { name })).toHaveCount(0);
+  const boxes = (await jmap([['Mailbox/get', { ids: null, properties: ['name'] }, 'm']]))[0][1].list as { name: string }[];
+  expect(boxes.some((b) => b.name === name)).toBe(false);
+});
+
+test('barre latérale : après un appui long sans clic, le clic suivant ouvre l’étiquette', async ({ page }) => {
+  const name = `Appui long ${Date.now()}`;
+  const section = await sidebarLabel(page, name);
+  const label = section.getByRole('button', { name });
+  await label.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10 });
+  await expect(page.getByRole('dialog').getByRole('button', { name: `Supprimer « ${name} »` })).toBeVisible();
+  await label.dispatchEvent('pointercancel', { pointerType: 'touch' }); // doigt relevé sans clic
+  await page.keyboard.press('Escape');
+  await label.click();
+  await expect(label).toHaveAttribute('aria-current', 'page');
 });

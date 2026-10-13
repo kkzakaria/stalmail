@@ -330,6 +330,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       await store.deleteLabel(label.id);
       setColors((c) => removeLabelColor(c, label.id, colorScope));
       show(t.settings.labelDeleted(label.name));
+      if (route.name === 'label' && route.id === label.id) navigate({ name: 'folder', folder: 'inbox' }, { replace: true });
     } catch (e) {
       if (e instanceof JmapError && e.type === 'mailboxHasChild') show(t.settings.labelHasChildren);
       else if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
@@ -397,14 +398,14 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     }),
     archive: () => {
       const id = !mode && current();
-      if (id) onAct(acts.primary.a, [id]);
+      if (id && acts.primary) onAct(acts.primary.a, [id]);
     },
     trash: () => {
       const id = !mode && current();
       if (id) onAct(acts.del.a, [id]);
     },
     star: () => {
-      const id = !mode && current();
+      const id = !mode && acts.organize && current();
       if (!id) return;
       const row = items.find((i) => i.threadId === id);
       const flagged = row ? !!row.keywords.$flagged : !!s.thread?.emails.some((e) => e.keywords.$flagged);
@@ -448,6 +449,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             navigate(r);
           }}
           onClose={() => setNavOpen(false)}
+          onCreateLabel={(n, c) => void createLabel(n, c, [])}
+          onDeleteLabel={(label) => setConfirm({ kind: 'label', label })}
           onLogout={() => setConfirm({ kind: 'logout' })}
           onCompose={() => {
             setNavOpen(false);
@@ -538,7 +541,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
             onError={(msg) => show(msg)}
           />
         ) : (
-          <button type="button" className="fab" aria-label={t.compose.new} onClick={newMessage}>
+          <button type="button" className="fab" aria-label={t.compose.new} title={t.compose.new} onClick={newMessage}>
             <Icon name="compose" size={19} />
             <span className="fab-label">{t.compose.new}</span>
           </button>

@@ -101,7 +101,7 @@ function Appearance({ theme, onTheme }: { theme: Theme; onTheme: (v: Theme) => v
       <Card title={t.settings.accent}>
         <div className="set-accent-row">
           {ACCENTS.map((c) => (
-            <button key={c} type="button" className={'set-accent' + (p.accent === c ? ' on' : '')} style={{ background: c }} aria-label={t.settings.accentName(c)} aria-pressed={p.accent === c} onClick={() => setPrefs({ accent: c })}>
+            <button key={c} type="button" className={'set-accent' + (p.accent === c ? ' on' : '')} style={{ background: c }} aria-label={t.settings.accentName(c)} title={t.settings.accentName(c)} aria-pressed={p.accent === c} onClick={() => setPrefs({ accent: c })}>
               {p.accent === c && <Icon name="check" size={16} />}
             </button>
           ))}
@@ -209,7 +209,7 @@ function Profile({ identity, onSave, onToast }: { identity: Identity; onSave: Sa
         <Row title={t.settings.address} desc={t.settings.addressDesc}>
           <div className="set-copy">
             <span>{identity.email}</span>
-            <button type="button" className="icon-btn sm" aria-label={t.settings.copy} onClick={() => void navigator.clipboard?.writeText(identity.email).then(() => onToast(t.settings.copied), () => undefined)}>
+            <button type="button" className="icon-btn sm" aria-label={t.settings.copy} title={t.settings.copy} onClick={() => void navigator.clipboard?.writeText(identity.email).then(() => onToast(t.settings.copied), () => undefined)}>
               <Icon name="copy" size={15} />
             </button>
           </div>
@@ -286,12 +286,12 @@ function SigEditor({ identity, onSave, onToast }: { identity: Identity; onSave: 
   return (
     <div className="sig-editor">
       <div className="sig-toolbar">
-        <button type="button" className="tb-btn" aria-label={t.compose.bold} onMouseDown={keep} onClick={() => exec('bold')}><Icon name="bold" size={16} /></button>
-        <button type="button" className="tb-btn" aria-label={t.compose.italic} onMouseDown={keep} onClick={() => exec('italic')}><Icon name="italic" size={16} /></button>
-        <button type="button" className="tb-btn" aria-label={t.compose.underline} onMouseDown={keep} onClick={() => exec('underline')}><Icon name="underline" size={16} /></button>
+        <button type="button" className="tb-btn" aria-label={t.compose.bold} title={t.compose.bold} onMouseDown={keep} onClick={() => exec('bold')}><Icon name="bold" size={16} /></button>
+        <button type="button" className="tb-btn" aria-label={t.compose.italic} title={t.compose.italic} onMouseDown={keep} onClick={() => exec('italic')}><Icon name="italic" size={16} /></button>
+        <button type="button" className="tb-btn" aria-label={t.compose.underline} title={t.compose.underline} onMouseDown={keep} onClick={() => exec('underline')}><Icon name="underline" size={16} /></button>
         <span className="tb-sep" />
-        <button type="button" className="tb-btn" aria-label={t.compose.link} onMouseDown={keep} onClick={addLink}><Icon name="link" size={16} /></button>
-        <button type="button" className="tb-btn" aria-label={t.compose.image} onMouseDown={keep} onClick={() => fileRef.current?.click()}><Icon name="image" size={16} /></button>
+        <button type="button" className="tb-btn" aria-label={t.compose.link} title={t.compose.link} onMouseDown={keep} onClick={addLink}><Icon name="link" size={16} /></button>
+        <button type="button" className="tb-btn" aria-label={t.compose.image} title={t.compose.image} onMouseDown={keep} onClick={() => fileRef.current?.click()}><Icon name="image" size={16} /></button>
         <input ref={fileRef} type="file" accept={IMAGE_TYPES.join(',')} hidden onChange={addImage} />
       </div>
       <div ref={ref} className="rte sig-rte" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={t.settings.signature} data-placeholder={t.settings.sigPlaceholder} onBlur={commit} onPaste={onPaste} />
@@ -336,7 +336,7 @@ function Swatches({ value, label, onPick }: { value: string; label: (c: string) 
   return (
     <div className="swatches">
       {PALETTE.map((c) => (
-        <button key={c} type="button" className={'sw' + (value === c ? ' on' : '')} style={{ background: c }} aria-label={label(c)} aria-pressed={value === c} onClick={() => onPick(c)} />
+        <button key={c} type="button" className={'sw' + (value === c ? ' on' : '')} style={{ background: c }} aria-label={label(c)} title={label(c)} aria-pressed={value === c} onClick={() => onPick(c)} />
       ))}
     </div>
   );
@@ -354,7 +354,7 @@ function LabelRow({ label, ops }: { label: Label; ops: LabelOps }) {
   return (
     <div className="set-label-row">
       <div className="set-label-color">
-        <button type="button" className="set-label-dot" style={{ background: label.color }} aria-label={t.settings.labelColor(label.name)} aria-expanded={colors} onClick={() => setColors((o) => !o)} />
+        <button type="button" className="set-label-dot" style={{ background: label.color }} aria-label={t.settings.labelColor(label.name)} title={t.settings.labelColor(label.name)} aria-expanded={colors} onClick={() => setColors((o) => !o)} />
         {colors && (
           <>
             <div className="menu-scrim" onClick={() => setColors(false)} />
@@ -386,7 +386,7 @@ function LabelRow({ label, ops }: { label: Label; ops: LabelOps }) {
           }
         }}
       />
-      <button type="button" className="icon-btn sm set-label-del" aria-label={t.settings.labelDelete(label.name)} onClick={() => ops.onDelete(label)}>
+      <button type="button" className="icon-btn sm set-label-del" aria-label={t.settings.labelDelete(label.name)} title={t.settings.labelDelete(label.name)} onClick={() => ops.onDelete(label)}>
         <Icon name="trash2" size={16} />
       </button>
     </div>
@@ -438,7 +438,7 @@ function Labels({ labels, ops }: { labels: Label[]; ops: LabelOps }) {
           <button type="button" className="btn-primary" style={{ height: 32, fontSize: 12.5 }} disabled={!name.trim()} onClick={submit}>
             {t.settings.labelCreate}
           </button>
-          <button type="button" className="icon-btn sm" aria-label={t.settings.labelCancel} onClick={close}>
+          <button type="button" className="icon-btn sm" aria-label={t.settings.labelCancel} title={t.settings.labelCancel} onClick={close}>
             <Icon name="x" size={16} />
           </button>
         </div>
@@ -588,14 +588,14 @@ export function Settings(p: SettingsProps) {
   return (
     <section className="settings" aria-label={t.settings.title}>
       <div className="set-top">
-        <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} onClick={p.onOpenNav}>
+        <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} title={t.nav.menu} onClick={p.onOpenNav}>
           <Icon name="menu" size={20} />
         </button>
         {drill && (
           <button
             type="button"
             className="icon-btn sm set-back"
-            aria-label={t.settings.back}
+            aria-label={t.settings.back} title={t.settings.back}
             onClick={() => {
               backToList.current = true;
               setDrill(false);
@@ -606,7 +606,7 @@ export function Settings(p: SettingsProps) {
         )}
         <h2>{t.settings.title}</h2>
         <span className="set-top-sp" />
-        <button type="button" className="icon-btn sm" aria-label={t.settings.close} onClick={p.onClose}>
+        <button type="button" className="icon-btn sm" aria-label={t.settings.close} title={t.settings.close} onClick={p.onClose}>
           <Icon name="x" size={18} />
         </button>
       </div>
