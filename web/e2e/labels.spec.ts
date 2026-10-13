@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { emailsBySubject, env, expectInbox, jmap, roleId, row, sendMail, signIn } from './helpers';
 
 const alice = () => env('E2E_ALICE_EMAIL');
@@ -128,13 +128,20 @@ test('barre latérale : « + » crée une étiquette sans quitter la boîte', as
   expect(boxes.some((b) => b.name === name)).toBe(true);
 });
 
-test('barre latérale : clic droit sur une étiquette → supprimer, après confirmation', async ({ page }) => {
-  const name = `Clic droit ${Date.now()}`;
+// Étiquette créée côté serveur, puis rechargement : ne dépend pas du délai de la notification push.
+async function sidebarLabel(page: Page, name: string) {
   await jmap([['Mailbox/set', { create: { l: { name, isSubscribed: true } } }, 's']]);
+  await page.reload();
   const section = page.getByRole('navigation', { name: 'Étiquettes' });
   const more = section.getByRole('button', { name: /de plus$/ });
   await expect(section.getByRole('button', { name }).or(more)).toBeVisible({ timeout: 15_000 });
   if (await more.count()) await more.click();
+  return section;
+}
+
+test('barre latérale : clic droit sur une étiquette → supprimer, après confirmation', async ({ page }) => {
+  const name = `Clic droit ${Date.now()}`;
+  const section = await sidebarLabel(page, name);
   await section.getByRole('button', { name }).click({ button: 'right' });
   await page.getByRole('dialog').getByRole('button', { name: `Supprimer « ${name} »` }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
@@ -145,11 +152,7 @@ test('barre latérale : clic droit sur une étiquette → supprimer, après conf
 
 test('barre latérale : après un appui long sans clic, le clic suivant ouvre l’étiquette', async ({ page }) => {
   const name = `Appui long ${Date.now()}`;
-  await jmap([['Mailbox/set', { create: { l: { name, isSubscribed: true } } }, 's']]);
-  const section = page.getByRole('navigation', { name: 'Étiquettes' });
-  const more = section.getByRole('button', { name: /de plus$/ });
-  await expect(section.getByRole('button', { name }).or(more)).toBeVisible({ timeout: 15_000 });
-  if (await more.count()) await more.click();
+  const section = await sidebarLabel(page, name);
   const label = section.getByRole('button', { name });
   await label.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10 });
   await expect(page.getByRole('dialog').getByRole('button', { name: `Supprimer « ${name} »` })).toBeVisible();
