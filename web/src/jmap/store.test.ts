@@ -77,6 +77,7 @@ function fakeServer(emails: Item[]) {
       return { list: tids.filter((tid) => threadOf(tid).length).map((tid) => ({ id: tid, emailIds: threadOf(tid) })) };
     },
     'Email/set': (a) => {
+      if (a.ifInState && a.ifInState !== `E${version}`) return ['error', { type: 'stateMismatch' }];
       const update = (a.update ?? {}) as Record<string, Patch>;
       if (fail) return { notUpdated: Object.fromEntries(Object.keys(update).map((k) => [k, { type: 'serverFail' }])) };
       for (const [eid, p] of Object.entries(update)) db.set(eid, applyPatch(db.get(eid)!, p));
@@ -398,7 +399,7 @@ describe('store', () => {
     const srv = fakeServer([item(1, { mailboxIds: { tr: true } })]);
     const s = await ready(srv, folder('trash'));
     expect(await s.act({ type: 'destroy' }, ['t1'])).toBeNull();
-    expect(srv.calls('Email/set')[0].args).toEqual({ destroy: ['e1'] });
+    expect(srv.calls('Email/set')[0].args).toMatchObject({ destroy: ['e1'] });
     expect(s.getState().list!.items).toEqual([]);
   });
 
@@ -406,7 +407,7 @@ describe('store', () => {
     const srv = fakeServer([item(1, { mailboxIds: { in: true } }), item(2, { threadId: 't1', mailboxIds: { tr: true } })]);
     const s = await ready(srv, folder('trash'));
     await s.act({ type: 'destroy' }, ['t1']);
-    expect(srv.calls('Email/set')[0].args).toEqual({ destroy: ['e2'] });
+    expect(srv.calls('Email/set')[0].args).toMatchObject({ destroy: ['e2'] });
   });
 
   it('supprimer définitivement sans rien à détruire : échec signalé, la ligne retirée revient', async () => {
@@ -415,6 +416,20 @@ describe('store', () => {
     srv.db.set('e1', { ...srv.db.get('e1')!, mailboxIds: { in: true } }); // déplacé ailleurs, sans changement d'état signalé
     await expect(s.act({ type: 'destroy' }, ['t1'])).rejects.toThrow('nothingToDestroy');
     expect(srv.calls('Email/set')).toHaveLength(0);
+    expect(threads(s)).toEqual(['t1']);
+  });
+
+  it('supprimer définitivement : un changement entre la lecture et la destruction annule tout', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { tr: true } })]);
+    const s = await ready(srv, folder('trash'));
+    const get = srv.h['Email/get'];
+    srv.h['Email/get'] = (a, id) => {
+      const r = get(a, id);
+      if (id === 'g') srv.bump(); // email modifié ailleurs juste après la lecture
+      return r;
+    };
+    await expect(s.act({ type: 'destroy' }, ['t1'])).rejects.toThrow();
+    expect(srv.db.has('e1')).toBe(true);
     expect(threads(s)).toEqual(['t1']);
   });
 

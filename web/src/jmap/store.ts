@@ -246,11 +246,13 @@ export function createStore(client: Pick<Client, 'request'>) {
         // Seulement les emails du dossier affiché : un brouillon de réponse ne détruit pas le message reçu du même fil.
         const view = before.list?.params.view;
         const r = await client.request([['Email/get', { ids: emailIds, properties: ['mailboxIds', 'keywords'] }, 'g']]);
-        const doomed = view ? result<{ list: EmailState[] }>(r, 'g').list.filter((e) => inView(e, view, roles())).map((e) => e.id) : [];
+        const got = result<{ list: EmailState[]; state: string }>(r, 'g');
+        const doomed = view ? got.list.filter((e) => inView(e, view, roles())).map((e) => e.id) : [];
         // Rien à détruire (vue inconnue, emails déplacés entre-temps) : échec visible, le catch remet les lignes.
         if (!doomed.length) throw new JmapError('nothingToDestroy');
         if (g !== gen) throw new JmapError('accountChanged');
-        setResult(await client.request([['Email/set', { destroy: doomed }, 'd']]), 'd');
+        // ifInState : un email déplacé entre la lecture et la destruction fait échouer l'ensemble (stateMismatch).
+        setResult(await client.request([['Email/set', { ifInState: got.state, destroy: doomed }, 'd']]), 'd');
         return null;
       }
       if (a.type === 'archive' || (a.type === 'label' && !a.on)) await ensureArchive();
