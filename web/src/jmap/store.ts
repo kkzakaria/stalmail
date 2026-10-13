@@ -233,6 +233,11 @@ export function createStore(client: Pick<Client, 'request'>) {
     if (!emailIds.length) return null;
     const g = gen;
     const before = { list: state.list, thread: state.thread };
+    const restore = () => {
+      if (g !== gen) return;
+      if (before.list && state.list?.key === before.list.key) setList(before.list);
+      if (before.thread && state.thread?.id === before.thread.id) set({ thread: before.thread });
+    };
     pending++;
     actions++;
     optimistic(a, threadIds, leads);
@@ -242,7 +247,10 @@ export function createStore(client: Pick<Client, 'request'>) {
         const view = before.list?.params.view;
         const r = await client.request([['Email/get', { ids: emailIds, properties: ['mailboxIds', 'keywords'] }, 'g']]);
         const doomed = view ? result<{ list: EmailState[] }>(r, 'g').list.filter((e) => inView(e, view, roles())).map((e) => e.id) : [];
-        if (!doomed.length) return null;
+        if (!doomed.length) {
+          restore(); // rien à faire : les lignes retirées d'avance reviennent
+          return null;
+        }
         if (g !== gen) throw new JmapError('accountChanged');
         setResult(await client.request([['Email/set', { destroy: doomed }, 'd']]), 'd');
         return null;
@@ -259,7 +267,10 @@ export function createStore(client: Pick<Client, 'request'>) {
         const inv = inversePatch(p, e);
         if (Object.keys(inv).length) snapshot[e.id] = inv;
       }
-      if (!Object.keys(update).length) return null;
+      if (!Object.keys(update).length) {
+        restore();
+        return null;
+      }
       if (g !== gen) throw new JmapError('accountChanged'); // les ids sont ceux de l'ancien compte
       setResult(await client.request([['Email/set', { update }, 's']]), 's');
       return async () => {
@@ -268,10 +279,7 @@ export function createStore(client: Pick<Client, 'request'>) {
         await sync();
       };
     } catch (e) {
-      if (g === gen) {
-        if (before.list && state.list?.key === before.list.key) setList(before.list);
-        if (before.thread && state.thread?.id === before.thread.id) set({ thread: before.thread });
-      }
+      restore();
       throw e;
     } finally {
       if (g === gen) {

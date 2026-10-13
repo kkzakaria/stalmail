@@ -409,6 +409,15 @@ describe('store', () => {
     expect(srv.calls('Email/set')[0].args).toEqual({ destroy: ['e2'] });
   });
 
+  it('supprimer définitivement sans rien à détruire : la ligne retirée revient', async () => {
+    const srv = fakeServer([item(1, { mailboxIds: { tr: true } })]);
+    const s = await ready(srv, folder('trash'));
+    srv.db.set('e1', { ...srv.db.get('e1')!, mailboxIds: { in: true } }); // déplacé ailleurs, sans changement d'état signalé
+    expect(await s.act({ type: 'destroy' }, ['t1'])).toBeNull();
+    expect(srv.calls('Email/set')).toHaveLength(0);
+    expect(threads(s)).toEqual(['t1']);
+  });
+
   it('cannotCalculateChanges : boîtes et liste rechargées', async () => {
     const srv = fakeServer([item(1)]);
     const s = await ready(srv);
