@@ -104,6 +104,12 @@ function NavLabels({ labels, active, onPick, onMenu }: { labels: Label[]; active
   const [expanded, setExpanded] = useState(false);
   const press = useRef<{ timer?: ReturnType<typeof setTimeout>; x: number; y: number; fired: boolean }>({ x: 0, y: 0, fired: false });
   useEffect(() => () => clearTimeout(press.current.timer), []);
+  // Le clic qui suit l'appui long part juste après pointerup ; sans clic (doigt glissé, annulé), fired ne doit pas survivre.
+  const release = () => {
+    const p = press.current;
+    clearTimeout(p.timer);
+    if (p.fired) setTimeout(() => (p.fired = false));
+  };
   const touchHandlers = (l: Label) => ({
     onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
       if (e.pointerType !== 'touch') return;
@@ -118,8 +124,8 @@ function NavLabels({ labels, active, onPick, onMenu }: { labels: Label[]; active
       const p = press.current;
       if (Math.abs(e.clientX - p.x) > 9 || Math.abs(e.clientY - p.y) > 9) clearTimeout(p.timer);
     },
-    onPointerUp: () => clearTimeout(press.current.timer),
-    onPointerCancel: () => clearTimeout(press.current.timer),
+    onPointerUp: release,
+    onPointerCancel: release,
   });
   const overflow = labels.length > NAV_LABELS_MAX;
   let shown = expanded || !overflow ? labels : labels.slice(0, NAV_LABELS_MAX);

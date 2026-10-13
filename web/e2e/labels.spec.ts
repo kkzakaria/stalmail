@@ -142,3 +142,19 @@ test('barre latérale : clic droit sur une étiquette → supprimer, après conf
   const boxes = (await jmap([['Mailbox/get', { ids: null, properties: ['name'] }, 'm']]))[0][1].list as { name: string }[];
   expect(boxes.some((b) => b.name === name)).toBe(false);
 });
+
+test('barre latérale : après un appui long sans clic, le clic suivant ouvre l’étiquette', async ({ page }) => {
+  const name = `Appui long ${Date.now()}`;
+  await jmap([['Mailbox/set', { create: { l: { name, isSubscribed: true } } }, 's']]);
+  const section = page.getByRole('navigation', { name: 'Étiquettes' });
+  const more = section.getByRole('button', { name: /de plus$/ });
+  await expect(section.getByRole('button', { name }).or(more)).toBeVisible({ timeout: 15_000 });
+  if (await more.count()) await more.click();
+  const label = section.getByRole('button', { name });
+  await label.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10 });
+  await expect(page.getByRole('dialog').getByRole('button', { name: `Supprimer « ${name} »` })).toBeVisible();
+  await label.dispatchEvent('pointercancel', { pointerType: 'touch' }); // doigt relevé sans clic
+  await page.keyboard.press('Escape');
+  await label.click();
+  await expect(label).toHaveAttribute('aria-current', 'page');
+});
