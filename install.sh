@@ -572,6 +572,51 @@ cmd_status() {
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
 }
 
+# ---------- DNS automatique (spec 2026-10-13) ----------
+
+# Sortie de busybox nslookup → une valeur par ligne (TXT sans guillemets, MX « prio hôte », NS « hôte »).
+nslookup_values() {
+  sed -nE 's/^[^\t]+\t(text|mail exchanger|nameserver) = //p' | sed -E 's/^"(.*)"$/\1/'
+}
+
+txt_of_family() { grep -iE "^v=$1([ ;]|$)" || true; }
+
+record_state() {
+  local cur exp
+  cur=$(tr -s '[:space:]' ' ' <<<"$1" | sed 's/^ //; s/ $//')
+  exp=$(tr -s '[:space:]' ' ' <<<"$2" | sed 's/^ //; s/ $//')
+  if [[ -z $cur ]]; then echo absent; elif [[ $cur == "$exp" ]]; then echo same; else echo different; fi
+}
+
+mx_includes() { awk '{ sub(/\.$/, "", $2); print $2 }' | grep -qxF "$1"; }
+
+# Oui seulement sur réponse explicite dans un terminal : STALMAIL_ASSUME_YES n'y répond jamais.
+yes_no() {
+  [[ -t 0 ]] || return 1
+  local r
+  read -r -p "$1 [o/N] " r
+  [[ $r == [oOyY]* ]]
+}
+
+# dns_decide LIBELLÉ ACTUEL ATTENDU [ACTUEL2 ATTENDU2] → publish (absent ou identique) | keep (différent, sans accord).
+dns_decide() {
+  local label=$1 diff=0
+  shift
+  while (($# >= 2)); do
+    if [[ -n $2 && $(record_state "$1" "$2") == different ]]; then
+      diff=1
+      { info "$label actuel     : $1"; info "$label de Stalwart : $2"; } >&2
+    fi
+    shift 2
+  done
+  if ((diff == 0)) || yes_no "Remplacer votre $label par celui de Stalwart ?"; then echo publish; else echo keep; fi
+}
+
+dns_publish_list() {
+  jq -cn --arg s "$1" --arg d "$2" '{dkim: true, srv: true}
+    + (if $s == "publish" then {spf: true} + (if $d == "publish" then {dmarc: true} else {} end) else {} end)'
+}
+
 # ---------- Sauvegarde, restauration, mise à jour ----------
 
 ALPINE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
