@@ -1,6 +1,6 @@
 # stalmail 0.2.0 — DNS automatique : spécification de conception
 
-Date : 2026-10-13 · Statut : en revue (rév. 2, après relecture indépendante)
+Date : 2026-10-13 · Statut : validée (rév. 3 : vérifications en direct du §10, voir le plan)
 
 ## 1. Objectif
 
@@ -81,14 +81,15 @@ l'écran ; l'API est appelée avec l'administrateur du `.env`.
    la liste puis création d'une tâche `DnsManagement` par `x:Task/set`. Commande idempotente.
 5. **Rotation DKIM** : chaque clé active sans échéance reçoit `nextTransitionAt = maintenant + 90 j`,
    puis une tâche `DkimManagement` est créée. Aucune clé ne change aujourd'hui.
-6. **Suivi** de la tâche par son identifiant (renvoyé par `x:Task/set` ; au passage Manuel →
-   Automatique, la tâche créée par Stalwart est retrouvée par `x:Task/query`), toutes les 3 s, 120 s
-   au plus.
+6. **Suivi** des tâches `DnsManagement` du domaine (`x:Task/query`, filtrées sur `domainId` ; les
+   échecs antérieurs sont mis de côté), toutes les 3 s, 120 s au plus. Puis rotation DKIM (étape 5),
+   seulement après une publication réussie.
    - Disparue : succès. Les anciennes tâches `DnsManagement` en échec du domaine sont supprimées.
      Message : « publié chez <fournisseur> ; visible partout sous 30 min environ ; vérifiez avec
      ./install.sh status ». Pas de diagnostic DNS immédiat (cache).
    - `Failed` : affiche `failureReason`, rappelle que la publication a pu être partielle et que
      `./install.sh dns` peut être relancé ; code non nul.
+   - Confirmation finale `[o/N]` (helper `confirm` existant, auquel `STALMAIL_ASSUME_YES` répond).
    - Délai dépassé : avertissement, renvoi à `./install.sh status`.
 
 ## 5. `./install.sh status`
@@ -108,8 +109,10 @@ En plus de l'existant :
 
 - **Lectures de vérité** (prérequis, pré-contrôle de `dns`) : interrogation directe des serveurs
   faisant autorité, sans cache : `docker run --rm $ALPINE nslookup -type=<type> <nom> <ns>` (image
-  déjà épinglée dans install.sh), NS du domaine obtenus par dns.google. Le test e2e déclare son
-  serveur DNS local comme NS : pas de crochet spécial.
+  déjà épinglée dans install.sh), NS du domaine obtenus par dns.google. Le test e2e impose son
+  serveur DNS local par `DNS_CHECK_SERVER` (zone de test invisible depuis dns.google). busybox ne lit
+  que les 255 premiers octets d'un TXT : sans gêne pour SPF/DMARC (un SPF plus long paraît
+  « différent », donc gardé).
 - Le diagnostic existant (`resolve_txt` via dns.google) est inchangé.
 - Serveur faisant autorité injoignable : `dns` s'arrête sans rien écrire.
 
