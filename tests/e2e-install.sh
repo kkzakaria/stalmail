@@ -123,7 +123,14 @@ t "dns : SPF existant gardé (sans terminal)" bash -c 'grep -q "include:_spf.goo
 t "dns : TXT de vérification intact" bash -c 'grep -q "google-site-verification=abc" <<<"$1"' _ "$(dig TXT example.test)"
 t "dns : DMARC non publié (SPF gardé)" test -z "$(dig TXT _dmarc.example.test)"
 t "dns : SPF gardé expliqué" grep -q "SPF gardé" out-dns.txt
+keys() { echo '[["x:DkimSignature/get",{"ids":null,"properties":["stage","nextTransitionAt"]},"k"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.stage == "active") | .nextTransitionAt]'; }
+k1=$(keys)
+t "dns : 2 clés DKIM avec échéance" test "$(jq '[.[] | select(. != null)] | length' <<<"$k1")" = 2
+t "dns : échéance dans ~90 jours" test "$(jq -r '.[0][0:10]' <<<"$k1")" = "$(date -u -d '+90 days' +%F)"
+t "dns : tâche de rotation DKIM programmée" test "$(echo '[["x:Task/query",{"filter":{"@type":"DkimManagement"}},"q"]]' | api | jq '.methodResponses[0][1].ids | length')" -ge 1
+t "dns : rotation annoncée" grep -q "Rotation DKIM : prochaine le" out-dns.txt
 run out-dns2.txt ./install.sh dns
+t "dns : relance → échéances DKIM inchangées" test "$(keys)" = "$k1"
 t "dns : relance réussie" grep -q "Publié chez" out-dns2.txt
 # Review Focus 5 : échec (mauvais secret) puis relance réussie qui efface l'échec
 skey() { K=$1 jq -cn --arg s "$sid" '[["x:DnsServer/set",{update:{($s):{key:{"@type":"Value",secret:env.K}}}},"u"]]' | api >/dev/null; }

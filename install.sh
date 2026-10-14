@@ -668,6 +668,23 @@ dns_wait() {
   return 3
 }
 
+# Clés actives sans échéance → rotation dans 90 jours. Jamais « maintenant » : le gabarit de sélecteur est daté au jour,
+# une rotation le jour de création réutiliserait le même nom et Stalwart effacerait ensuite le TXT de la clé active.
+dkim_adopt() {
+  local did=$1 ids when resp
+  resp=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["domainId", "stage", "nextTransitionAt"]}, "g"]]' | stalwart_api) || return 1
+  ids=$(jq -c --arg d "$did" '[.methodResponses[0][1].list[]
+    | select(.domainId == $d and .stage == "active" and .nextTransitionAt == null) | .id]' <<<"$resp")
+  [[ $ids != '[]' ]] || return 0
+  when=$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)
+  resp=$(jq -cn --argjson ids "$ids" --arg w "$when" --arg d "$did" '
+      [["x:DkimSignature/set", {update: ($ids | map({(.): {nextTransitionAt: $w}}) | add)}, "u"],
+       ["x:Task/set", {create: {k: {"@type": "DkimManagement", domainId: $d}}}, "t"]]' | stalwart_api) || return 1
+  jq -e --argjson ids "$ids" '((.methodResponses[0][1].updated // {}) | keys | sort) == ($ids | sort)
+    and .methodResponses[1][1].created.k.id != null' <<<"$resp" >/dev/null || return 1
+  info "Rotation DKIM : prochaine le ${when%%T*} (puis tous les 90 jours, par Stalwart)"
+}
+
 cmd_dns() {
   local resp sid sdesc did mode zone ip a auth mx cur host_txt dmarc_txt spf dmarc list before reason rc others
   local exp_spf exp_host exp_dmarc
@@ -738,6 +755,7 @@ cmd_dns() {
   info "Publication en cours…"
   if reason=$(dns_wait "$did" "$before"); then
     jq -cn --argjson b "$before" '[["x:Task/set", {destroy: $b}, "d"]]' | stalwart_api >/dev/null || true
+    dkim_adopt "$did" || warn "rotation DKIM non armée : relancez ./install.sh dns"
     info "✓ Publié chez « $sdesc » : visible partout sous 30 min environ ; vérifiez ensuite avec ./install.sh status."
   else
     rc=$?
