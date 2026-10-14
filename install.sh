@@ -479,6 +479,7 @@ print_dns() {
   jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
     | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone
   printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
+  info "Ou laissez Stalwart les publier chez votre fournisseur (sauf A et MX) : voir « DNS automatique » dans le README, puis ./install.sh dns."
 }
 
 print_summary() {
