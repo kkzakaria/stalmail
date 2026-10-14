@@ -76,7 +76,7 @@ l'écran ; l'API est appelée avec l'administrateur du `.env`.
      des autres expéditeurs).
    - Si `spf` ou `dmarc` est publié, les autres TXT de l'apex sont affichés : « conservés si votre
      fournisseur sait les lister ».
-   - Liste finale affichée avec ce qui est exclu et pourquoi ; confirmation `[O/n]`.
+   - Liste finale affichée avec ce qui est exclu et pourquoi ; confirmation `[o/N]`.
 4. **Activation** : `x:Domain/set` avec la liste. Domaine déjà automatique (relance) : mise à jour de
    la liste puis création d'une tâche `DnsManagement` par `x:Task/set`. Commande idempotente.
 5. **Rotation DKIM** : chaque clé active sans échéance reçoit `nextTransitionAt = maintenant + 90 j`,

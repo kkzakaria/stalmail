@@ -5,6 +5,13 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Corrigé
+- CalDAV et CardDAV passent par le port 443 : les enregistrements SRV `_caldavs`/`_carddavs` publiés par `./install.sh dns` menaient à la page du webmail au lieu de Stalwart (agenda et contacts injoignables depuis un téléphone ou Thunderbird).
+- `./install.sh dns` : MX comparé sans tenir compte de la casse.
+
+### Migration
+- Aucune : `./install.sh upgrade 0.2.1` met à jour la configuration de Caddy.
+
 ## [0.2.0] - 2026-10-14
 
 DNS automatique.

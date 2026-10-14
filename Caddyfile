@@ -35,7 +35,8 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 	import tls-{$TLS_MODE}
 	header -Server
 
-	@stalwart path /.well-known/jmap /.well-known/oauth-* /jmap/* /auth/* /api/*
+	# JMAP, OAuth, API, et CalDAV/CardDAV (annoncés par les SRV _caldavs/_carddavs vers le port 443).
+	@stalwart path /.well-known/jmap /.well-known/oauth-* /.well-known/caldav /.well-known/carddav /jmap/* /auth/* /api/* /dav/*
 	handle @stalwart {
 		reverse_proxy stalwart:8080
 	}

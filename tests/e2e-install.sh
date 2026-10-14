@@ -59,6 +59,10 @@ t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_
 t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 6
 t "fin d'installation : voie automatique proposée" grep -q "./install.sh dns" out-install.txt
 t "webmail servi avec CSP" bash -c 'curl -sk -D - -o /dev/null https://localhost/ | grep -qi "^content-security-policy:"'
+# SRV _caldavs/_carddavs publiés par Stalwart → port 443 : Caddy doit relayer DAV (sinon page du webmail, 405)
+t "CalDAV relayé à Stalwart (PROPFIND → 401)" test "$(curl -sk -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}' https://localhost/dav/cal/)" = 401
+t "/.well-known/caldav → /dav/cal" bash -c 'curl -sk -o /dev/null -w "%{redirect_url}" https://localhost/.well-known/caldav | grep -q "/dav/cal"'
+t "/.well-known/carddav → /dav/card" bash -c 'curl -sk -o /dev/null -w "%{redirect_url}" https://localhost/.well-known/carddav | grep -q "/dav/card"'
 t "admin Stalwart sur 8443" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:8443/admin); [[ $c =~ ^(200|30[0-9])$ ]]'
 # La connexion de l'admin suit authorization_endpoint : sans le port, elle part vers le webmail.
 t "OAuth : authorization_endpoint sur le port de l'admin" \
