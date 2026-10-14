@@ -691,7 +691,7 @@ dkim_adopt() {
 
 cmd_dns() {
   local resp sid sdesc did mode zone ip a auth mx cur host_txt dmarc_txt spf dmarc list before reason rc others
-  local exp_spf exp_host exp_dmarc
+  local exp_spf exp_host exp_dmarc origin
   load_env
   API_AUTH=$STALWART_ADMIN
   [[ -n $API_AUTH ]] || die "STALWART_ADMIN absent de .env : lancez d'abord ./install.sh"
@@ -715,6 +715,7 @@ cmd_dns() {
   did=$(jq -r '.methodResponses[2][1].list[0].id // empty' <<<"$resp")
   [[ -n $did ]] || die "domaine $MAIL_DOMAIN introuvable dans Stalwart"
   mode=$(jq -r '.methodResponses[2][1].list[0].dnsManagement["@type"]' <<<"$resp")
+  origin=$(jq -c '.methodResponses[2][1].list[0].dnsManagement.origin // null' <<<"$resp")
   zone=$(jq -r '.methodResponses[2][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone)
 
   # Prérequis (spec §4.2) : sans eux, le SPF publié n'autoriserait pas ce serveur.
@@ -750,8 +751,9 @@ cmd_dns() {
 
   before=$(dns_tasks "$did" | jq -c '[.[] | select(.status["@type"] == "Failed") | .id]') || die "Stalwart injoignable"
   # Domaine déjà automatique : Stalwart ne republie qu'au passage Manuel → Automatique, d'où la tâche explicite.
-  resp=$(jq -cn --arg i "$did" --arg s "$sid" --argjson l "$list" --arg m "$mode" '
-      [["x:Domain/set", {update: {($i): {dnsManagement: {"@type": "Automatic", dnsServerId: $s, publishRecords: $l}}}}, "u"]]
+  # origin (zone parente réglée dans l'admin) conservé : Domain/set remplace tout l'objet dnsManagement.
+  resp=$(jq -cn --arg i "$did" --arg s "$sid" --argjson l "$list" --arg m "$mode" --argjson o "$origin" '
+      [["x:Domain/set", {update: {($i): {dnsManagement: {"@type": "Automatic", dnsServerId: $s, origin: $o, publishRecords: $l}}}}, "u"]]
       + (if $m == "Automatic" then [["x:Task/set", {create: {t: {"@type": "DnsManagement", domainId: $i, updateRecords: $l}}}, "t"]] else [] end)' \
     | stalwart_api) || die "Stalwart injoignable"
   jq -e --arg i "$did" '.methodResponses[0][1].updated | has($i)' <<<"$resp" >/dev/null 2>&1 \

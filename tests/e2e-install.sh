@@ -132,6 +132,10 @@ t "dns : tâche de rotation DKIM programmée" test "$(echo '[["x:Task/query",{"f
 t "dns : rotation annoncée" grep -q "Rotation DKIM : prochaine le" out-dns.txt
 run out-dns2.txt ./install.sh dns
 t "dns : relance → échéances DKIM inchangées" test "$(keys)" = "$k1"
+# origin réglé dans l'admin (zone parente) : une relance ne doit pas l'effacer
+echo '[["x:Domain/set",{"update":{"'"$did"'":{"dnsManagement/origin":"example.test"}}},"u"]]' | api >/dev/null
+run out-dns-origin.txt ./install.sh dns
+t "dns : relance → origin conservé" test "$(echo '[["x:Domain/get",{"ids":["'"$did"'"],"properties":["dnsManagement"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].dnsManagement.origin')" = example.test
 t "dns : relance réussie" grep -q "Publié chez" out-dns2.txt
 # Review Focus 5 : échec (mauvais secret) puis relance réussie qui efface l'échec
 skey() { K=$1 jq -cn --arg s "$sid" '[["x:DnsServer/set",{update:{($s):{key:{"@type":"Value",secret:env.K}}}},"u"]]' | api >/dev/null; }
