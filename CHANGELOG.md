@@ -5,8 +5,10 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-10-14
+
 ### Corrigé
-- CalDAV et CardDAV passent par le port 443 : les enregistrements SRV `_caldavs`/`_carddavs` publiés par `./install.sh dns` menaient à la page du webmail au lieu de Stalwart (agenda et contacts injoignables depuis un téléphone ou Thunderbird).
+- CalDAV et CardDAV passent par le port 443 : les enregistrements SRV `_caldavs`/`_carddavs` publiés par `./install.sh dns` menaient à la page du webmail au lieu de Stalwart (agenda et contacts injoignables depuis un téléphone ou Thunderbird). Seuls les agendas, contacts et principaux sont relayés ; le stockage de fichiers WebDAV reste hors de l'origine du webmail.
 - `./install.sh dns` : MX comparé sans tenir compte de la casse.
 
 ### Migration
