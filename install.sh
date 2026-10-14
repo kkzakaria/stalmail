@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
-# Usage : ./install.sh [install|status|backup|upgrade <version>]
+# Usage : ./install.sh [install|status|dns|backup|upgrade <version>]
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
@@ -592,7 +592,7 @@ record_state() {
   if [[ -z $cur ]]; then echo absent; elif [[ $cur == "$exp" ]]; then echo same; else echo different; fi
 }
 
-mx_includes() { awk '{ sub(/\.$/, "", $2); print $2 }' | grep -qxF "$1"; }
+mx_includes() { awk '{ sub(/\.$/, "", $2); print $2 }' | grep -qixF "$1"; }
 
 # Oui seulement sur réponse explicite dans un terminal : STALMAIL_ASSUME_YES n'y répond jamais.
 yes_no() {
@@ -760,7 +760,7 @@ cmd_dns() {
     || die "activation refusée par Stalwart : $(jq -c '.methodResponses[0][1].notUpdated' <<<"$resp")"
   info "Publication en cours…"
   if reason=$(dns_wait "$did" "$before"); then
-    jq -cn --argjson b "$before" '[["x:Task/set", {destroy: $b}, "d"]]' | stalwart_api >/dev/null || true
+    [[ $before == '[]' ]] || jq -cn --argjson b "$before" '[["x:Task/set", {destroy: $b}, "d"]]' | stalwart_api >/dev/null || true
     dkim_adopt "$did" || warn "rotation DKIM non armée : relancez ./install.sh dns"
     info "✓ Publié chez « $sdesc » : visible partout sous 30 min environ ; vérifiez ensuite avec ./install.sh status."
   else

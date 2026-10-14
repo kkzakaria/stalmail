@@ -386,6 +386,7 @@ t "record_state : deux SPF = différent" eq "$(record_state $'v=spf1 mx -all\nv=
 t "mx_includes : le nôtre parmi plusieurs" eq "$(printf '%s\n' "10 mx.ailleurs.fr." "20 mail.ex.fr." | mx_includes mail.ex.fr; echo $?)" 0
 t "mx_includes : ailleurs → refus" eq "$(echo "10 mx.ailleurs.fr" | mx_includes mail.ex.fr; echo $?)" 1
 t "mx_includes : absent → refus" eq "$(printf '' | mx_includes mail.ex.fr; echo $?)" 1
+t "mx_includes : casse ignorée" eq "$(echo "10 Mail.Ex.FR." | mx_includes mail.ex.fr; echo $?)" 0
 t "dns_decide : absent → publish" eq "$(dns_decide SPF "" "v=spf1 mx -all" </dev/null)" publish
 t "dns_decide : identique → publish" eq "$(dns_decide SPF "v=spf1 mx -all" "v=spf1 mx -all" </dev/null)" publish
 t "dns_decide : différent sans terminal → keep" eq "$(dns_decide SPF "v=spf1 include:x ~all" "v=spf1 mx -all" </dev/null 2>/dev/null)" keep

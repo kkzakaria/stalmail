@@ -40,6 +40,15 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 		reverse_proxy stalwart:8080
 	}
 
+	# CalDAV/CardDAV (SRV _caldavs/_carddavs vers le port 443) : agendas, contacts, principaux seulement.
+	# Jamais /dav/file (stockage WebDAV : un HTML déposé serait servi sur l'origine du webmail) ; réponses en sandbox.
+	@dav path /.well-known/caldav /.well-known/carddav /dav/cal /dav/cal/* /dav/card /dav/card/* /dav/pal /dav/pal/*
+	handle @dav {
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header X-Content-Type-Options "nosniff"
+		reverse_proxy stalwart:8080
+	}
+
 	# Configuration lue par le webmail : adresse de l'espace compte Stalwart (mot de passe, 2FA ; spec §7.4).
 	handle /config.json {
 		import security-headers
