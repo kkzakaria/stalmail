@@ -35,9 +35,17 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 	import tls-{$TLS_MODE}
 	header -Server
 
-	# JMAP, OAuth, API, et CalDAV/CardDAV (annoncés par les SRV _caldavs/_carddavs vers le port 443).
-	@stalwart path /.well-known/jmap /.well-known/oauth-* /.well-known/caldav /.well-known/carddav /jmap/* /auth/* /api/* /dav/*
+	@stalwart path /.well-known/jmap /.well-known/oauth-* /jmap/* /auth/* /api/*
 	handle @stalwart {
+		reverse_proxy stalwart:8080
+	}
+
+	# CalDAV/CardDAV (SRV _caldavs/_carddavs vers le port 443) : agendas, contacts, principaux seulement.
+	# Jamais /dav/file (stockage WebDAV : un HTML déposé serait servi sur l'origine du webmail) ; réponses en sandbox.
+	@dav path /.well-known/caldav /.well-known/carddav /dav/cal /dav/cal/* /dav/card /dav/card/* /dav/pal /dav/pal/*
+	handle @dav {
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header X-Content-Type-Options "nosniff"
 		reverse_proxy stalwart:8080
 	}
 
