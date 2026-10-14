@@ -31,6 +31,7 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 | Commande | Effet |
 |---|---|
 | `./install.sh status` | État des services, espace disque, expiration des certificats, délivrabilité |
+| `./install.sh dns` | Publication automatique des enregistrements DNS par Stalwart chez votre fournisseur (voir ci-dessous) |
 | `./install.sh backup` | Arrêt de Stalwart quelques secondes, archive `backups/<date>.tar.gz` (données, configuration, `.env`) |
 | `docker compose logs stalwart` | Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC |
 | `./install.sh upgrade <version>` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec |
@@ -43,7 +44,20 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 
 ### Clés DKIM
 
-Les clés sont générées à l'installation et ne sont jamais renouvelées automatiquement (Stalwart ne le fait que s'il publie lui-même le DNS). `./install.sh status` vérifie qu'elles sont publiées dans le DNS. Pour les changer : générez de nouvelles clés dans l'administration de Stalwart (`https://<nom d'hôte>:8443/admin`, domaine, DKIM), publiez les nouveaux enregistrements, attendez la propagation, puis retirez les anciennes.
+Les clés sont générées à l'installation. En DNS manuel, elles ne sont jamais renouvelées : `./install.sh status` vérifie qu'elles sont publiées. Pour les changer : générez de nouvelles clés dans l'administration de Stalwart (`https://<nom d'hôte>:8443/admin`, domaine, DKIM), publiez les nouveaux enregistrements, attendez la propagation, puis retirez les anciennes. En DNS automatique, Stalwart les renouvelle seul tous les 90 jours.
+
+### DNS automatique
+
+Stalwart peut publier lui-même les enregistrements DKIM, SRV, SPF et DMARC chez votre fournisseur DNS (Cloudflare, OVH, Hetzner, Gandi, Route53, RFC 2136… : 71 fournisseurs) et renouveler vos clés DKIM.
+
+1. Dans l'administration (`https://<nom d'hôte>:8443/admin`), Settings › Network › DNS › DNS Providers : créez votre fournisseur avec un jeton aux droits minimaux (Cloudflare : « Zone : Read » et « DNS : Edit », limités à votre zone). Un seul fournisseur. Le jeton n'est vérifié qu'à la première publication ; il est stocké par Stalwart, donc présent dans vos sauvegardes.
+2. `./install.sh dns`. Il vérifie que l'enregistrement A du nom d'hôte et le MX du domaine désignent ce serveur, montre ce qui sera publié, puis suit la publication.
+
+- Jamais publiés : A, MX et CAA (ils restent chez vous). MTA-STS et l'autoconfiguration des clients viendront dans une version ultérieure.
+- Un SPF ou un DMARC existant et différent est gardé, sauf si vous acceptez de le remplacer ; DMARC n'est publié que si SPF l'est.
+- Les autres TXT du domaine (vérifications Google, etc.) sont conservés si votre fournisseur sait lister ses enregistrements ; sinon ils peuvent être écrasés.
+- Domaine géré dans la zone d'un domaine parent : réglez « origin » du domaine dans l'administration (non pris en charge par `./install.sh dns`).
+- **Ne repassez pas en DNS manuel** sans retirer l'échéance des clés DKIM dans l'administration : à la rotation, la nouvelle clé ne serait pas publiée et vos messages échoueraient au contrôle DKIM. `./install.sh status` le signale.
 
 ### Espace compte des utilisateurs
 

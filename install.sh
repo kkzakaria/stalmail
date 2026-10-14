@@ -479,6 +479,7 @@ print_dns() {
   jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
     | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone
   printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
+  info "Ou laissez Stalwart les publier chez votre fournisseur (sauf A et MX) : voir « DNS automatique » dans le README, puis ./install.sh dns."
 }
 
 print_summary() {
@@ -569,7 +570,242 @@ cmd_status() {
   df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
   cert_expiry "du webmail" "$WEBMAIL_PORT"
   cert_expiry "de Stalwart (admin, IMAP, SMTP)" "$ADMIN_PORT"
+  API_AUTH=${STALWART_ADMIN:-}
+  info ""
+  dns_status
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
+}
+
+# ---------- DNS automatique (spec 2026-10-13) ----------
+
+# Sortie de busybox nslookup → une valeur par ligne (TXT sans guillemets, MX « prio hôte », NS « hôte »).
+nslookup_values() {
+  sed -nE 's/^[^\t]+\t(text|mail exchanger|nameserver) = //p' | sed -E 's/^"(.*)"$/\1/'
+}
+
+txt_of_family() { grep -iE "^v=$1([ ;]|$)" || true; }
+
+record_state() {
+  local cur exp
+  cur=$(tr -s '[:space:]' ' ' <<<"$1" | sed 's/^ //; s/ $//')
+  exp=$(tr -s '[:space:]' ' ' <<<"$2" | sed 's/^ //; s/ $//')
+  if [[ -z $cur ]]; then echo absent; elif [[ $cur == "$exp" ]]; then echo same; else echo different; fi
+}
+
+mx_includes() { awk '{ sub(/\.$/, "", $2); print $2 }' | grep -qxF "$1"; }
+
+# Oui seulement sur réponse explicite dans un terminal : STALMAIL_ASSUME_YES n'y répond jamais.
+yes_no() {
+  [[ -t 0 ]] || return 1
+  local r
+  read -r -p "$1 [o/N] " r
+  [[ $r == [oOyY]* ]]
+}
+
+# dns_decide LIBELLÉ ACTUEL ATTENDU [ACTUEL2 ATTENDU2] → publish (absent ou identique) | keep (différent, sans accord).
+dns_decide() {
+  local label=$1 diff=0
+  shift
+  while (($# >= 2)); do
+    if [[ -n $2 && $(record_state "$1" "$2") == different ]]; then
+      diff=1
+      { info "$label actuel     : $1"; info "$label de Stalwart : $2"; } >&2
+    fi
+    shift 2
+  done
+  if ((diff == 0)) || yes_no "Remplacer votre $label par celui de Stalwart ?"; then echo publish; else echo keep; fi
+}
+
+dns_publish_list() {
+  jq -cn --arg s "$1" --arg d "$2" '{dkim: true, srv: true}
+    + (if $s == "publish" then {spf: true} + (if $d == "publish" then {dmarc: true} else {} end) else {} end)'
+}
+
+# Serveur faisant autorité « ip[:port] » : DNS_CHECK_SERVER (tests), sinon le premier NS du domaine.
+dns_authority() {
+  if [[ -n ${DNS_CHECK_SERVER:-} ]]; then echo "$DNS_CHECK_SERVER"; return; fi
+  local ns ip
+  ns=$(curl -fsS --max-time 5 "https://dns.google/resolve?name=$MAIL_DOMAIN&type=NS" \
+    | jq -r '[.Answer[]? | select(.type == 2) | .data][0] // empty') || return 1
+  [[ -n $ns ]] || return 1
+  ip=$(curl -fsS --max-time 5 "https://dns.google/resolve?name=$ns&type=A" \
+    | jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty') || return 1
+  [[ -n $ip ]] && echo "$ip"
+}
+
+# dns_lookup SERVEUR TYPE NOM : lu sur le serveur faisant autorité, sans cache. NXDOMAIN = vide.
+dns_lookup() {
+  local srv=$1 port=53 out rc=0
+  if [[ $srv == *:* ]]; then port=${srv##*:}; srv=${srv%:*}; fi
+  out=$(docker run --rm --network "${PROJECT}_default" "$ALPINE" nslookup "-type=$2" "-port=$port" "$3" "$srv" 2>&1) || rc=$?
+  if ((rc != 0)) && ! grep -q NXDOMAIN <<<"$out"; then return 1; fi
+  nslookup_values <<<"$out"
+}
+
+# Valeur TXT attendue par Stalwart (zone passée par filter_dns_zone) pour NOM et FAMILLE.
+zone_txt() { awk -v n="$2." -v f="\"v=$3" '$1 == n && $2 == "TXT" && index($0, f)' <<<"$1" | sed -E 's/^[^"]*"(.*)"$/\1/'; }
+
+dns_prereq_fail() {
+  warn "$1"
+  print_dns
+  die "créez d'abord ces enregistrements chez votre fournisseur, puis relancez ./install.sh dns"
+}
+
+dns_tasks() {
+  local resp
+  resp=$(jq -cn '[["x:Task/query", {filter: {"@type": "DnsManagement"}}, "q"],
+      ["x:Task/get", {"#ids": {resultOf: "q", name: "x:Task/query", path: "/ids"}}, "g"]]' | stalwart_api) || return 1
+  jq -c --arg d "$1" '[.methodResponses[1][1].list[] | select(.domainId == $d)]' <<<"$resp"
+}
+
+# Succès quand plus aucune tâche DnsManagement du domaine n'attend (Stalwart supprime une tâche réussie).
+dns_wait() {
+  local did=$1 before=$2 i tasks reason
+  for ((i = 0; i < 40; i++)); do
+    tasks=$(dns_tasks "$did") || return 2
+    reason=$(jq -r --argjson b "$before" '[.[] | select(.status["@type"] == "Failed" and ((.id | IN($b[])) | not))][0]
+      // empty | .status.failureReason' <<<"$tasks")
+    if [[ -n $reason ]]; then printf '%s\n' "$reason"; return 1; fi
+    jq -e 'all(.[]; .status["@type"] == "Failed")' <<<"$tasks" >/dev/null && return 0
+    sleep 3
+  done
+  return 3
+}
+
+# Clés actives sans échéance → rotation dans 90 jours. Jamais « maintenant » : le gabarit de sélecteur est daté au jour,
+# une rotation le jour de création réutiliserait le même nom et Stalwart effacerait ensuite le TXT de la clé active.
+dkim_adopt() {
+  local did=$1 ids when resp
+  resp=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["domainId", "stage", "nextTransitionAt"]}, "g"]]' | stalwart_api) || return 1
+  ids=$(jq -c --arg d "$did" '[.methodResponses[0][1].list[]
+    | select(.domainId == $d and .stage == "active" and .nextTransitionAt == null) | .id]' <<<"$resp")
+  [[ $ids != '[]' ]] || return 0
+  when=$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)
+  resp=$(jq -cn --argjson ids "$ids" --arg w "$when" --arg d "$did" '
+      [["x:DkimSignature/set", {update: ($ids | map({(.): {nextTransitionAt: $w}}) | add)}, "u"],
+       ["x:Task/set", {create: {k: {"@type": "DkimManagement", domainId: $d}}}, "t"]]' | stalwart_api) || return 1
+  jq -e --argjson ids "$ids" '((.methodResponses[0][1].updated // {}) | keys | sort) == ($ids | sort)
+    and .methodResponses[1][1].created.k.id != null' <<<"$resp" >/dev/null || return 1
+  info "Rotation DKIM : prochaine le ${when%%T*} (puis tous les 90 jours, par Stalwart)"
+}
+
+cmd_dns() {
+  local resp sid sdesc did mode zone ip a auth mx cur host_txt dmarc_txt spf dmarc list before reason rc others
+  local exp_spf exp_host exp_dmarc origin
+  load_env
+  API_AUTH=$STALWART_ADMIN
+  [[ -n $API_AUTH ]] || die "STALWART_ADMIN absent de .env : lancez d'abord ./install.sh"
+  resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:DnsServer/get", {ids: null, properties: ["description"]}, "s"],
+      ["x:Domain/query", {filter: {name: $n}}, "q"],
+      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"},
+        properties: ["dnsManagement", "dnsZoneFile"]}, "d"]]' | stalwart_api) \
+    || die "Stalwart injoignable : la pile est-elle démarrée ?"
+  case $(jq '.methodResponses[0][1].list | length' <<<"$resp") in
+    0)
+      info "Aucun serveur DNS dans Stalwart. Créez celui de votre fournisseur dans l'administration :"
+      info "  https://$MAIL_HOSTNAME:$ADMIN_PORT/admin → Settings › Network › DNS › DNS Providers"
+      info "  (Cloudflare : jeton « Zone : Read » + « DNS : Edit », limité à la zone $MAIL_DOMAIN)"
+      info "Puis relancez ./install.sh dns."
+      exit 1 ;;
+    1) ;;
+    *) die "plusieurs serveurs DNS dans Stalwart : gardez-en un seul (Settings › Network › DNS › DNS Providers)" ;;
+  esac
+  sid=$(jq -r '.methodResponses[0][1].list[0].id' <<<"$resp")
+  sdesc=$(jq -r '.methodResponses[0][1].list[0].description' <<<"$resp")
+  did=$(jq -r '.methodResponses[2][1].list[0].id // empty' <<<"$resp")
+  [[ -n $did ]] || die "domaine $MAIL_DOMAIN introuvable dans Stalwart"
+  mode=$(jq -r '.methodResponses[2][1].list[0].dnsManagement["@type"]' <<<"$resp")
+  origin=$(jq -c '.methodResponses[2][1].list[0].dnsManagement.origin // null' <<<"$resp")
+  zone=$(jq -r '.methodResponses[2][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone)
+
+  # Prérequis (spec §4.2) : sans eux, le SPF publié n'autoriserait pas ce serveur.
+  ip=${PUBLIC_IP:-$(public_ip)}
+  a=$(resolve_a "$MAIL_HOSTNAME")
+  [[ -n $a && $a == "$ip" ]] || dns_prereq_fail "l'enregistrement A de $MAIL_HOSTNAME (${a:-absent}) ne désigne pas ce serveur (${ip:-IP publique inconnue})"
+  auth=$(dns_authority) || die "serveurs DNS de $MAIL_DOMAIN introuvables : rien n'a été modifié"
+  mx=$(dns_lookup "$auth" MX "$MAIL_DOMAIN") || die "serveur DNS de $MAIL_DOMAIN injoignable ($auth) : rien n'a été modifié"
+  mx_includes "$MAIL_HOSTNAME" <<<"$mx" || dns_prereq_fail "le MX de $MAIL_DOMAIN (${mx:-absent}) doit désigner $MAIL_HOSTNAME"
+
+  exp_spf=$(zone_txt "$zone" "$MAIL_DOMAIN" spf1)
+  exp_host=$(zone_txt "$zone" "$MAIL_HOSTNAME" spf1)
+  exp_dmarc=$(zone_txt "$zone" "_dmarc.$MAIL_DOMAIN" DMARC1)
+  cur=$(dns_lookup "$auth" TXT "$MAIL_DOMAIN") || die "serveur DNS injoignable ($auth) : rien n'a été modifié"
+  host_txt=""
+  if [[ -n $exp_host ]]; then host_txt=$(dns_lookup "$auth" TXT "$MAIL_HOSTNAME") || die "serveur DNS injoignable ($auth) : rien n'a été modifié"; fi
+  spf=$(dns_decide SPF "$(txt_of_family spf1 <<<"$cur")" "$exp_spf" "$(txt_of_family spf1 <<<"$host_txt")" "$exp_host")
+  if [[ $spf == keep ]]; then
+    warn "SPF gardé : il doit autoriser ce serveur (ajoutez « mx »). DMARC non publié : un « p=reject » rejetterait le courrier de vos autres expéditeurs."
+    dmarc=keep
+  else
+    dmarc_txt=$(dns_lookup "$auth" TXT "_dmarc.$MAIL_DOMAIN") || die "serveur DNS injoignable ($auth) : rien n'a été modifié"
+    dmarc=$(dns_decide DMARC "$(txt_of_family DMARC1 <<<"$dmarc_txt")" "$exp_dmarc")
+    [[ $dmarc == publish ]] || warn "DMARC gardé tel quel."
+    others=$(grep -viE '^v=spf1( |$)' <<<"$cur" || true)
+    [[ -z $others ]] || info "Autres TXT de $MAIL_DOMAIN, conservés si votre fournisseur sait les lister :"$'\n'"$others"
+  fi
+  list=$(dns_publish_list "$spf" "$dmarc")
+  info ""
+  info "Publication automatique par « $sdesc » : $(jq -r 'keys_unsorted | join(", ")' <<<"$list")"
+  info "Jamais publiés : A, MX, CAA (ils restent chez votre fournisseur)."
+  confirm "Publier ces enregistrements ?"
+
+  before=$(dns_tasks "$did" | jq -c '[.[] | select(.status["@type"] == "Failed") | .id]') || die "Stalwart injoignable"
+  # Domaine déjà automatique : Stalwart ne republie qu'au passage Manuel → Automatique, d'où la tâche explicite.
+  # origin (zone parente réglée dans l'admin) conservé : Domain/set remplace tout l'objet dnsManagement.
+  resp=$(jq -cn --arg i "$did" --arg s "$sid" --argjson l "$list" --arg m "$mode" --argjson o "$origin" '
+      [["x:Domain/set", {update: {($i): {dnsManagement: {"@type": "Automatic", dnsServerId: $s, origin: $o, publishRecords: $l}}}}, "u"]]
+      + (if $m == "Automatic" then [["x:Task/set", {create: {t: {"@type": "DnsManagement", domainId: $i, updateRecords: $l}}}, "t"]] else [] end)' \
+    | stalwart_api) || die "Stalwart injoignable"
+  jq -e --arg i "$did" '.methodResponses[0][1].updated | has($i)' <<<"$resp" >/dev/null 2>&1 \
+    || die "activation refusée par Stalwart : $(jq -c '.methodResponses[0][1].notUpdated' <<<"$resp")"
+  info "Publication en cours…"
+  if reason=$(dns_wait "$did" "$before"); then
+    jq -cn --argjson b "$before" '[["x:Task/set", {destroy: $b}, "d"]]' | stalwart_api >/dev/null || true
+    dkim_adopt "$did" || warn "rotation DKIM non armée : relancez ./install.sh dns"
+    info "✓ Publié chez « $sdesc » : visible partout sous 30 min environ ; vérifiez ensuite avec ./install.sh status."
+  else
+    rc=$?
+    case $rc in
+      2) die "Stalwart injoignable pendant la publication" ;;
+      3) warn "publication toujours en cours après 2 minutes : vérifiez avec ./install.sh status" ;;
+      *) warn "échec de la publication : $reason"
+         die "la publication a pu être partielle ; corrigez le serveur DNS dans l'administration, puis relancez ./install.sh dns" ;;
+    esac
+  fi
+}
+
+dns_status_report() {
+  local line
+  jq -r '
+    (if .mode == "Automatic" then "I:DNS : automatique (\(.server // "serveur DNS inconnu"))" else "I:DNS : manuel" end),
+    (if .mode == "Automatic" then (.failed[] | "W:tâche \(.type) en échec : \(.reason) — relancez ./install.sh dns") else empty end),
+    (if .mode != "Automatic" and any(.keys[]; .nextTransitionAt != null) then
+      "W:DNS manuel mais rotation DKIM programmée : la nouvelle clé ne sera pas publiée et la signature DKIM cassera. Repassez en automatique (./install.sh dns) ou retirez l\u0027échéance des clés dans l\u0027administration."
+     else empty end),
+    ([.keys[] | select(.stage == "active") | .nextTransitionAt // empty] | min
+      | if . then "I:Rotation DKIM : prochaine le \(.[0:10])" else "I:Rotation DKIM : aucune rotation prévue" end),
+    (.keys[] | select(.stage == "pending") | "W:clé DKIM \(.selector) : publication en attente (Stalwart réessaie ; vérifiez le serveur DNS)"),
+    (.keys[] | select(.stage == "retiring") | "I:Clé DKIM \(.selector) : en retrait (fin le \((.nextTransitionAt // "?")[0:10]))")
+  ' | while IFS= read -r line; do
+    case $line in W:*) warn "${line#W:}" ;; *) info "${line#I:}" ;; esac
+  done
+}
+
+dns_status() {
+  local resp
+  resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
+      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsManagement"]}, "d"],
+      ["x:DnsServer/get", {ids: null, properties: ["description"]}, "s"],
+      ["x:Task/query", {filter: {status: "Failed"}}, "tq"],
+      ["x:Task/get", {"#ids": {resultOf: "tq", name: "x:Task/query", path: "/ids"}}, "t"],
+      ["x:DkimSignature/get", {ids: null, properties: ["domainId", "selector", "stage", "nextTransitionAt"]}, "k"]]' \
+    | stalwart_api 2>/dev/null) || { warn "DNS : état illisible dans Stalwart"; return 0; }
+  jq -c '.methodResponses as $r | $r[1][1].list[0] as $d | {
+      mode: $d.dnsManagement["@type"],
+      server: ([$r[2][1].list[] | select(.id == $d.dnsManagement.dnsServerId) | .description][0]),
+      failed: [$r[4][1].list[] | select(.domainId == $d.id and (.["@type"] == "DnsManagement" or .["@type"] == "DkimManagement"))
+        | {type: .["@type"], reason: .status.failureReason}],
+      keys: [$r[5][1].list[] | select(.domainId == $d.id)]}' <<<"$resp" | dns_status_report
 }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------
@@ -726,9 +962,10 @@ main() {
   case ${1:-install} in
     install) cmd_install ;;
     status) cmd_status ;;
+    dns) cmd_dns ;;
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
-    *) die "usage : $0 [install|status|backup|upgrade <version>]" ;;
+    *) die "usage : $0 [install|status|dns|backup|upgrade <version>]" ;;
   esac
 }
 

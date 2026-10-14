@@ -10,7 +10,7 @@ TMPDIR=$(mktemp -d); export TMPDIR # privé : permet de vérifier qu'aucun fichi
 W=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=stalmail-e2e
 export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test ADMIN_NAME="Alice Martin" STALMAIL_ASSUME_YES=1
-cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR"; }
+cleanup() { docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null 2>&1 || true; (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR"; }
 trap cleanup EXIT
 
 cp -a "$ROOT/." "$W/"
@@ -57,6 +57,7 @@ t "client OAuth stalmail-web (origine https://localhost)" test "$(
     | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
 t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
 t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 6
+t "fin d'installation : voie automatique proposée" grep -q "./install.sh dns" out-install.txt
 t "webmail servi avec CSP" bash -c 'curl -sk -D - -o /dev/null https://localhost/ | grep -qi "^content-security-policy:"'
 t "admin Stalwart sur 8443" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:8443/admin); [[ $c =~ ^(200|30[0-9])$ ]]'
 # La connexion de l'admin suit authorization_endpoint : sans le port, elle part vers le webmail.
@@ -70,6 +71,86 @@ t "relance : Stalwart pas redémarré (traceur déjà présent)" test "$(docker 
 t "2e passage : aucun secret réaffiché" test "$(grep -c 'affiché une seule fois' out-rerun.txt)" = 0
 t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
 t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
+
+# --- DNS automatique (spec 2026-10-13) : BIND local, mises à jour RFC 2136 signées TSIG ---
+NET=${COMPOSE_PROJECT_NAME}_default
+BIND=internetsystemsconsortium/bind9:9.20@sha256:071465f88068854d0ceadd9b985fb1acae4071e80754e545cd811fde57541ad0
+TSIG=$(openssl rand -base64 32)
+mkdir -p dnstest
+cat >dnstest/named.conf <<EOF
+key "stalwart." { algorithm hmac-sha256; secret "$TSIG"; };
+options { directory "/var/cache/bind"; listen-on { any; }; listen-on-v6 { none; }; recursion no; allow-query { any; }; dnssec-validation no; };
+zone "example.test" { type primary; file "/var/lib/bind/example.test.db"; allow-update { key "stalwart."; }; };
+EOF
+cat >dnstest/example.test.db <<'EOF'
+$TTL 300
+@   IN SOA ns1.example.test. hostmaster.example.test. ( 1 3600 600 86400 300 )
+@   IN NS  ns1.example.test.
+ns1 IN A   127.0.0.1
+@   IN MX  10 localhost.
+@   IN TXT "v=spf1 include:_spf.google.com ~all"
+@   IN TXT "google-site-verification=abc"
+EOF
+docker run -d --name "$COMPOSE_PROJECT_NAME-dns" --network "$NET" -v "$W/dnstest:/conf:ro" --entrypoint /bin/sh "$BIND" \
+  -c 'cp /conf/example.test.db /var/lib/bind/ && chown -R bind:bind /var/lib/bind && exec /usr/sbin/named -g -u bind -c /conf/named.conf' >/dev/null
+DNS_IP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$COMPOSE_PROJECT_NAME-dns")
+dig() { docker run --rm --network "$NET" --entrypoint dig "$BIND" +short "@$DNS_IP" "$@"; }
+for _ in $(seq 30); do [[ -n $(dig SOA example.test) ]] && break; sleep 1; done
+export DNS_CHECK_SERVER=$DNS_IP PUBLIC_IP=127.0.0.1
+did=$(echo '[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
+dns_mode() { echo '[["x:Domain/get",{"ids":["'"$did"'"],"properties":["dnsManagement"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].dnsManagement["@type"]'; }
+
+if ./install.sh dns >out-dns0.txt 2>&1; then rc=0; else rc=$?; fi
+t "dns : sans serveur DNS → arrêt" test "$rc" != 0
+t "dns : sans serveur DNS → chemin de l'admin indiqué" grep -q "DNS Providers" out-dns0.txt
+sid=$(TSIG=$TSIG IP=$DNS_IP jq -cn '[["x:DnsServer/set",{create:{d:{"@type":"Tsig",description:"BIND e2e",host:env.IP,port:53,
+  keyName:"stalwart.",key:{"@type":"Value",secret:env.TSIG},protocol:"tcp",tsigAlgorithm:"hmac-sha256"}}},"c"]]' \
+  | api | jq -r '.methodResponses[0][1].created.d.id')
+# Review Focus 1 : serveur faisant autorité injoignable → rien d'écrit
+if DNS_CHECK_SERVER=192.0.2.1 ./install.sh dns >out-dns1.txt 2>&1; then rc=0; else rc=$?; fi
+t "dns : serveur faisant autorité injoignable → arrêt" test "$rc" != 0
+t "dns : serveur faisant autorité injoignable → domaine resté manuel" test "$(dns_mode)" = Manual
+# Review Focus 4 : NXDOMAIN lu comme absent
+t "dns_lookup : NXDOMAIN → vide, code 0" test "$(bash -c 'source ./install.sh; dns_lookup "$1" TXT _dmarc.example.test; echo "rc=$?"' _ "$DNS_IP")" = "rc=0"
+
+run out-dns.txt ./install.sh dns
+t "dns : domaine en automatique" test "$(dns_mode)" = Automatic
+sels=$(echo '[["x:DkimSignature/get",{"ids":null,"properties":["selector","stage"]},"k"]]' | api | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | .selector')
+t "dns : 2 clés DKIM actives" test "$(wc -l <<<"$sels")" = 2
+for s in $sels; do t "dns : DKIM $s publiée" test -n "$(dig TXT "$s._domainkey.example.test")"; done
+t "dns : SRV IMAPS publié" test "$(dig SRV _imaps._tcp.example.test)" = "0 1 993 localhost."
+t "dns : MX intact" test "$(dig MX example.test)" = "10 localhost."
+t "dns : SPF existant gardé (sans terminal)" bash -c 'grep -q "include:_spf.google.com" <<<"$1"' _ "$(dig TXT example.test)"
+t "dns : TXT de vérification intact" bash -c 'grep -q "google-site-verification=abc" <<<"$1"' _ "$(dig TXT example.test)"
+t "dns : DMARC non publié (SPF gardé)" test -z "$(dig TXT _dmarc.example.test)"
+t "dns : SPF gardé expliqué" grep -q "SPF gardé" out-dns.txt
+keys() { echo '[["x:DkimSignature/get",{"ids":null,"properties":["stage","nextTransitionAt"]},"k"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.stage == "active") | .nextTransitionAt]'; }
+k1=$(keys)
+t "dns : 2 clés DKIM avec échéance" test "$(jq '[.[] | select(. != null)] | length' <<<"$k1")" = 2
+t "dns : échéance dans ~90 jours" test "$(jq -r '.[0][0:10]' <<<"$k1")" = "$(date -u -d '+90 days' +%F)"
+t "dns : tâche de rotation DKIM programmée" test "$(echo '[["x:Task/query",{"filter":{"@type":"DkimManagement"}},"q"]]' | api | jq '.methodResponses[0][1].ids | length')" -ge 1
+t "dns : rotation annoncée" grep -q "Rotation DKIM : prochaine le" out-dns.txt
+run out-dns2.txt ./install.sh dns
+t "dns : relance → échéances DKIM inchangées" test "$(keys)" = "$k1"
+# origin réglé dans l'admin (zone parente) : une relance ne doit pas l'effacer
+echo '[["x:Domain/set",{"update":{"'"$did"'":{"dnsManagement/origin":"example.test"}}},"u"]]' | api >/dev/null
+run out-dns-origin.txt ./install.sh dns
+t "dns : relance → origin conservé" test "$(echo '[["x:Domain/get",{"ids":["'"$did"'"],"properties":["dnsManagement"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].dnsManagement.origin')" = example.test
+t "dns : relance réussie" grep -q "Publié chez" out-dns2.txt
+# Review Focus 5 : échec (mauvais secret) puis relance réussie qui efface l'échec
+skey() { K=$1 jq -cn --arg s "$sid" '[["x:DnsServer/set",{update:{($s):{key:{"@type":"Value",secret:env.K}}}},"u"]]' | api >/dev/null; }
+skey "$(openssl rand -base64 32)"
+if ./install.sh dns >out-dns3.txt 2>&1; then rc=0; else rc=$?; fi
+t "dns : mauvais secret → échec signalé" test "$rc" != 0
+t "dns : mauvais secret → raison affichée" grep -q "échec de la publication" out-dns3.txt
+skey "$TSIG"
+run out-dns4.txt ./install.sh dns
+failed() { echo '[["x:Task/query",{"filter":{"@type":"DnsManagement","status":"Failed"}},"q"]]' | api | jq '.methodResponses[0][1].ids | length'; }
+t "dns : relance après correction → ancien échec effacé" test "$(failed)" = 0
+run out-dns-status.txt ./install.sh status
+t "status : DNS automatique (BIND e2e)" grep -q "DNS : automatique (BIND e2e)" out-dns-status.txt
+t "status : prochaine rotation DKIM" grep -q "Rotation DKIM : prochaine le" out-dns-status.txt
+docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null
 
 # --- Reprise d'un bootstrap interrompu (Review Focus) ---
 docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1
