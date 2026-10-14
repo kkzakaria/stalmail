@@ -398,5 +398,22 @@ t "dns_publish_list : tout" eq "$(dns_publish_list publish publish)" '{"dkim":tr
 t "dns_publish_list : SPF gardé → ni SPF ni DMARC" eq "$(dns_publish_list keep publish)" '{"dkim":true,"srv":true}'
 t "dns_publish_list : DMARC gardé" eq "$(dns_publish_list publish keep)" '{"dkim":true,"srv":true,"spf":true}'
 
+# dns_status_report (spec §5)
+st() { dns_status_report <<<"$1" 2>&1; }
+has() { grep -qF -- "$2" <<<"$1" || { printf '    absent : %s\n    dans : %s\n' "$2" "$1"; return 1; }; }
+t "status DNS : manuel sans échéance" eq "$(st '{"mode":"Manual","server":null,"failed":[],"keys":[{"selector":"a","stage":"active","nextTransitionAt":null}]}')" \
+  $'DNS : manuel\nRotation DKIM : aucune rotation prévue'
+t "status DNS : automatique, prochaine rotation = la plus proche" eq "$(st '{"mode":"Automatic","server":"Cloudflare","failed":[],"keys":[{"selector":"a","stage":"active","nextTransitionAt":"2027-01-12T10:00:00Z"},{"selector":"b","stage":"active","nextTransitionAt":"2027-01-10T10:00:00Z"}]}')" \
+  $'DNS : automatique (Cloudflare)\nRotation DKIM : prochaine le 2027-01-10'
+t "status DNS : tâche en échec signalée" has "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DnsManagement","reason":"jeton refusé"}],"keys":[]}')" \
+  "Attention : tâche DnsManagement en échec : jeton refusé — relancez ./install.sh dns"
+t "status DNS : manuel + échéance → alerte" has "$(st '{"mode":"Manual","server":null,"failed":[],"keys":[{"selector":"a","stage":"active","nextTransitionAt":"2027-01-12T10:00:00Z"}]}')" \
+  "Attention : DNS manuel mais rotation DKIM programmée"
+t "status DNS : échecs ignorés en manuel" eq "$(st '{"mode":"Manual","server":null,"failed":[{"type":"DnsManagement","reason":"x"}],"keys":[]}' | grep -c 'en échec')" 0
+t "status DNS : clé pending signalée" has "$(st '{"mode":"Automatic","server":"CF","failed":[],"keys":[{"selector":"c","stage":"pending","nextTransitionAt":null}]}')" \
+  "Attention : clé DKIM c : publication en attente"
+t "status DNS : clé retiring listée" has "$(st '{"mode":"Automatic","server":"CF","failed":[],"keys":[{"selector":"d","stage":"retiring","nextTransitionAt":"2026-10-21T10:00:00Z"}]}')" \
+  "Clé DKIM d : en retrait (fin le 2026-10-21)"
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

@@ -142,6 +142,9 @@ skey "$TSIG"
 run out-dns4.txt ./install.sh dns
 failed() { echo '[["x:Task/query",{"filter":{"@type":"DnsManagement","status":"Failed"}},"q"]]' | api | jq '.methodResponses[0][1].ids | length'; }
 t "dns : relance après correction → ancien échec effacé" test "$(failed)" = 0
+run out-dns-status.txt ./install.sh status
+t "status : DNS automatique (BIND e2e)" grep -q "DNS : automatique (BIND e2e)" out-dns-status.txt
+t "status : prochaine rotation DKIM" grep -q "Rotation DKIM : prochaine le" out-dns-status.txt
 docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null
 
 # --- Reprise d'un bootstrap interrompu (Review Focus) ---

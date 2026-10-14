@@ -569,6 +569,9 @@ cmd_status() {
   df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
   cert_expiry "du webmail" "$WEBMAIL_PORT"
   cert_expiry "de Stalwart (admin, IMAP, SMTP)" "$ADMIN_PORT"
+  API_AUTH=${STALWART_ADMIN:-}
+  info ""
+  dns_status
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
 }
 
@@ -766,6 +769,40 @@ cmd_dns() {
          die "la publication a pu être partielle ; corrigez le serveur DNS dans l'administration, puis relancez ./install.sh dns" ;;
     esac
   fi
+}
+
+dns_status_report() {
+  local line
+  jq -r '
+    (if .mode == "Automatic" then "I:DNS : automatique (\(.server // "serveur DNS inconnu"))" else "I:DNS : manuel" end),
+    (if .mode == "Automatic" then (.failed[] | "W:tâche \(.type) en échec : \(.reason) — relancez ./install.sh dns") else empty end),
+    (if .mode != "Automatic" and any(.keys[]; .nextTransitionAt != null) then
+      "W:DNS manuel mais rotation DKIM programmée : la nouvelle clé ne sera pas publiée et la signature DKIM cassera. Repassez en automatique (./install.sh dns) ou retirez l\u0027échéance des clés dans l\u0027administration."
+     else empty end),
+    ([.keys[] | select(.stage == "active") | .nextTransitionAt // empty] | min
+      | if . then "I:Rotation DKIM : prochaine le \(.[0:10])" else "I:Rotation DKIM : aucune rotation prévue" end),
+    (.keys[] | select(.stage == "pending") | "W:clé DKIM \(.selector) : publication en attente (Stalwart réessaie ; vérifiez le serveur DNS)"),
+    (.keys[] | select(.stage == "retiring") | "I:Clé DKIM \(.selector) : en retrait (fin le \((.nextTransitionAt // "?")[0:10]))")
+  ' | while IFS= read -r line; do
+    case $line in W:*) warn "${line#W:}" ;; *) info "${line#I:}" ;; esac
+  done
+}
+
+dns_status() {
+  local resp
+  resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
+      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsManagement"]}, "d"],
+      ["x:DnsServer/get", {ids: null, properties: ["description"]}, "s"],
+      ["x:Task/query", {filter: {status: "Failed"}}, "tq"],
+      ["x:Task/get", {"#ids": {resultOf: "tq", name: "x:Task/query", path: "/ids"}}, "t"],
+      ["x:DkimSignature/get", {ids: null, properties: ["domainId", "selector", "stage", "nextTransitionAt"]}, "k"]]' \
+    | stalwart_api 2>/dev/null) || { warn "DNS : état illisible dans Stalwart"; return 0; }
+  jq -c '.methodResponses as $r | $r[1][1].list[0] as $d | {
+      mode: $d.dnsManagement["@type"],
+      server: ([$r[2][1].list[] | select(.id == $d.dnsManagement.dnsServerId) | .description][0]),
+      failed: [$r[4][1].list[] | select(.domainId == $d.id and (.["@type"] == "DnsManagement" or .["@type"] == "DkimManagement"))
+        | {type: .["@type"], reason: .status.failureReason}],
+      keys: [$r[5][1].list[] | select(.domainId == $d.id)]}' <<<"$resp" | dns_status_report
 }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------
