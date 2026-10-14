@@ -5,6 +5,14 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-10-14
+
+### Corrigé
+- `./install.sh dns` : l'enregistrement A du nom d'hôte est lu sur le serveur DNS du domaine (une entrée de `/etc/hosts` ne suffit plus à valider le prérequis) ; un Docker injoignable est signalé comme tel, et non plus comme un serveur DNS injoignable.
+
+### Migration
+- Aucune.
+
 ## [0.2.1] - 2026-10-14
 
 ### Corrigé

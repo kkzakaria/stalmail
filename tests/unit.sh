@@ -375,6 +375,14 @@ ns_txt=$'Server:\t\t172.31.253.53\nAddress:\t172.31.253.53:53\n\nexample.test\tt
 t "nslookup_values : TXT sans guillemets" eq "$(nslookup_values <<<"$ns_txt")" $'v=spf1 include:_spf.google.com ~all\ngoogle-site-verification=abc'
 t "nslookup_values : MX" eq "$(nslookup_values <<<$'Server:\t\t1.2.3.4\nAddress:\t1.2.3.4:53\n\nexample.test\tmail exchanger = 10 mail.example.test\n')" "10 mail.example.test"
 t "nslookup_values : NXDOMAIN → rien" eq "$(nslookup_values <<<$'Server:\t\t1.2.3.4\nAddress:\t1.2.3.4:53\n\n** server can\'t find nope.example.test: NXDOMAIN\n')" ""
+t "nslookup_values : A (en-tête ignoré)" eq "$(nslookup_values <<<$'Server:\t\t172.21.0.2\nAddress:\t172.21.0.2:53\n\nName:\tmail.example.test\nAddress: 10.0.0.1\n')" "10.0.0.1"
+t "in_domain : sous-domaine" in_domain mail.ex.fr ex.fr
+t "in_domain : le domaine lui-même" in_domain ex.fr ex.fr
+t "in_domain : hors domaine" eq "$(in_domain localhost ex.fr; echo $?)" 1
+t "in_domain : suffixe sans point refusé" eq "$(in_domain mail.notex.fr ex.fr; echo $?)" 1
+# Docker ou image indisponible : arrêt explicite, pas « serveur DNS injoignable »
+t "dns_docker_ready : Docker absent → message dédié" grep -q "Docker" <<<"$( (docker() { return 1; }; dns_docker_ready) 2>&1)"
+t "dns_docker_ready : image présente → ok" eq "$( (docker() { return 0; }; dns_docker_ready; echo rc=$?) 2>&1)" "rc=0"
 t "txt_of_family : SPF parmi d'autres TXT" eq "$(printf '%s\n' google-site-verification=abc 'v=spf1 mx -all' | txt_of_family spf1)" "v=spf1 mx -all"
 t "txt_of_family : DMARC, casse ignorée" eq "$(echo 'V=dmarc1; p=none' | txt_of_family DMARC1)" "V=dmarc1; p=none"
 t "txt_of_family : spf10 n'est pas spf1" eq "$(echo 'v=spf10 x' | txt_of_family spf1)" ""

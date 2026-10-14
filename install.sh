@@ -578,9 +578,18 @@ cmd_status() {
 
 # ---------- DNS automatique (spec 2026-10-13) ----------
 
-# Sortie de busybox nslookup → une valeur par ligne (TXT sans guillemets, MX « prio hôte », NS « hôte »).
+# Sortie de busybox nslookup → une valeur par ligne (TXT sans guillemets, MX « prio hôte », NS « hôte », A « ip »).
+# L'en-tête « Address:<TAB>ip:port » (serveur interrogé) est exclu : les réponses A ont une espace.
 nslookup_values() {
-  sed -nE 's/^[^\t]+\t(text|mail exchanger|nameserver) = //p' | sed -E 's/^"(.*)"$/\1/'
+  sed -nE 's/^[^\t]+\t(text|mail exchanger|nameserver) = //p; s/^Address: ([0-9a-fA-F.:]+)$/\1/p' | sed -E 's/^"(.*)"$/\1/'
+}
+
+in_domain() { [[ ${1,,} == "${2,,}" || ${1,,} == *".${2,,}" ]]; }
+
+# Avant toute lecture DNS : un échec de Docker ne doit pas passer pour un serveur DNS injoignable.
+dns_docker_ready() {
+  docker image inspect "$ALPINE" >/dev/null 2>&1 || docker pull -q "$ALPINE" >/dev/null 2>&1 \
+    || die "Docker injoignable ou image $ALPINE impossible à télécharger : rien n'a été modifié"
 }
 
 txt_of_family() { grep -iE "^v=$1([ ;]|$)" || true; }
@@ -719,10 +728,18 @@ cmd_dns() {
   zone=$(jq -r '.methodResponses[2][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone)
 
   # Prérequis (spec §4.2) : sans eux, le SPF publié n'autoriserait pas ce serveur.
-  ip=${PUBLIC_IP:-$(public_ip)}
-  a=$(resolve_a "$MAIL_HOSTNAME")
-  [[ -n $a && $a == "$ip" ]] || dns_prereq_fail "l'enregistrement A de $MAIL_HOSTNAME (${a:-absent}) ne désigne pas ce serveur (${ip:-IP publique inconnue})"
+  dns_docker_ready
   auth=$(dns_authority) || die "serveurs DNS de $MAIL_DOMAIN introuvables : rien n'a été modifié"
+  ip=${PUBLIC_IP:-$(public_ip)}
+  # Nom d'hôte dans la zone : lu sur le serveur faisant autorité (pas /etc/hosts ni un cache) ; sinon résolution du système.
+  if in_domain "$MAIL_HOSTNAME" "$MAIL_DOMAIN"; then
+    a=$(dns_lookup "$auth" A "$MAIL_HOSTNAME") || die "serveur DNS de $MAIL_DOMAIN injoignable ($auth) : rien n'a été modifié"
+  else
+    a=$(resolve_a "$MAIL_HOSTNAME")
+  fi
+  if [[ -z $ip ]] || ! grep -qxF "$ip" <<<"$a"; then
+    dns_prereq_fail "l'enregistrement A de $MAIL_HOSTNAME (${a:-absent}) ne désigne pas ce serveur (${ip:-IP publique inconnue})"
+  fi
   mx=$(dns_lookup "$auth" MX "$MAIL_DOMAIN") || die "serveur DNS de $MAIL_DOMAIN injoignable ($auth) : rien n'a été modifié"
   mx_includes "$MAIL_HOSTNAME" <<<"$mx" || dns_prereq_fail "le MX de $MAIL_DOMAIN (${mx:-absent}) doit désigner $MAIL_HOSTNAME"
 
