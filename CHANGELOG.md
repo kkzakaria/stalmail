@@ -5,6 +5,10 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-10-14
+
+DNS automatique.
+
 ### Ajouté
 - `./install.sh dns` : Stalwart publie lui-même DKIM, SRV, SPF et DMARC chez votre fournisseur DNS (71 fournisseurs, configurés dans son administration) et renouvelle les clés DKIM tous les 90 jours. Jamais de MX ni de CAA ; un SPF ou un DMARC existant et différent est gardé sauf accord.
 - `./install.sh status` : mode DNS, publications en échec, prochaine rotation DKIM ; alerte si le DNS repasse en manuel avec une rotation programmée.
