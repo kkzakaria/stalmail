@@ -101,6 +101,7 @@ ns1 IN A   127.0.0.1
 @   IN MX  10 localhost.
 @   IN TXT "v=spf1 include:_spf.google.com ~all"
 @   IN TXT "google-site-verification=abc"
+autodiscover IN A 192.0.2.1
 EOF
 docker run -d --name "$COMPOSE_PROJECT_NAME-dns" --network "$NET" -v "$W/dnstest:/conf:ro" --entrypoint /bin/sh "$BIND" \
   -c 'cp /conf/example.test.db /var/lib/bind/ && chown -R bind:bind /var/lib/bind && exec /usr/sbin/named -g -u bind -c /conf/named.conf' >/dev/null
@@ -135,6 +136,32 @@ t "dns : SPF existant gardé (sans terminal)" bash -c 'grep -q "include:_spf.goo
 t "dns : TXT de vérification intact" bash -c 'grep -q "google-site-verification=abc" <<<"$1"' _ "$(dig TXT example.test)"
 t "dns : DMARC non publié (SPF gardé)" test -z "$(dig TXT _dmarc.example.test)"
 t "dns : SPF gardé expliqué" grep -q "SPF gardé" out-dns.txt
+# 0.3 : TLS-RPT, MTA-STS et CNAME publiés ; activation dans Caddy (Review Focus 3 : autodiscover occupé)
+t "dns : _smtp._tls publié" bash -c 'grep -q "v=TLSRPTv1" <<<"$1"' _ "$(dig TXT _smtp._tls.example.test)"
+t "dns : _mta-sts publié" bash -c 'grep -q "v=STSv1; id=" <<<"$1"' _ "$(dig TXT _mta-sts.example.test)"
+t "dns : CNAME mta-sts → localhost" test "$(dig CNAME mta-sts.example.test)" = "localhost."
+t "dns : CNAME autoconfig → localhost" test "$(dig CNAME autoconfig.example.test)" = "localhost."
+t "dns : autodiscover occupé → laissé tel quel" test "$(dig A autodiscover.example.test)" = "192.0.2.1"
+t "dns : autodiscover occupé signalé" grep -q "autodiscover.example.test est déjà utilisé" out-dns.txt
+t "services : MTA_STS=on" test "$(envv MTA_STS)" = on
+t "services : AUTOCONFIG=off (autodiscover ailleurs)" test "$(envv AUTOCONFIG)" = off
+sts() { curl -sk --resolve "$1.example.test:443:127.0.0.1" "${@:3}" "https://$1.example.test$2"; }
+t "MTA-STS : politique servie" bash -c 'grep -q "^version: STSv1" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt)"
+t "MTA-STS : réponse en sandbox" bash -c 'grep -qi "^content-security-policy: sandbox" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt -D - -o /dev/null)"
+t "MTA-STS : autre chemin → 404" test "$(sts mta-sts / -o /dev/null -w '%{http_code}')" = 404
+t "webmail toujours servi" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/)" = 200
+# autodiscover libéré → relance : autoconfiguration activée
+docker exec -i "$COMPOSE_PROJECT_NAME-dns" nsupdate <<EOF
+server 127.0.0.1
+key hmac-sha256:stalwart. $TSIG
+zone example.test
+update delete autodiscover.example.test A
+send
+EOF
+run out-dns-auto.txt ./install.sh dns
+t "services : AUTOCONFIG=on après libération" test "$(envv AUTOCONFIG)" = on
+t "autoconfig : XML Thunderbird servi" bash -c 'grep -q "<clientConfig" <<<"$1"' _ "$(sts autoconfig '/mail/config-v1.1.xml?emailaddress=alice@example.test')"
+t "autodiscover : POST Outlook servi" bash -c 'grep -q "<Autodiscover" <<<"$1"' _ "$(sts autodiscover /autodiscover/autodiscover.xml -X POST -H 'Content-Type: text/xml' --data '<?xml version="1.0"?><Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006"><Request><EMailAddress>alice@example.test</EMailAddress><AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema></Request></Autodiscover>')"
 keys() { echo '[["x:DkimSignature/get",{"ids":null,"properties":["stage","nextTransitionAt"]},"k"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.stage == "active") | .nextTransitionAt]'; }
 k1=$(keys)
 t "dns : 2 clés DKIM avec échéance" test "$(jq '[.[] | select(. != null)] | length' <<<"$k1")" = 2
@@ -162,6 +189,7 @@ run out-dns-status.txt ./install.sh status
 t "status : DNS automatique (BIND e2e)" grep -q "DNS : automatique (BIND e2e)" out-dns-status.txt
 t "status : prochaine rotation DKIM" grep -q "Rotation DKIM : prochaine le" out-dns-status.txt
 docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null
+unset DNS_CHECK_SERVER
 
 # --- Reprise d'un bootstrap interrompu (Review Focus) ---
 docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1

@@ -704,7 +704,7 @@ dkim_adopt() {
 
 cmd_dns() {
   local resp sid sdesc did mode zone ip a auth mx cur host_txt dmarc_txt spf dmarc list before reason rc others
-  local exp_spf exp_host exp_dmarc origin
+  local exp_spf exp_host exp_dmarc origin tls_txt tlsrpt n v busy_m busy_c busy_d names
   load_env
   API_AUTH=$STALWART_ADMIN
   [[ -n $API_AUTH ]] || die "STALWART_ADMIN absent de .env : lancez d'abord ./install.sh"
@@ -764,10 +764,29 @@ cmd_dns() {
     others=$(grep -viE '^v=spf1( |$)' <<<"$cur" || true)
     [[ -z $others ]] || info "Autres TXT de $MAIL_DOMAIN, conservés si votre fournisseur sait les lister :"$'\n'"$others"
   fi
-  list=$(dns_publish_list "$spf" "$dmarc")
+  # 0.3 : TLS-RPT (gardé s'il diffère, sauf accord) ; noms de service déjà pris par autre chose → exclus.
+  tls_txt=$(dns_lookup "$auth" TXT "_smtp._tls.$MAIL_DOMAIN") || die "serveur DNS injoignable ($auth) : rien n'a été modifié"
+  tlsrpt=$(dns_decide TLS-RPT "$(txt_of_family TLSRPTv1 <<<"$tls_txt")" "$(zone_txt "$zone" "_smtp._tls.$MAIL_DOMAIN" TLSRPTv1)")
+  busy_m=ok busy_c=ok busy_d=ok
+  if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then
+    for n in mta-sts autoconfig autodiscover; do
+      v=$(dns_lookup "$auth" A "$n.$MAIL_DOMAIN") || die "serveur DNS injoignable ($auth) : rien n'a été modifié"
+      if ! name_free "$ip" "$MAIL_HOSTNAME" "$v"; then
+        warn "$n.$MAIL_DOMAIN est déjà utilisé (${v//$'\n'/, }) : non publié"
+        case $n in mta-sts) busy_m=busy ;; autoconfig) busy_c=busy ;; autodiscover) busy_d=busy ;; esac
+      fi
+    done
+  else
+    info "MTA-STS et autoconfiguration non publiés : le webmail doit être sur le port 443."
+  fi
+  list=$(jq -cn --argjson a "$(dns_publish_list "$spf" "$dmarc")" \
+    --argjson b "$(dns_service_list "$tlsrpt" "${WEBMAIL_PORT:-443}" "$busy_m" "$busy_c" "$busy_d")" '$a + $b')
   info ""
   info "Publication automatique par « $sdesc » : $(jq -r 'keys_unsorted | join(", ")' <<<"$list")"
   info "Jamais publiés : A, MX, CAA (ils restent chez votre fournisseur)."
+  if jq -e '.mtaSts or .autoConfigLegacy or .autoDiscover' <<<"$list" >/dev/null; then
+    info "Une fois ces noms visibles, le webmail redémarre quelques secondes pour les activer."
+  fi
   confirm "Publier ces enregistrements ?"
 
   before=$(dns_tasks "$did" | jq -c '[.[] | select(.status["@type"] == "Failed") | .id]') || die "Stalwart injoignable"
@@ -783,6 +802,13 @@ cmd_dns() {
   if reason=$(dns_wait "$did" "$before"); then
     [[ $before == '[]' ]] || jq -cn --argjson b "$before" '[["x:Task/set", {destroy: $b}, "d"]]' | stalwart_api >/dev/null || true
     dkim_adopt "$did" || warn "rotation DKIM non armée : relancez ./install.sh dns"
+    names=$(jq -r --arg d "$MAIL_DOMAIN" '[(if .mtaSts then "mta-sts." + $d else empty end),
+      (if .autoConfigLegacy then "autoconfig." + $d else empty end), (if .autoDiscover then "autodiscover." + $d else empty end)] | join(" ")' <<<"$list")
+    if [[ -n $names ]]; then
+      # shellcheck disable=SC2086 # liste de noms sans espace
+      dns_wait_names "$auth" "$ip" $names || warn "noms pas encore visibles ($names) : relancez ./install.sh dans quelques minutes"
+      services_sync
+    fi
     info "✓ Publié chez « $sdesc » : visible partout sous 30 min environ ; vérifiez ensuite avec ./install.sh status."
   else
     rc=$?
@@ -889,6 +915,19 @@ services_sync() {
     compose up -d --no-deps --wait stalmail-web >/dev/null || die "le webmail ne redémarre pas après l'activation de MTA-STS ou de l'autoconfiguration"
     info "MTA-STS : $mta · autoconfiguration : $auto (webmail redémarré)"
   fi
+}
+
+# Attend (60 s max) que les noms publiés désignent ce serveur sur le serveur faisant autorité.
+dns_wait_names() {
+  local auth=$1 ip=$2 n i ok
+  shift 2
+  for ((i = 0; i < 12; i++)); do
+    ok=1
+    for n in "$@"; do points_here "$ip" "$MAIL_HOSTNAME" <<<"$(dns_lookup "$auth" A "$n" || true)" || ok=0; done
+    ((ok)) && return 0
+    sleep 5
+  done
+  return 1
 }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------
