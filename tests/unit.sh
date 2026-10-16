@@ -431,9 +431,6 @@ t "points_here : CNAME vers l'hôte (casse, point)" eq "$(echo Mail.Ex.fr. | poi
 t "points_here : ailleurs" eq "$(printf '%s\n' ailleurs.net 192.0.2.1 | points_here 10.0.0.1 mail.ex.fr; echo $?)" 1
 t "points_here : vide" eq "$(printf '' | points_here 10.0.0.1 mail.ex.fr; echo $?)" 1
 t "points_here : IP inconnue, CNAME ok" eq "$(echo mail.ex.fr | points_here "" mail.ex.fr; echo $?)" 0
-t "name_free : vide" eq "$(name_free 10.0.0.1 mail.ex.fr ""; echo $?)" 0
-t "name_free : désigne le serveur" eq "$(name_free 10.0.0.1 mail.ex.fr "mail.ex.fr"; echo $?)" 0
-t "name_free : occupé ailleurs" eq "$(name_free 10.0.0.1 mail.ex.fr "192.0.2.1"; echo $?)" 1
 t "service_switch : tous les noms ici" eq "$(service_switch 443 10.0.0.1 mail.ex.fr mail.ex.fr 10.0.0.1)" on
 t "service_switch : un nom ailleurs" eq "$(service_switch 443 10.0.0.1 mail.ex.fr mail.ex.fr 192.0.2.1)" off
 t "service_switch : nom absent" eq "$(service_switch 443 10.0.0.1 mail.ex.fr "")" off
@@ -455,5 +452,10 @@ t "status services : inactif, nom absent" has "$(sr 443 testing off 0 off 0 0 42
 t "status services : politique non servie" has "$(sr 443 testing on 1 off 0 0 42 42)" "Attention : politique MTA-STS non servie en HTTPS"
 t "status services : id publié différent" has "$(sr 443 enforce on 1 off 0 1 7 42)" "Attention : TXT _mta-sts (id 42) différent de celui de Stalwart (id 7)"
 
+# Relecture finale : un A vers le serveur est gardé (un CNAME au même nom serait refusé par le fournisseur)
+t "service_name_state : absent → publish" eq "$(service_name_state 10.0.0.1 mail.ex.fr "")" publish
+t "service_name_state : CNAME vers l'hôte → publish" eq "$(service_name_state 10.0.0.1 mail.ex.fr $'mail.ex.fr\n10.0.0.1')" publish
+t "service_name_state : A vers le serveur → keep" eq "$(service_name_state 10.0.0.1 mail.ex.fr 10.0.0.1)" keep
+t "service_name_state : ailleurs → busy" eq "$(service_name_state 10.0.0.1 mail.ex.fr 192.0.2.1)" busy
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

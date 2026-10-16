@@ -772,10 +772,13 @@ cmd_dns() {
   if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then
     for n in mta-sts autoconfig autodiscover; do
       v=$(dns_lookup "$auth" A "$n.$MAIL_DOMAIN") || die "serveur DNS injoignable ($auth) : rien n'a été modifié"
-      if ! name_free "$ip" "$MAIL_HOSTNAME" "$v"; then
-        warn "$n.$MAIL_DOMAIN est déjà utilisé (${v//$'\n'/, }) : non publié"
-        case $n in mta-sts) busy_m=busy ;; autoconfig) busy_c=busy ;; autodiscover) busy_d=busy ;; esac
-      fi
+      case $(service_name_state "$ip" "$MAIL_HOSTNAME" "$v") in
+        publish) continue ;;
+        keep) info "$n.$MAIL_DOMAIN désigne déjà ce serveur (enregistrement A) : conservé, non republié"
+          [[ $n != mta-sts ]] || info "  Publiez alors vous-même le TXT _mta-sts affiché par ./install.sh." ;;
+        *) warn "$n.$MAIL_DOMAIN est déjà utilisé (${v//$'\n'/, }) : non publié" ;;
+      esac
+      case $n in mta-sts) busy_m=busy ;; autoconfig) busy_c=busy ;; autodiscover) busy_d=busy ;; esac
     done
   else
     info "MTA-STS et autoconfiguration non publiés : le webmail doit être sur le port 443."
@@ -808,8 +811,8 @@ cmd_dns() {
     if [[ -n $names ]]; then
       # shellcheck disable=SC2086 # liste de noms sans espace
       dns_wait_names "$auth" "$ip" $names || warn "noms pas encore visibles ($names) : relancez ./install.sh dans quelques minutes"
-      services_sync
     fi
+    services_sync # aussi quand rien n'est publié : noms déjà en place (A vers ce serveur)
     info "✓ Publié chez « $sdesc » : visible partout sous 30 min environ ; vérifiez ensuite avec ./install.sh status."
   else
     rc=$?
@@ -865,7 +868,13 @@ points_here() {
   sed 's/\.$//' | grep -qixF "${pat[@]}"
 }
 
-name_free() { [[ -z $3 ]] || points_here "$1" "$2" <<<"$3"; }
+# Publier le CNAME de service ? absent ou déjà CNAME vers l'hôte → publish ; A vers ce serveur → keep (un CNAME au même
+# nom serait refusé par le fournisseur, et le A suffit) ; autre chose → busy.
+service_name_state() {
+  if [[ -z $3 ]] || points_here "" "$2" <<<"$3"; then echo publish
+  elif points_here "$1" "$2" <<<"$3"; then echo keep
+  else echo busy; fi
+}
 
 # service_switch PORT IP HÔTE VALEURS… → on si port 443 et chaque nom désigne ce serveur.
 service_switch() {
@@ -967,11 +976,11 @@ cmd_mta_sts() {
     resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
         ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsManagement", "dnsZoneFile"]}, "d"]]' \
       | stalwart_api) || die "Stalwart injoignable"
-    new=$(jq -r '.methodResponses[1][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone | grep -E '^_mta-sts\.' | mta_sts_id)
+    new=$(jq -r '.methodResponses[1][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone | grep -E '^_mta-sts\.' | mta_sts_id) || new=""
     [[ -n $new && $new != "$old" ]] && break
     sleep 1
   done
-  [[ -n $new && $new != "$old" ]] || die "Stalwart n'a pas pris en compte le mode $mode (id inchangé) : relancez ./install.sh mta-sts $mode"
+  [[ -n $new && $new != "$old" ]] || die "Stalwart n'a pas pris en compte le mode $mode (id inchangé) : relancez ./install.sh dns pour republier le TXT _mta-sts"
   did=$(jq -r '.methodResponses[1][1].list[0].id' <<<"$resp")
   dmode=$(jq -r '.methodResponses[1][1].list[0].dnsManagement["@type"]' <<<"$resp")
   if [[ $dmode == Automatic ]]; then
@@ -981,7 +990,7 @@ cmd_mta_sts() {
     if reason=$(dns_wait "$did" "$before"); then
       info "✓ TXT _mta-sts republié."
     else
-      die "republication du TXT _mta-sts en échec : ${reason:-délai dépassé} ; relancez ./install.sh mta-sts $mode"
+      die "republication du TXT _mta-sts en échec : ${reason:-délai dépassé} ; relancez ./install.sh dns pour le republier"
     fi
   else
     info "Publiez ce TXT chez votre fournisseur (il remplace l'ancien) :"
@@ -1017,7 +1026,7 @@ services_status() {
     && va=$(dns_lookup "$auth" A "autoconfig.$MAIL_DOMAIN") && vd=$(dns_lookup "$auth" A "autodiscover.$MAIL_DOMAIN"); then
     points_here "$ip" "$MAIL_HOSTNAME" <<<"$vm" && mpts=1
     points_here "$ip" "$MAIL_HOSTNAME" <<<"$va" && points_here "$ip" "$MAIL_HOSTNAME" <<<"$vd" && apts=1
-    idp=$(dns_lookup "$auth" TXT "_mta-sts.$MAIL_DOMAIN" | txt_of_family STSv1 | mta_sts_id)
+    idp=$(dns_lookup "$auth" TXT "_mta-sts.$MAIL_DOMAIN" | txt_of_family STSv1 | mta_sts_id) || idp=""
   else
     warn "MTA-STS : DNS de $MAIL_DOMAIN illisible"
   fi
