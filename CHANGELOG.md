@@ -6,7 +6,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 ## [Unreleased]
 
 ### Ajouté
-- MTA-STS (mode `testing`, `./install.sh mta-sts enforce|testing`) et TLS-RPT : les serveurs qui vous écrivent exigent un chiffrement valide.
+- MTA-STS et TLS-RPT : en mode `testing` (par défaut), les serveurs qui vous écrivent signalent les problèmes de chiffrement dans des rapports quotidiens ; `./install.sh mta-sts enforce` les oblige ensuite à livrer sur une connexion chiffrée valide (`testing` pour revenir).
 - Autoconfiguration des clients : Thunderbird (`autoconfig.`) et Outlook (`autodiscover.`).
 - Ces noms sont servis par Caddy et activés dès qu'ils désignent le serveur ; `./install.sh dns` les publie ; `./install.sh status` en rend compte.
 

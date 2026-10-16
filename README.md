@@ -62,7 +62,7 @@ Stalwart peut publier lui-même les enregistrements DKIM, SRV, SPF et DMARC chez
 
 ### MTA-STS et autoconfiguration
 
-- **MTA-STS** : les serveurs qui vous écrivent exigent une connexion chiffrée valide. Démarre en `testing` (les problèmes sont signalés dans les rapports TLS-RPT reçus sur `postmaster@`, le courrier est livré) ; `./install.sh mta-sts enforce` une fois les rapports propres.
+- **MTA-STS** : protège le courrier entrant contre l'interception. En `testing` (par défaut), les serveurs qui vous écrivent signalent les problèmes de chiffrement dans les rapports TLS-RPT reçus sur `postmaster@`, et le courrier est livré ; `./install.sh mta-sts enforce`, une fois les rapports propres, les oblige à livrer sur une connexion chiffrée valide.
 - **Autoconfiguration** : Thunderbird et Outlook se configurent avec l'adresse et le mot de passe.
 - Exige le webmail sur le port 443. Enregistrements : CNAME `mta-sts`, `autoconfig`, `autodiscover` vers le nom d'hôte, TXT `_mta-sts` et `_smtp._tls` (affichés par `./install.sh`, publiés par `./install.sh dns`). Chaque nom n'est activé (certificat Let's Encrypt) qu'une fois qu'il désigne ce serveur : en DNS manuel, relancez `./install.sh` après les avoir créés.
 - Un nom déjà utilisé par autre chose n'est pas touché par `./install.sh dns`.
