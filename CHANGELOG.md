@@ -5,6 +5,16 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Ajouté
+- MTA-STS (mode `testing`, `./install.sh mta-sts enforce|testing`) et TLS-RPT : les serveurs qui vous écrivent exigent un chiffrement valide.
+- Autoconfiguration des clients : Thunderbird (`autoconfig.`) et Outlook (`autodiscover.`).
+- Ces noms sont servis par Caddy et activés dès qu'ils désignent le serveur ; `./install.sh dns` les publie ; `./install.sh status` en rend compte.
+
+### Migration
+- DNS automatique : relancez `./install.sh dns`.
+- DNS manuel : créez les enregistrements affichés par `./install.sh` (CNAME `mta-sts`, `autoconfig`, `autodiscover`, TXT `_mta-sts`, `_smtp._tls`), puis relancez `./install.sh`.
+- Webmail sur un autre port que 443 : rien ne change (services indisponibles).
+
 ## [0.2.2] - 2026-10-14
 
 ### Corrigé

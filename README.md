@@ -32,6 +32,7 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 |---|---|
 | `./install.sh status` | État des services, espace disque, expiration des certificats, délivrabilité |
 | `./install.sh dns` | Publication automatique des enregistrements DNS par Stalwart chez votre fournisseur (voir ci-dessous) |
+| `./install.sh mta-sts enforce` | MTA-STS en mode strict, après observation des rapports TLS-RPT (`testing` pour revenir) |
 | `./install.sh backup` | Arrêt de Stalwart quelques secondes, archive `backups/<date>.tar.gz` (données, configuration, `.env`) |
 | `docker compose logs stalwart` | Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC |
 | `./install.sh upgrade <version>` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec |
@@ -58,6 +59,14 @@ Stalwart peut publier lui-même les enregistrements DKIM, SRV, SPF et DMARC chez
 - Les autres TXT du domaine (vérifications Google, etc.) sont conservés si votre fournisseur sait lister ses enregistrements ; sinon ils peuvent être écrasés.
 - Domaine géré dans la zone d'un domaine parent : réglez « origin » du domaine dans l'administration (non pris en charge par `./install.sh dns`).
 - **Ne repassez pas en DNS manuel** sans retirer l'échéance des clés DKIM dans l'administration : à la rotation, la nouvelle clé ne serait pas publiée et vos messages échoueraient au contrôle DKIM. `./install.sh status` le signale.
+
+### MTA-STS et autoconfiguration
+
+- **MTA-STS** : les serveurs qui vous écrivent exigent une connexion chiffrée valide. Démarre en `testing` (les problèmes sont signalés dans les rapports TLS-RPT reçus sur `postmaster@`, le courrier est livré) ; `./install.sh mta-sts enforce` une fois les rapports propres.
+- **Autoconfiguration** : Thunderbird et Outlook se configurent avec l'adresse et le mot de passe.
+- Exige le webmail sur le port 443. Enregistrements : CNAME `mta-sts`, `autoconfig`, `autodiscover` vers le nom d'hôte, TXT `_mta-sts` et `_smtp._tls` (affichés par `./install.sh`, publiés par `./install.sh dns`). Chaque nom n'est activé (certificat Let's Encrypt) qu'une fois qu'il désigne ce serveur : en DNS manuel, relancez `./install.sh` après les avoir créés.
+- Un nom déjà utilisé par autre chose n'est pas touché par `./install.sh dns`.
+- `./install.sh mta-sts enforce` vérifie d'abord la politique servie et le certificat SMTP du port 25 : un certificat invalide en enforce bloquerait le courrier entrant.
 
 ### Espace compte des utilisateurs
 
