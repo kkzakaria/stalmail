@@ -631,7 +631,7 @@ services_report() {
     ((pol)) || warn "politique MTA-STS non servie en HTTPS sur mta-sts.$MAIL_DOMAIN (certificat ?)"
     [[ -z $ids || $ids == "$idp" ]] || warn "TXT _mta-sts (id ${idp:-absent}) différent de celui de Stalwart (id $ids) : relancez ./install.sh dns, ou publiez le TXT affiché par ./install.sh"
   elif ((mpts)); then warn "mta-sts.$MAIL_DOMAIN désigne ce serveur mais n'est pas activé : relancez ./install.sh"
-  else info "MTA-STS : inactif (mta-sts.ex.fr ne désigne pas ce serveur)"; fi
+  else info "MTA-STS : inactif (mta-sts.$MAIL_DOMAIN ne désigne pas ce serveur)"; fi
   if [[ $auto == on ]]; then info "Autoconfiguration : active"
   elif ((apts)); then warn "autoconfig.$MAIL_DOMAIN et autodiscover.$MAIL_DOMAIN désignent ce serveur mais ne sont pas activés : relancez ./install.sh"
   else info "Autoconfiguration : inactive (autoconfig.$MAIL_DOMAIN et autodiscover.$MAIL_DOMAIN doivent désigner ce serveur)"; fi
