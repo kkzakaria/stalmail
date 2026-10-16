@@ -86,10 +86,14 @@ t "filter_dns_zone : MTA-STS, TLS-RPT, CNAME autoconfig ; ni PACC ni SRV" eq "$(
   $'mta-sts.ex.fr. CNAME\n_mta-sts.ex.fr. TXT\n_smtp._tls.ex.fr. TXT\nautoconfig.ex.fr. CNAME\nautodiscover.ex.fr. CNAME'
 ```
 
+Dans le même fichier, deux tests 0.2 sur la fixture `spikes/evidence/zone.txt` (qui contient déjà les lignes MTA-STS, TLS-RPT et CNAME) changent de sens — les remplacer :
+- `t "DNS : 6 enregistrements retenus" eq "$(wc -l <<<"$zone")" "6"` → `t "DNS : 11 enregistrements retenus" eq "$(wc -l <<<"$zone")" "11"`
+- `t "DNS : ni SRV, ni MTA-STS, ni CNAME" eq "$(grep -cE ' (SRV|CNAME) |STSv1|TLSRPT' <<<"$zone")" "0"` → `t "DNS : ni SRV, ni PACC" eq "$(grep -cE ' SRV |UAAC1|ua-auto-config' <<<"$zone")" "0"`
+
 - [ ] **Step 2: Vérifier le rouge**
 
 Run: `bash tests/unit.sh 2>&1 | grep '^not ok'`
-Expected: les nouveaux tests `not ok` (fonctions absentes, CNAME non rendu) ; les anciens `ok`.
+Expected: les nouveaux tests `not ok` (fonctions absentes, CNAME non rendu), ainsi que « 11 enregistrements retenus » ; les autres `ok`.
 
 - [ ] **Step 3: Implémenter**
 
@@ -181,7 +185,7 @@ for m in on off; do for a in on off; do
     dc run --rm --no-deps -e MAIL_DOMAIN=example.test -e "MTA_STS=$m" -e "AUTOCONFIG=$a" --entrypoint caddy stalmail-web validate --config /etc/caddy/Caddyfile
 done; done
 t "compose : MTA_STS et AUTOCONFIG à off sans clé dans .env" \
-  bash -c 'docker compose -p '"$P"' --env-file "$1" config | grep -qE "MTA_STS: \"?off" && docker compose -p '"$P"' --env-file "$1" config | grep -qE "AUTOCONFIG: \"?off"' _ "$ENVF"
+  bash -c 'docker compose -p '"$P"' --env-file "$1" config | grep -qE "MTA_STS: .?off" && docker compose -p '"$P"' --env-file "$1" config | grep -qE "AUTOCONFIG: .?off"' _ "$ENVF"
 ```
 
 Note : `$ENVF` de stack.sh n'a pas `MAIL_DOMAIN` ; le compose doit fournir un défaut vide accepté par Caddy (`MAIL_DOMAIN: ${MAIL_DOMAIN:-}` ; les snippets `off` ne l'utilisent pas).
@@ -314,8 +318,11 @@ services_sync() {
     mta=$(service_switch 443 "$ip" "$MAIL_HOSTNAME" "$vm")
     auto=$(service_switch 443 "$ip" "$MAIL_HOSTNAME" "$va" "$vd")
   fi
-  if [[ $mta != "${MTA_STS:-off}" ]]; then env_set MTA_STS "$mta"; MTA_STS=$mta; changed=1; fi
-  if [[ $auto != "${AUTOCONFIG:-off}" ]]; then env_set AUTOCONFIG "$auto"; AUTOCONFIG=$auto; changed=1; fi
+  # Toujours écrit (le message « port ≠ 443 » ne s'affiche qu'une fois) ; recréation seulement si la valeur effective change.
+  [[ $mta == "${MTA_STS:-off}" ]] || changed=1
+  [[ $auto == "${AUTOCONFIG:-off}" ]] || changed=1
+  env_set MTA_STS "$mta"; MTA_STS=$mta
+  env_set AUTOCONFIG "$auto"; AUTOCONFIG=$auto
   if ((changed)); then
     compose up -d --no-deps --wait stalmail-web >/dev/null || die "le webmail ne redémarre pas après l'activation de MTA-STS ou de l'autoconfiguration"
     info "MTA-STS : $mta · autoconfiguration : $auto (webmail redémarré)"
@@ -373,15 +380,14 @@ Juste après `run out-dns.txt ./install.sh dns` et les tests qui le suivent imm�
 
 ```bash
 # 0.3 : TLS-RPT, MTA-STS et CNAME publiés ; activation dans Caddy (Review Focus 3 : autodiscover occupé)
-envv03() { bash -c 'source ./install.sh; env_get "$1"' _ "$1"; }
 t "dns : _smtp._tls publié" bash -c 'grep -q "v=TLSRPTv1" <<<"$1"' _ "$(dig TXT _smtp._tls.example.test)"
 t "dns : _mta-sts publié" bash -c 'grep -q "v=STSv1; id=" <<<"$1"' _ "$(dig TXT _mta-sts.example.test)"
 t "dns : CNAME mta-sts → localhost" test "$(dig CNAME mta-sts.example.test)" = "localhost."
 t "dns : CNAME autoconfig → localhost" test "$(dig CNAME autoconfig.example.test)" = "localhost."
 t "dns : autodiscover occupé → laissé tel quel" test "$(dig A autodiscover.example.test)" = "192.0.2.1"
 t "dns : autodiscover occupé signalé" grep -q "autodiscover.example.test est déjà utilisé" out-dns.txt
-t "services : MTA_STS=on" test "$(envv03 MTA_STS)" = on
-t "services : AUTOCONFIG=off (autodiscover ailleurs)" test "$(envv03 AUTOCONFIG)" = off
+t "services : MTA_STS=on" test "$(envv MTA_STS)" = on
+t "services : AUTOCONFIG=off (autodiscover ailleurs)" test "$(envv AUTOCONFIG)" = off
 sts() { curl -sk --resolve "$1.example.test:443:127.0.0.1" "${@:3}" "https://$1.example.test$2"; }
 t "MTA-STS : politique servie" bash -c 'grep -q "^version: STSv1" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt)"
 t "MTA-STS : réponse en sandbox" bash -c 'grep -qi "^content-security-policy: sandbox" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt -D - -o /dev/null)"
@@ -396,10 +402,12 @@ update delete autodiscover.example.test A
 send
 EOF
 run out-dns-auto.txt ./install.sh dns
-t "services : AUTOCONFIG=on après libération" test "$(envv03 AUTOCONFIG)" = on
+t "services : AUTOCONFIG=on après libération" test "$(envv AUTOCONFIG)" = on
 t "autoconfig : XML Thunderbird servi" bash -c 'grep -q "<clientConfig" <<<"$1"' _ "$(sts autoconfig '/mail/config-v1.1.xml?emailaddress=alice@example.test')"
 t "autodiscover : POST Outlook servi" bash -c 'grep -q "<Autodiscover" <<<"$1"' _ "$(sts autodiscover /autodiscover/autodiscover.xml -X POST -H 'Content-Type: text/xml' --data '<?xml version="1.0"?><Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006"><Request><EMailAddress>alice@example.test</EMailAddress><AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema></Request></Autodiscover>')"
 ```
+
+Après la ligne `docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null` (fin de la section DNS), ajouter `unset DNS_CHECK_SERVER` (sinon les `./install.sh` suivants interrogent une IP morte, ~16 s chacun, et `services_sync` pourrait lire un autre conteneur qui reprend l'IP).
 
 Run: `bash tests/e2e-install.sh 2>&1 | grep -E '^(not ok|# )'`
 Expected: ces tests `not ok` (rien de publié ni activé) ; le reste `ok`. Le script peut s'arrêter sur `run out-dns-auto.txt` si `dns` échoue : lire alors le log affiché.
@@ -445,6 +453,15 @@ Dans `cmd_dns` :
   fi
   list=$(jq -cn --argjson a "$(dns_publish_list "$spf" "$dmarc")" \
     --argjson b "$(dns_service_list "$tlsrpt" "${WEBMAIL_PORT:-443}" "$busy_m" "$busy_c" "$busy_d")" '$a + $b')
+```
+
+- remplacer `  confirm "Publier ces enregistrements ?"` par :
+
+```bash
+  if jq -e '.mtaSts or .autoConfigLegacy or .autoDiscover' <<<"$list" >/dev/null; then
+    info "Une fois ces noms visibles, le webmail redémarre quelques secondes pour les activer."
+  fi
+  confirm "Publier ces enregistrements ?"
 ```
 
 - dans la branche succès, après la ligne `dkim_adopt "$did" || warn …`, ajouter :
@@ -505,6 +522,7 @@ run out-sts1.txt ./install.sh mta-sts enforce
 t "mta-sts enforce : mode enforce" test "$(mtamode)" = enforce
 t "mta-sts enforce : politique servie en enforce" bash -c 'grep -q "^mode: enforce" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt)"
 t "mta-sts enforce : TXT _mta-sts republié (id changé)" bash -c '[[ -n $2 && $1 != "$2" ]]' _ "$id1" "$(dig TXT _mta-sts.example.test)"
+t "mta-sts enforce : un seul TXT _mta-sts" test "$(dig TXT _mta-sts.example.test | wc -l)" = 1
 run out-sts2.txt ./install.sh mta-sts enforce
 t "mta-sts enforce : relance sans effet" grep -q "déjà en mode enforce" out-sts2.txt
 run out-sts3.txt ./install.sh mta-sts testing
@@ -528,22 +546,38 @@ mta_policy() {
 
 # ./install.sh mta-sts enforce|testing (spec 2026-10-16 §7). Le changement de mode change l'id du TXT _mta-sts.
 cmd_mta_sts() {
-  local mode=${1:-} cur resp did dmode before reason
+  local mode=${1:-} cur resp did dmode before reason old new i
   [[ $mode == enforce || $mode == testing ]] || die "usage : $0 mta-sts enforce|testing"
   load_env
   API_AUTH=$STALWART_ADMIN
   [[ ${MTA_STS:-off} == on ]] || die "MTA-STS n'est pas actif (mta-sts.$MAIL_DOMAIN doit désigner ce serveur, port 443) : voir ./install.sh status"
   mta_policy >/dev/null || die "la politique n'est pas servie en HTTPS sur mta-sts.$MAIL_DOMAIN : rien n'a été modifié"
+  # En enforce, un certificat SMTP invalide bloque le courrier entrant : le vérifier d'abord (sauf TLS interne, localhost).
+  if [[ $mode == enforce && ${TLS_MODE:-auto} != internal ]]; then
+    openssl s_client -starttls smtp -connect 127.0.0.1:25 -servername "$MAIL_HOSTNAME" -verify_hostname "$MAIL_HOSTNAME" \
+      -verify_return_error </dev/null >/dev/null 2>&1 \
+      || die "certificat SMTP de $MAIL_HOSTNAME invalide (port 25) : enforce bloquerait le courrier entrant ; rien n'a été modifié"
+  fi
   cur=$(jq -cn '[["x:MtaSts/get", {ids: ["singleton"]}, "g"]]' | stalwart_api | jq -r '.methodResponses[0][1].list[0].mode') \
     || die "Stalwart injoignable"
   if [[ $cur == "$mode" ]]; then info "MTA-STS déjà en mode $mode."; return 0; fi
+  old=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
+      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsZoneFile"]}, "d"]]' \
+    | stalwart_api | jq -r '.methodResponses[1][1].list[0].dnsZoneFile' | filter_dns_zone | grep -E '^_mta-sts\.' | mta_sts_id) || old=""
   jq -cn --arg m "$mode" '[["x:MtaSts/set", {update: {singleton: {mode: $m}}}, "u"],
       ["x:Action/set", {create: {a: {"@type": "ReloadSettings"}}}, "r"]]' | stalwart_api >/dev/null \
     || die "changement de mode refusé par Stalwart"
   info "MTA-STS : mode $mode."
-  resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
-      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsManagement", "dnsZoneFile"]}, "d"]]' \
-    | stalwart_api) || die "Stalwart injoignable"
+  # Le rechargement peut ne pas être instantané : attendre le nouvel id avant de publier (sinon l'ancien repartirait).
+  for ((i = 0; i < 10; i++)); do
+    resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
+        ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsManagement", "dnsZoneFile"]}, "d"]]' \
+      | stalwart_api) || die "Stalwart injoignable"
+    new=$(jq -r '.methodResponses[1][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone | grep -E '^_mta-sts\.' | mta_sts_id)
+    [[ -n $new && $new != "$old" ]] && break
+    sleep 1
+  done
+  [[ -n $new && $new != "$old" ]] || die "Stalwart n'a pas pris en compte le mode $mode (id inchangé) : relancez ./install.sh mta-sts $mode"
   did=$(jq -r '.methodResponses[1][1].list[0].id' <<<"$resp")
   dmode=$(jq -r '.methodResponses[1][1].list[0].dnsManagement["@type"]' <<<"$resp")
   if [[ $dmode == Automatic ]]; then
@@ -607,12 +641,11 @@ t "status services : politique non servie" has "$(sr 443 testing on 1 off 0 0 42
 t "status services : id publié différent" has "$(sr 443 enforce on 1 off 0 1 7 42)" "Attention : TXT _mta-sts (id 42) différent de celui de Stalwart (id 7)"
 ```
 
-`tests/e2e-install.sh`, section DNS, juste avant `run out-dns-status.txt ./install.sh status` (Task 4 de 0.2) — et après `mta-sts testing` :
+`tests/e2e-install.sh`, section DNS, juste après les tests qui suivent `run out-dns-status.txt ./install.sh status` (0.2) :
 
 ```bash
-run out-sts-status.txt ./install.sh status
-t "status : MTA-STS actif" grep -q "MTA-STS : actif, mode testing" out-sts-status.txt
-t "status : autoconfiguration active" grep -q "Autoconfiguration : active" out-sts-status.txt
+t "status : MTA-STS actif" grep -q "MTA-STS : actif, mode testing" out-dns-status.txt
+t "status : autoconfiguration active" grep -q "Autoconfiguration : active" out-dns-status.txt
 ```
 
 Run: `bash tests/unit.sh 2>&1 | grep '^not ok'`
@@ -700,6 +733,7 @@ Nouvelle section après « ### DNS automatique » :
 - **Autoconfiguration** : Thunderbird et Outlook se configurent avec l'adresse et le mot de passe.
 - Exige le webmail sur le port 443. Enregistrements : CNAME `mta-sts`, `autoconfig`, `autodiscover` vers le nom d'hôte, TXT `_mta-sts` et `_smtp._tls` (affichés par `./install.sh`, publiés par `./install.sh dns`). Chaque nom n'est activé (certificat Let's Encrypt) qu'une fois qu'il désigne ce serveur : en DNS manuel, relancez `./install.sh` après les avoir créés.
 - Un nom déjà utilisé par autre chose n'est pas touché par `./install.sh dns`.
+- `./install.sh mta-sts enforce` vérifie d'abord la politique servie et le certificat SMTP du port 25 : un certificat invalide en enforce bloquerait le courrier entrant.
 ```
 
 - [ ] **Step 2: CHANGELOG** (sous `## [Unreleased]`)

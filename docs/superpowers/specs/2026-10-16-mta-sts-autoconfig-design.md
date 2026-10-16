@@ -1,6 +1,6 @@
 # stalmail 0.3 — MTA-STS et autoconfiguration des clients : spécification de conception
 
-Date : 2026-10-16 · Statut : en revue
+Date : 2026-10-16 · Statut : validée (rév. 2 après relecture indépendante)
 
 ## 1. Objectif
 
@@ -105,6 +105,7 @@ utilisent la zone BIND de 0.2.
 - Garde-fous par nom : `mta-sts.`, `autoconfig.`, `autodiscover.` déjà occupés par autre chose qu'un CNAME vers
   MAIL_HOSTNAME (ou un A vers l'IP du serveur) → type exclu, avertissement (sinon le fournisseur refuse et la
   publication s'arrête à moitié). `_smtp._tls` existant différent → gardé sauf accord (règle SPF/DMARC de 0.2).
+- La confirmation annonce le court redémarrage du webmail quand des services seront activés.
 - Une seule publication : en `testing`, une politique pas encore servie pendant les minutes du certificat est sans
   conséquence (l'expéditeur livre et le signale). Puis `services_sync`.
 
@@ -112,6 +113,8 @@ utilisent la zone BIND de 0.2.
 
 1. Refuse si `MTA_STS` n'est pas `on`, ou si `https://mta-sts.<d>/.well-known/mta-sts.txt` ne répond pas 200 avec un
    certificat valide (sinon `enforce` bloquerait le courrier entrant).
+   En `enforce`, refuse aussi si le certificat SMTP du port 25 (STARTTLS, `MAIL_HOSTNAME`) n'est pas valide.
+   Attend que Stalwart expose le nouvel id (≤ 10 s) avant de republier.
 2. `x:MtaSts/set {mode}` puis `ReloadSettings`.
 3. DNS automatique : tâche `DnsManagement` `{mtaSts}` et suivi (fonctions de 0.2). Manuel : affiche le nouveau TXT
    `_mta-sts` à publier.
