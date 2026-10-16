@@ -51,6 +51,10 @@ services:
       TLS_MODE: ${TLS_MODE:-auto}
       ACME_EMAIL: ${ADMIN_EMAIL:?ADMIN_EMAIL manquant dans .env}
       ACME_DIRECTORY: ${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
+      # 0.3 : services activés par install.sh quand leurs noms désignent ce serveur (spec 2026-10-16).
+      MAIL_DOMAIN: ${MAIL_DOMAIN:-}
+      MTA_STS: ${MTA_STS:-off}
+      AUTOCONFIG: ${AUTOCONFIG:-off}
     ports:
       - "80:80"
       - "${WEBMAIL_PORT:-443}:${WEBMAIL_PORT:-443}"
