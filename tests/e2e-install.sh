@@ -56,7 +56,11 @@ t "client OAuth stalmail-web (origine https://localhost)" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
     | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
 t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
-t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 6
+t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, _mta-sts, _smtp._tls, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 8
+t "DNS : CNAME mta-sts, autoconfig, autodiscover affichés" test "$(grep -cE '^(mta-sts|autoconfig|autodiscover)\.example\.test\. +CNAME ' out-install.txt)" = 3
+t "DNS : pas de PACC (ua-auto-config)" bash -c '! grep -q ua-auto-config out-install.txt'
+# Review Focus 1 : pas de serveur DNS pour example.test → rien activé, installation réussie
+t "services : MTA_STS non activé sans DNS" bash -c '[[ $(bash -c "source ./install.sh; env_get MTA_STS") != on ]]'
 t "fin d'installation : voie automatique proposée" grep -q "./install.sh dns" out-install.txt
 t "webmail servi avec CSP" bash -c 'curl -sk -D - -o /dev/null https://localhost/ | grep -qi "^content-security-policy:"'
 # SRV _caldavs/_carddavs publiés par Stalwart → port 443 : Caddy doit relayer DAV (sinon page du webmail, 405)

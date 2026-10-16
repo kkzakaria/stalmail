@@ -157,7 +157,7 @@ deliverability_report() {
 
 ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PASSWORD ADMIN_NAME WEBMAIL_PORT ADMIN_PORT
   STALWART_API_PORT TLS_MODE ACME_DIRECTORY RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS
-  STALWART_ADMIN STALWART_RECOVERY_ADMIN)
+  STALWART_ADMIN STALWART_RECOVERY_ADMIN MTA_STS AUTOCONFIG)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
 
 compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" --env-file "$ENV_FILE" "$@"; }
@@ -479,8 +479,10 @@ print_dns() {
   info ""
   info "Enregistrements DNS à créer chez votre fournisseur de domaine :"
   jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
-    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone
+    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone \
+    | if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then cat; else grep -vE '^(_?mta-sts|autoconfig|autodiscover)\.'; fi
   printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
+  [[ ${WEBMAIL_PORT:-443} != 443 ]] || info "MTA-STS et autoconfiguration (mta-sts, autoconfig, autodiscover) s'activent une fois ces noms publiés : relancez alors ./install.sh."
   info "Ou laissez Stalwart les publier chez votre fournisseur (sauf A et MX) : voir « DNS automatique » dans le README, puis ./install.sh dns."
 }
 
@@ -860,6 +862,35 @@ dns_service_list() {
 
 mta_sts_id() { sed -nE 's/.*(^|[; ])id=([A-Za-z0-9]+).*/\2/p'; }
 
+# Active dans Caddy les services dont les noms désignent ce serveur (spec 2026-10-16 §5).
+# Lecture DNS impossible → état inchangé (ne jamais couper un service sur une panne de lecture).
+services_sync() {
+  local auth ip vm va vd mta auto changed=0
+  if [[ ${WEBMAIL_PORT:-443} != 443 ]]; then
+    mta=off auto=off
+    [[ -n $(env_get MTA_STS) ]] || info "MTA-STS et autoconfiguration : désactivés (le webmail doit être sur le port 443)."
+  else
+    dns_docker_ready
+    if ! auth=$(dns_authority) || ! vm=$(dns_lookup "$auth" A "mta-sts.$MAIL_DOMAIN") \
+      || ! va=$(dns_lookup "$auth" A "autoconfig.$MAIL_DOMAIN") || ! vd=$(dns_lookup "$auth" A "autodiscover.$MAIL_DOMAIN"); then
+      warn "MTA-STS et autoconfiguration : DNS de $MAIL_DOMAIN illisible, état inchangé"
+      return 0
+    fi
+    ip=${PUBLIC_IP:-$(public_ip)}
+    mta=$(service_switch 443 "$ip" "$MAIL_HOSTNAME" "$vm")
+    auto=$(service_switch 443 "$ip" "$MAIL_HOSTNAME" "$va" "$vd")
+  fi
+  # Toujours écrit (le message « port ≠ 443 » ne s'affiche qu'une fois) ; recréation seulement si la valeur effective change.
+  [[ $mta == "${MTA_STS:-off}" ]] || changed=1
+  [[ $auto == "${AUTOCONFIG:-off}" ]] || changed=1
+  env_set MTA_STS "$mta"; MTA_STS=$mta
+  env_set AUTOCONFIG "$auto"; AUTOCONFIG=$auto
+  if ((changed)); then
+    compose up -d --no-deps --wait stalmail-web >/dev/null || die "le webmail ne redémarre pas après l'activation de MTA-STS ou de l'autoconfiguration"
+    info "MTA-STS : $mta · autoconfiguration : $auto (webmail redémarré)"
+  fi
+}
+
 # ---------- Sauvegarde, restauration, mise à jour ----------
 
 ALPINE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
@@ -1001,6 +1032,7 @@ cmd_install() {
   bootstrap_stalwart
   load_env
   provision
+  services_sync
   print_dns
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
   print_summary
