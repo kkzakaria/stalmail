@@ -5,6 +5,15 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Corrigé
+- `./install.sh dns` / `./install.sh` : la recréation du webmail n'affiche plus la progression brute de Docker (seulement en cas d'échec).
+
+### Documentation
+- README : limite des requêtes anonymes de Stalwart partagée par le webmail et les nouveaux noms publics.
+
+### Migration
+- Aucune.
+
 ## [0.3.0] - 2026-10-16
 
 MTA-STS et autoconfiguration des clients.
