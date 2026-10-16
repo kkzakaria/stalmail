@@ -64,7 +64,7 @@ rm -rf "$tmpd"
 
 # filter_dns_zone (fixture réelle du spike)
 zone=$(filter_dns_zone <"$ROOT/spikes/evidence/zone.txt")
-t "DNS : 6 enregistrements retenus" eq "$(wc -l <<<"$zone")" "6"
+t "DNS : 11 enregistrements retenus" eq "$(wc -l <<<"$zone")" "11"
 t "DNS : MX" eq "$(awk '$2 == "MX" {print $3, $4}' <<<"$zone")" "10 mail.example.test."
 t "DNS : 2 SPF" eq "$(grep -c '"v=spf1' <<<"$zone")" "2"
 t "DNS : 2 DKIM" eq "$(grep -c '"v=DKIM1' <<<"$zone")" "2"
@@ -72,7 +72,7 @@ t "DNS : DMARC" eq "$(grep -c '"v=DMARC1' <<<"$zone")" "1"
 # shellcheck disable=SC2016
 t "DNS : DKIM RSA recollé sur une ligne sans espace parasite" \
   bash -c 'grep "k=rsa" <<<"$1" | grep -qE "p=[A-Za-z0-9+/=]{300,}\"$"' _ "$zone"
-t "DNS : ni SRV, ni MTA-STS, ni CNAME" eq "$(grep -cE ' (SRV|CNAME) |STSv1|TLSRPT' <<<"$zone")" "0"
+t "DNS : ni SRV, ni PACC" eq "$(grep -cE ' SRV |UAAC1|ua-auto-config' <<<"$zone")" "0"
 
 # versions
 t "version Stalwart lue dans un compose" eq \
@@ -423,6 +423,28 @@ t "status DNS : clé pending signalée" has "$(st '{"mode":"Automatic","server":
   "Attention : clé DKIM c : publication en attente"
 t "status DNS : clé retiring listée" has "$(st '{"mode":"Automatic","server":"CF","failed":[],"keys":[{"selector":"d","stage":"retiring","nextTransitionAt":"2026-10-21T10:00:00Z"}]}')" \
   "Clé DKIM d : en retrait (fin le 2026-10-21)"
+
+# 0.3 : MTA-STS et autoconfiguration (spec 2026-10-16)
+t "nslookup_values : CNAME → cible" eq "$(nslookup_values <<<$'Server:\t\t1.2.3.4\nAddress:\t1.2.3.4:53\n\nmta-sts.ex.fr\tcanonical name = mail.ex.fr\nName:\tmail.ex.fr\nAddress: 10.0.0.1\n')" $'mail.ex.fr\n10.0.0.1'
+t "points_here : IP" eq "$(echo 10.0.0.1 | points_here 10.0.0.1 mail.ex.fr; echo $?)" 0
+t "points_here : CNAME vers l'hôte (casse, point)" eq "$(echo Mail.Ex.fr. | points_here 10.0.0.1 mail.ex.fr; echo $?)" 0
+t "points_here : ailleurs" eq "$(printf '%s\n' ailleurs.net 192.0.2.1 | points_here 10.0.0.1 mail.ex.fr; echo $?)" 1
+t "points_here : vide" eq "$(printf '' | points_here 10.0.0.1 mail.ex.fr; echo $?)" 1
+t "points_here : IP inconnue, CNAME ok" eq "$(echo mail.ex.fr | points_here "" mail.ex.fr; echo $?)" 0
+t "name_free : vide" eq "$(name_free 10.0.0.1 mail.ex.fr ""; echo $?)" 0
+t "name_free : désigne le serveur" eq "$(name_free 10.0.0.1 mail.ex.fr "mail.ex.fr"; echo $?)" 0
+t "name_free : occupé ailleurs" eq "$(name_free 10.0.0.1 mail.ex.fr "192.0.2.1"; echo $?)" 1
+t "service_switch : tous les noms ici" eq "$(service_switch 443 10.0.0.1 mail.ex.fr mail.ex.fr 10.0.0.1)" on
+t "service_switch : un nom ailleurs" eq "$(service_switch 443 10.0.0.1 mail.ex.fr mail.ex.fr 192.0.2.1)" off
+t "service_switch : nom absent" eq "$(service_switch 443 10.0.0.1 mail.ex.fr "")" off
+t "service_switch : port ≠ 443" eq "$(service_switch 8443 10.0.0.1 mail.ex.fr mail.ex.fr)" off
+t "dns_service_list : tout" eq "$(dns_service_list publish 443 ok ok ok)" '{"tlsRpt":true,"mtaSts":true,"autoConfigLegacy":true,"autoDiscover":true}'
+t "dns_service_list : port ≠ 443 → TLS-RPT seul" eq "$(dns_service_list publish 8443 ok ok ok)" '{"tlsRpt":true}'
+t "dns_service_list : TLS-RPT gardé, autodiscover occupé" eq "$(dns_service_list keep 443 ok ok busy)" '{"mtaSts":true,"autoConfigLegacy":true}'
+t "mta_sts_id" eq "$(echo 'v=STSv1; id=8430040749345519133' | mta_sts_id)" 8430040749345519133
+zone03=$'mta-sts.ex.fr. IN CNAME mail.ex.fr.\n_mta-sts.ex.fr. IN TXT "v=STSv1; id=42"\n_smtp._tls.ex.fr. IN TXT "v=TLSRPTv1; rua=mailto:postmaster@ex.fr"\nua-auto-config.ex.fr. IN CNAME mail.ex.fr.\n_ua-auto-config.ex.fr. IN TXT "v=UAAC1; a=sha256; d=x"\nautoconfig.ex.fr. IN CNAME mail.ex.fr.\nautodiscover.ex.fr. IN CNAME mail.ex.fr.\n_imaps._tcp.ex.fr. IN SRV 0 1 993 mail.ex.fr.'
+t "filter_dns_zone : MTA-STS, TLS-RPT, CNAME autoconfig ; ni PACC ni SRV" eq "$(filter_dns_zone <<<"$zone03" | awk '{ print $1, $2 }')" \
+  $'mta-sts.ex.fr. CNAME\n_mta-sts.ex.fr. TXT\n_smtp._tls.ex.fr. TXT\nautoconfig.ex.fr. CNAME\nautodiscover.ex.fr. CNAME'
 
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

@@ -67,7 +67,7 @@ env_set() {
   mv -f "$tmp" "$file"
 }
 
-# Zone BIND (dnsZoneFile de Stalwart) → MX, SPF, DKIM, DMARC ; recolle les TXT multi-lignes.
+# Zone BIND (dnsZoneFile de Stalwart) → MX, SPF, DKIM, DMARC, MTA-STS, TLS-RPT, CNAME d'autoconfiguration ; recolle les TXT multi-lignes.
 filter_dns_zone() {
   awk '
     function emit(r,   name, type, v) {
@@ -77,9 +77,11 @@ filter_dns_zone() {
       if (type == "TXT") {
         v = ""
         while (match(r, /"[^"]*"/)) { v = v substr(r, RSTART + 1, RLENGTH - 2); r = substr(r, RSTART + RLENGTH) }
-        if (v ~ /^v=(spf1|DKIM1|DMARC1)/) printf "%-42s TXT  \"%s\"\n", name, v
+        if (v ~ /^v=(spf1|DKIM1|DMARC1|STSv1|TLSRPTv1)/) printf "%-42s TXT  \"%s\"\n", name, v
       } else if (type == "MX") {
         sub(/ +$/, "", r); printf "%-42s MX   %s\n", name, r
+      } else if (type == "CNAME" && name ~ /^(mta-sts|autoconfig|autodiscover)\./) {
+        sub(/ +$/, "", r); printf "%-42s CNAME %s\n", name, r
       }
     }
     inparen { buf = buf " " $0; if ($0 ~ /\)/) { inparen = 0; emit(buf) }; next }
@@ -578,10 +580,10 @@ cmd_status() {
 
 # ---------- DNS automatique (spec 2026-10-13) ----------
 
-# Sortie de busybox nslookup → une valeur par ligne (TXT sans guillemets, MX « prio hôte », NS « hôte », A « ip »).
+# Sortie de busybox nslookup → une valeur par ligne (TXT sans guillemets, MX « prio hôte », NS « hôte », A « ip », CNAME « cible »).
 # L'en-tête « Address:<TAB>ip:port » (serveur interrogé) est exclu : les réponses A ont une espace.
 nslookup_values() {
-  sed -nE 's/^[^\t]+\t(text|mail exchanger|nameserver) = //p; s/^Address: ([0-9a-fA-F.:]+)$/\1/p' | sed -E 's/^"(.*)"$/\1/'
+  sed -nE 's/^[^\t]+\t(text|mail exchanger|nameserver|canonical name) = //p; s/^Address: ([0-9a-fA-F.:]+)$/\1/p' | sed -E 's/^"(.*)"$/\1/'
 }
 
 in_domain() { [[ ${1,,} == "${2,,}" || ${1,,} == *".${2,,}" ]]; }
@@ -824,6 +826,39 @@ dns_status() {
         | {type: .["@type"], reason: .status.failureReason}],
       keys: [$r[5][1].list[] | select(.domainId == $d.id)]}' <<<"$resp" | dns_status_report
 }
+
+# ---------- MTA-STS et autoconfiguration (spec 2026-10-16) ----------
+
+# Le nom désigne-t-il ce serveur ? stdin = valeurs A ou cibles CNAME (nslookup_values).
+points_here() {
+  local -a pat=(-e "$2")
+  [[ -z $1 ]] || pat+=(-e "$1")
+  sed 's/\.$//' | grep -qixF "${pat[@]}"
+}
+
+name_free() { [[ -z $3 ]] || points_here "$1" "$2" <<<"$3"; }
+
+# service_switch PORT IP HÔTE VALEURS… → on si port 443 et chaque nom désigne ce serveur.
+service_switch() {
+  local port=$1 ip=$2 host=$3 v
+  shift 3
+  if [[ $port != 443 ]]; then echo off; return; fi
+  for v in "$@"; do
+    if ! points_here "$ip" "$host" <<<"$v"; then echo off; return; fi
+  done
+  echo on
+}
+
+# Types publiés en plus de 0.2 : TLS-RPT (sauf gardé) ; services seulement sur le port 443 et noms libres.
+dns_service_list() {
+  jq -cn --arg t "$1" --arg p "$2" --arg m "$3" --arg c "$4" --arg d "$5" '
+    (if $t == "publish" then {tlsRpt: true} else {} end)
+    + (if $p == "443" and $m == "ok" then {mtaSts: true} else {} end)
+    + (if $p == "443" and $c == "ok" then {autoConfigLegacy: true} else {} end)
+    + (if $p == "443" and $d == "ok" then {autoDiscover: true} else {} end)'
+}
+
+mta_sts_id() { sed -nE 's/.*(^|[; ])id=([A-Za-z0-9]+).*/\2/p'; }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------
 
