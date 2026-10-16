@@ -446,5 +446,14 @@ zone03=$'mta-sts.ex.fr. IN CNAME mail.ex.fr.\n_mta-sts.ex.fr. IN TXT "v=STSv1; i
 t "filter_dns_zone : MTA-STS, TLS-RPT, CNAME autoconfig ; ni PACC ni SRV" eq "$(filter_dns_zone <<<"$zone03" | awk '{ print $1, $2 }')" \
   $'mta-sts.ex.fr. CNAME\n_mta-sts.ex.fr. TXT\n_smtp._tls.ex.fr. TXT\nautoconfig.ex.fr. CNAME\nautodiscover.ex.fr. CNAME'
 
+MAIL_DOMAIN=ex.fr # unit.sh tourne en set -u
+sr() { services_report "$@" 2>&1; }
+t "status services : port ≠ 443" eq "$(sr 8443 testing off 0 off 0 0 "" "")" "MTA-STS et autoconfiguration : indisponibles (webmail sur le port 8443, 443 requis)"
+t "status services : tout actif et conforme" eq "$(sr 443 testing on 1 on 1 1 42 42)" $'MTA-STS : actif, mode testing\nAutoconfiguration : active'
+t "status services : nom prêt mais non activé" has "$(sr 443 testing off 1 off 0 0 42 "")" "Attention : mta-sts.ex.fr désigne ce serveur mais n'est pas activé : relancez ./install.sh"
+t "status services : inactif, nom absent" has "$(sr 443 testing off 0 off 0 0 42 "")" "MTA-STS : inactif (mta-sts.ex.fr ne désigne pas ce serveur)"
+t "status services : politique non servie" has "$(sr 443 testing on 1 off 0 0 42 42)" "Attention : politique MTA-STS non servie en HTTPS"
+t "status services : id publié différent" has "$(sr 443 enforce on 1 off 0 1 7 42)" "Attention : TXT _mta-sts (id 42) différent de celui de Stalwart (id 7)"
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

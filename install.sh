@@ -577,6 +577,7 @@ cmd_status() {
   API_AUTH=${STALWART_ADMIN:-}
   info ""
   dns_status
+  services_status
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
 }
 
@@ -986,6 +987,42 @@ cmd_mta_sts() {
     info "Publiez ce TXT chez votre fournisseur (il remplace l'ancien) :"
     jq -r '.methodResponses[1][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone | grep -E '^_mta-sts\.'
   fi
+}
+
+services_report() {
+  local port=$1 mode=$2 mta=$3 mpts=$4 auto=$5 apts=$6 pol=$7 ids=$8 idp=$9
+  if [[ $port != 443 ]]; then info "MTA-STS et autoconfiguration : indisponibles (webmail sur le port $port, 443 requis)"; return; fi
+  if [[ $mta == on ]]; then
+    info "MTA-STS : actif, mode $mode"
+    ((pol)) || warn "politique MTA-STS non servie en HTTPS sur mta-sts.$MAIL_DOMAIN (certificat ?)"
+    [[ -z $ids || $ids == "$idp" ]] || warn "TXT _mta-sts (id ${idp:-absent}) différent de celui de Stalwart (id $ids) : relancez ./install.sh dns, ou publiez le TXT affiché par ./install.sh"
+  elif ((mpts)); then warn "mta-sts.$MAIL_DOMAIN désigne ce serveur mais n'est pas activé : relancez ./install.sh"
+  else info "MTA-STS : inactif (mta-sts.$MAIL_DOMAIN ne désigne pas ce serveur)"; fi
+  if [[ $auto == on ]]; then info "Autoconfiguration : active"
+  elif ((apts)); then warn "autoconfig.$MAIL_DOMAIN et autodiscover.$MAIL_DOMAIN désignent ce serveur mais ne sont pas activés : relancez ./install.sh"
+  else info "Autoconfiguration : inactive (autoconfig.$MAIL_DOMAIN et autodiscover.$MAIL_DOMAIN doivent désigner ce serveur)"; fi
+}
+
+services_status() {
+  local auth ip mode resp zone vm va vd mpts=0 apts=0 pol=0 ids="" idp=""
+  if [[ ${WEBMAIL_PORT:-443} != 443 ]]; then services_report "$WEBMAIL_PORT" "" off 0 off 0 0 "" ""; return 0; fi
+  resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:MtaSts/get", {ids: ["singleton"]}, "m"], ["x:Domain/query", {filter: {name: $n}}, "q"],
+      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsZoneFile"]}, "d"]]' \
+    | stalwart_api 2>/dev/null) || { warn "MTA-STS : état illisible dans Stalwart"; return 0; }
+  mode=$(jq -r '.methodResponses[0][1].list[0].mode' <<<"$resp")
+  zone=$(jq -r '.methodResponses[2][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone)
+  ids=$(zone_txt "$zone" "_mta-sts.$MAIL_DOMAIN" STSv1 | mta_sts_id)
+  ip=${PUBLIC_IP:-$(public_ip)}
+  if auth=$(dns_authority 2>/dev/null) && vm=$(dns_lookup "$auth" A "mta-sts.$MAIL_DOMAIN") \
+    && va=$(dns_lookup "$auth" A "autoconfig.$MAIL_DOMAIN") && vd=$(dns_lookup "$auth" A "autodiscover.$MAIL_DOMAIN"); then
+    points_here "$ip" "$MAIL_HOSTNAME" <<<"$vm" && mpts=1
+    points_here "$ip" "$MAIL_HOSTNAME" <<<"$va" && points_here "$ip" "$MAIL_HOSTNAME" <<<"$vd" && apts=1
+    idp=$(dns_lookup "$auth" TXT "_mta-sts.$MAIL_DOMAIN" | txt_of_family STSv1 | mta_sts_id)
+  else
+    warn "MTA-STS : DNS de $MAIL_DOMAIN illisible"
+  fi
+  [[ ${MTA_STS:-off} != on ]] || ! mta_policy >/dev/null 2>&1 || pol=1
+  services_report 443 "$mode" "${MTA_STS:-off}" "$mpts" "${AUTOCONFIG:-off}" "$apts" "$pol" "$ids" "$idp"
 }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------
