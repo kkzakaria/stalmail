@@ -125,6 +125,11 @@ t "dns : serveur faisant autorité injoignable → domaine resté manuel" test "
 # Review Focus 4 : NXDOMAIN lu comme absent
 t "dns_lookup : NXDOMAIN → vide, code 0" test "$(bash -c 'source ./install.sh; dns_lookup "$1" TXT _dmarc.example.test; echo "rc=$?"' _ "$DNS_IP")" = "rc=0"
 
+# Review Focus 4 : enforce refusé tant que MTA-STS n'est pas actif
+if ./install.sh mta-sts enforce >out-sts0.txt 2>&1; then rc=0; else rc=$?; fi
+t "mta-sts : refusé si inactif" test "$rc" != 0
+mtamode() { echo '[["x:MtaSts/get",{"ids":["singleton"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].mode'; }
+t "mta-sts : mode resté testing" test "$(mtamode)" = testing
 run out-dns.txt ./install.sh dns
 t "dns : domaine en automatique" test "$(dns_mode)" = Automatic
 sels=$(echo '[["x:DkimSignature/get",{"ids":null,"properties":["selector","stage"]},"k"]]' | api | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | .selector')
@@ -162,6 +167,16 @@ run out-dns-auto.txt ./install.sh dns
 t "services : AUTOCONFIG=on après libération" test "$(envv AUTOCONFIG)" = on
 t "autoconfig : XML Thunderbird servi" bash -c 'grep -q "<clientConfig" <<<"$1"' _ "$(sts autoconfig '/mail/config-v1.1.xml?emailaddress=alice@example.test')"
 t "autodiscover : POST Outlook servi" bash -c 'grep -q "<Autodiscover" <<<"$1"' _ "$(sts autodiscover /autodiscover/autodiscover.xml -X POST -H 'Content-Type: text/xml' --data '<?xml version="1.0"?><Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006"><Request><EMailAddress>alice@example.test</EMailAddress><AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema></Request></Autodiscover>')"
+id1=$(dig TXT _mta-sts.example.test)
+run out-sts1.txt ./install.sh mta-sts enforce
+t "mta-sts enforce : mode enforce" test "$(mtamode)" = enforce
+t "mta-sts enforce : politique servie en enforce" bash -c 'grep -q "^mode: enforce" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt)"
+t "mta-sts enforce : TXT _mta-sts republié (id changé)" bash -c '[[ -n $2 && $1 != "$2" ]]' _ "$id1" "$(dig TXT _mta-sts.example.test)"
+t "mta-sts enforce : un seul TXT _mta-sts" test "$(dig TXT _mta-sts.example.test | wc -l)" = 1
+run out-sts2.txt ./install.sh mta-sts enforce
+t "mta-sts enforce : relance sans effet" grep -q "déjà en mode enforce" out-sts2.txt
+run out-sts3.txt ./install.sh mta-sts testing
+t "mta-sts testing : retour à testing" test "$(mtamode)" = testing
 keys() { echo '[["x:DkimSignature/get",{"ids":null,"properties":["stage","nextTransitionAt"]},"k"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.stage == "active") | .nextTransitionAt]'; }
 k1=$(keys)
 t "dns : 2 clés DKIM avec échéance" test "$(jq '[.[] | select(. != null)] | length' <<<"$k1")" = 2

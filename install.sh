@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
-# Usage : ./install.sh [install|status|dns|backup|upgrade <version>]
+# Usage : ./install.sh [install|status|dns|mta-sts enforce|testing|backup|upgrade <version>]
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
@@ -930,6 +930,64 @@ dns_wait_names() {
   return 1
 }
 
+# Politique MTA-STS servie par ce serveur (Caddy) ; certificat vérifié sauf en TLS interne (localhost).
+mta_policy() {
+  local -a k=()
+  [[ ${TLS_MODE:-auto} != internal ]] || k=(-k)
+  curl -fsS "${k[@]}" --max-time 10 --resolve "mta-sts.$MAIL_DOMAIN:443:127.0.0.1" "https://mta-sts.$MAIL_DOMAIN/.well-known/mta-sts.txt"
+}
+
+# ./install.sh mta-sts enforce|testing (spec 2026-10-16 §7). Le changement de mode change l'id du TXT _mta-sts.
+cmd_mta_sts() {
+  local mode=${1:-} cur resp did dmode before reason old new i
+  [[ $mode == enforce || $mode == testing ]] || die "usage : $0 mta-sts enforce|testing"
+  load_env
+  API_AUTH=$STALWART_ADMIN
+  [[ ${MTA_STS:-off} == on ]] || die "MTA-STS n'est pas actif (mta-sts.$MAIL_DOMAIN doit désigner ce serveur, port 443) : voir ./install.sh status"
+  mta_policy >/dev/null || die "la politique n'est pas servie en HTTPS sur mta-sts.$MAIL_DOMAIN : rien n'a été modifié"
+  # En enforce, un certificat SMTP invalide bloque le courrier entrant : le vérifier d'abord (sauf TLS interne, localhost).
+  if [[ $mode == enforce && ${TLS_MODE:-auto} != internal ]]; then
+    openssl s_client -starttls smtp -connect 127.0.0.1:25 -servername "$MAIL_HOSTNAME" -verify_hostname "$MAIL_HOSTNAME" \
+      -verify_return_error </dev/null >/dev/null 2>&1 \
+      || die "certificat SMTP de $MAIL_HOSTNAME invalide (port 25) : enforce bloquerait le courrier entrant ; rien n'a été modifié"
+  fi
+  cur=$(jq -cn '[["x:MtaSts/get", {ids: ["singleton"]}, "g"]]' | stalwart_api | jq -r '.methodResponses[0][1].list[0].mode') \
+    || die "Stalwart injoignable"
+  if [[ $cur == "$mode" ]]; then info "MTA-STS déjà en mode $mode."; return 0; fi
+  old=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
+      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsZoneFile"]}, "d"]]' \
+    | stalwart_api | jq -r '.methodResponses[1][1].list[0].dnsZoneFile' | filter_dns_zone | grep -E '^_mta-sts\.' | mta_sts_id) || old=""
+  jq -cn --arg m "$mode" '[["x:MtaSts/set", {update: {singleton: {mode: $m}}}, "u"],
+      ["x:Action/set", {create: {a: {"@type": "ReloadSettings"}}}, "r"]]' | stalwart_api >/dev/null \
+    || die "changement de mode refusé par Stalwart"
+  info "MTA-STS : mode $mode."
+  # Le rechargement peut ne pas être instantané : attendre le nouvel id avant de publier (sinon l'ancien repartirait).
+  for ((i = 0; i < 10; i++)); do
+    resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
+        ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsManagement", "dnsZoneFile"]}, "d"]]' \
+      | stalwart_api) || die "Stalwart injoignable"
+    new=$(jq -r '.methodResponses[1][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone | grep -E '^_mta-sts\.' | mta_sts_id)
+    [[ -n $new && $new != "$old" ]] && break
+    sleep 1
+  done
+  [[ -n $new && $new != "$old" ]] || die "Stalwart n'a pas pris en compte le mode $mode (id inchangé) : relancez ./install.sh mta-sts $mode"
+  did=$(jq -r '.methodResponses[1][1].list[0].id' <<<"$resp")
+  dmode=$(jq -r '.methodResponses[1][1].list[0].dnsManagement["@type"]' <<<"$resp")
+  if [[ $dmode == Automatic ]]; then
+    before=$(dns_tasks "$did" | jq -c '[.[] | select(.status["@type"] == "Failed") | .id]') || die "Stalwart injoignable"
+    jq -cn --arg i "$did" '[["x:Task/set", {create: {t: {"@type": "DnsManagement", domainId: $i, updateRecords: {mtaSts: true}}}}, "t"]]' \
+      | stalwart_api >/dev/null || die "republication du TXT _mta-sts refusée par Stalwart"
+    if reason=$(dns_wait "$did" "$before"); then
+      info "✓ TXT _mta-sts republié."
+    else
+      die "republication du TXT _mta-sts en échec : ${reason:-délai dépassé} ; relancez ./install.sh mta-sts $mode"
+    fi
+  else
+    info "Publiez ce TXT chez votre fournisseur (il remplace l'ancien) :"
+    jq -r '.methodResponses[1][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone | grep -E '^_mta-sts\.'
+  fi
+}
+
 # ---------- Sauvegarde, restauration, mise à jour ----------
 
 ALPINE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
@@ -1086,9 +1144,10 @@ main() {
     install) cmd_install ;;
     status) cmd_status ;;
     dns) cmd_dns ;;
+    mta-sts) shift; cmd_mta_sts "$@" ;;
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
-    *) die "usage : $0 [install|status|dns|backup|upgrade <version>]" ;;
+    *) die "usage : $0 [install|status|dns|mta-sts enforce|testing|backup|upgrade <version>]" ;;
   esac
 }
 
