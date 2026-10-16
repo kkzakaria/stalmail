@@ -72,3 +72,41 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 		file_server
 	}
 }
+
+# MTA-STS et autoconfiguration (spec 2026-10-16) : un site par service, activé par install.sh (on/off dans .env)
+# seulement quand le nom désigne ce serveur ; contenu servi par Stalwart, réponses isolées (sandbox).
+(mta-sts-on) {
+	https://mta-sts.{$MAIL_DOMAIN} {
+		import tls-{$TLS_MODE}
+		header -Server
+		handle /.well-known/mta-sts.txt {
+			header Content-Security-Policy "sandbox; default-src 'none'"
+			header X-Content-Type-Options "nosniff"
+			reverse_proxy stalwart:8080
+		}
+		respond 404
+	}
+}
+
+(mta-sts-off) {
+}
+
+(autoconfig-on) {
+	https://autoconfig.{$MAIL_DOMAIN}, https://autodiscover.{$MAIL_DOMAIN} {
+		import tls-{$TLS_MODE}
+		header -Server
+		@auto path /mail/config-v1.1.xml /.well-known/autoconfig/mail/config-v1.1.xml /.well-known/mail-v1.xml /autodiscover/* /Autodiscover/* /AutoDiscover/*
+		handle @auto {
+			header Content-Security-Policy "sandbox; default-src 'none'"
+			header X-Content-Type-Options "nosniff"
+			reverse_proxy stalwart:8080
+		}
+		respond 404
+	}
+}
+
+(autoconfig-off) {
+}
+
+import mta-sts-{$MTA_STS}
+import autoconfig-{$AUTOCONFIG}

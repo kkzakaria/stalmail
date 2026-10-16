@@ -67,5 +67,12 @@ t "pas d'en-tête Server sur la SPA" \
 t "HTTP→HTTPS : status et pas d'en-tête Server" \
   bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr http://localhost/boite)"
 
+# 0.3 : snippets MTA-STS et autoconfiguration valides dans toutes les combinaisons (Review Focus 5 : clés absentes → off)
+for m in on off; do for a in on off; do
+  t "Caddyfile valide (MTA_STS=$m, AUTOCONFIG=$a)" \
+    dc run --rm --no-deps -e MAIL_DOMAIN=example.test -e "MTA_STS=$m" -e "AUTOCONFIG=$a" --entrypoint caddy stalmail-web validate --config /etc/caddy/Caddyfile
+done; done
+t "compose : MTA_STS et AUTOCONFIG à off sans clé dans .env" \
+  bash -c 'docker compose -p '"$P"' --env-file "$1" config | grep -qE "MTA_STS: .?off" && docker compose -p '"$P"' --env-file "$1" config | grep -qE "AUTOCONFIG: .?off"' _ "$ENVF"
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

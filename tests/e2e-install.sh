@@ -56,7 +56,11 @@ t "client OAuth stalmail-web (origine https://localhost)" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
     | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
 t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
-t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 6
+t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, _mta-sts, _smtp._tls, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 8
+t "DNS : CNAME mta-sts, autoconfig, autodiscover affichés" test "$(grep -cE '^(mta-sts|autoconfig|autodiscover)\.example\.test\. +CNAME ' out-install.txt)" = 3
+t "DNS : pas de PACC (ua-auto-config)" bash -c '! grep -q ua-auto-config out-install.txt'
+# Review Focus 1 : pas de serveur DNS pour example.test → rien activé, installation réussie
+t "services : MTA_STS non activé sans DNS" bash -c '[[ $(bash -c "source ./install.sh; env_get MTA_STS") != on ]]'
 t "fin d'installation : voie automatique proposée" grep -q "./install.sh dns" out-install.txt
 t "webmail servi avec CSP" bash -c 'curl -sk -D - -o /dev/null https://localhost/ | grep -qi "^content-security-policy:"'
 # SRV _caldavs/_carddavs publiés par Stalwart → port 443 : Caddy doit relayer DAV (sinon page du webmail, 405)
@@ -97,6 +101,7 @@ ns1 IN A   127.0.0.1
 @   IN MX  10 localhost.
 @   IN TXT "v=spf1 include:_spf.google.com ~all"
 @   IN TXT "google-site-verification=abc"
+autodiscover IN A 192.0.2.1
 EOF
 docker run -d --name "$COMPOSE_PROJECT_NAME-dns" --network "$NET" -v "$W/dnstest:/conf:ro" --entrypoint /bin/sh "$BIND" \
   -c 'cp /conf/example.test.db /var/lib/bind/ && chown -R bind:bind /var/lib/bind && exec /usr/sbin/named -g -u bind -c /conf/named.conf' >/dev/null
@@ -120,6 +125,11 @@ t "dns : serveur faisant autorité injoignable → domaine resté manuel" test "
 # Review Focus 4 : NXDOMAIN lu comme absent
 t "dns_lookup : NXDOMAIN → vide, code 0" test "$(bash -c 'source ./install.sh; dns_lookup "$1" TXT _dmarc.example.test; echo "rc=$?"' _ "$DNS_IP")" = "rc=0"
 
+# Review Focus 4 : enforce refusé tant que MTA-STS n'est pas actif
+if ./install.sh mta-sts enforce >out-sts0.txt 2>&1; then rc=0; else rc=$?; fi
+t "mta-sts : refusé si inactif" test "$rc" != 0
+mtamode() { echo '[["x:MtaSts/get",{"ids":["singleton"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].mode'; }
+t "mta-sts : mode resté testing" test "$(mtamode)" = testing
 run out-dns.txt ./install.sh dns
 t "dns : domaine en automatique" test "$(dns_mode)" = Automatic
 sels=$(echo '[["x:DkimSignature/get",{"ids":null,"properties":["selector","stage"]},"k"]]' | api | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | .selector')
@@ -131,6 +141,42 @@ t "dns : SPF existant gardé (sans terminal)" bash -c 'grep -q "include:_spf.goo
 t "dns : TXT de vérification intact" bash -c 'grep -q "google-site-verification=abc" <<<"$1"' _ "$(dig TXT example.test)"
 t "dns : DMARC non publié (SPF gardé)" test -z "$(dig TXT _dmarc.example.test)"
 t "dns : SPF gardé expliqué" grep -q "SPF gardé" out-dns.txt
+# 0.3 : TLS-RPT, MTA-STS et CNAME publiés ; activation dans Caddy (Review Focus 3 : autodiscover occupé)
+t "dns : _smtp._tls publié" bash -c 'grep -q "v=TLSRPTv1" <<<"$1"' _ "$(dig TXT _smtp._tls.example.test)"
+t "dns : _mta-sts publié" bash -c 'grep -q "v=STSv1; id=" <<<"$1"' _ "$(dig TXT _mta-sts.example.test)"
+t "dns : CNAME mta-sts → localhost" test "$(dig CNAME mta-sts.example.test)" = "localhost."
+t "dns : CNAME autoconfig → localhost" test "$(dig CNAME autoconfig.example.test)" = "localhost."
+t "dns : autodiscover occupé → laissé tel quel" test "$(dig A autodiscover.example.test)" = "192.0.2.1"
+t "dns : autodiscover occupé signalé" grep -q "autodiscover.example.test est déjà utilisé" out-dns.txt
+t "services : MTA_STS=on" test "$(envv MTA_STS)" = on
+t "services : AUTOCONFIG=off (autodiscover ailleurs)" test "$(envv AUTOCONFIG)" = off
+sts() { curl -sk --resolve "$1.example.test:443:127.0.0.1" "${@:3}" "https://$1.example.test$2"; }
+t "MTA-STS : politique servie" bash -c 'grep -q "^version: STSv1" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt)"
+t "MTA-STS : réponse en sandbox" bash -c 'grep -qi "^content-security-policy: sandbox" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt -D - -o /dev/null)"
+t "MTA-STS : autre chemin → 404" test "$(sts mta-sts / -o /dev/null -w '%{http_code}')" = 404
+t "webmail toujours servi" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/)" = 200
+# autodiscover libéré → relance : autoconfiguration activée
+docker exec -i "$COMPOSE_PROJECT_NAME-dns" nsupdate <<EOF
+server 127.0.0.1
+key hmac-sha256:stalwart. $TSIG
+zone example.test
+update delete autodiscover.example.test A
+send
+EOF
+run out-dns-auto.txt ./install.sh dns
+t "services : AUTOCONFIG=on après libération" test "$(envv AUTOCONFIG)" = on
+t "autoconfig : XML Thunderbird servi" bash -c 'grep -q "<clientConfig" <<<"$1"' _ "$(sts autoconfig '/mail/config-v1.1.xml?emailaddress=alice@example.test')"
+t "autodiscover : POST Outlook servi" bash -c 'grep -q "<Autodiscover" <<<"$1"' _ "$(sts autodiscover /autodiscover/autodiscover.xml -X POST -H 'Content-Type: text/xml' --data '<?xml version="1.0"?><Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006"><Request><EMailAddress>alice@example.test</EMailAddress><AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema></Request></Autodiscover>')"
+id1=$(dig TXT _mta-sts.example.test)
+run out-sts1.txt ./install.sh mta-sts enforce
+t "mta-sts enforce : mode enforce" test "$(mtamode)" = enforce
+t "mta-sts enforce : politique servie en enforce" bash -c 'grep -q "^mode: enforce" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt)"
+t "mta-sts enforce : TXT _mta-sts republié (id changé)" bash -c '[[ -n $2 && $1 != "$2" ]]' _ "$id1" "$(dig TXT _mta-sts.example.test)"
+t "mta-sts enforce : un seul TXT _mta-sts" test "$(dig TXT _mta-sts.example.test | wc -l)" = 1
+run out-sts2.txt ./install.sh mta-sts enforce
+t "mta-sts enforce : relance sans effet" grep -q "déjà en mode enforce" out-sts2.txt
+run out-sts3.txt ./install.sh mta-sts testing
+t "mta-sts testing : retour à testing" test "$(mtamode)" = testing
 keys() { echo '[["x:DkimSignature/get",{"ids":null,"properties":["stage","nextTransitionAt"]},"k"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.stage == "active") | .nextTransitionAt]'; }
 k1=$(keys)
 t "dns : 2 clés DKIM avec échéance" test "$(jq '[.[] | select(. != null)] | length' <<<"$k1")" = 2
@@ -157,7 +203,10 @@ t "dns : relance après correction → ancien échec effacé" test "$(failed)" =
 run out-dns-status.txt ./install.sh status
 t "status : DNS automatique (BIND e2e)" grep -q "DNS : automatique (BIND e2e)" out-dns-status.txt
 t "status : prochaine rotation DKIM" grep -q "Rotation DKIM : prochaine le" out-dns-status.txt
+t "status : MTA-STS actif" grep -q "MTA-STS : actif, mode testing" out-dns-status.txt
+t "status : autoconfiguration active" grep -q "Autoconfiguration : active" out-dns-status.txt
 docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null
+unset DNS_CHECK_SERVER
 
 # --- Reprise d'un bootstrap interrompu (Review Focus) ---
 docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1

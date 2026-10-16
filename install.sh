@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
-# Usage : ./install.sh [install|status|dns|backup|upgrade <version>]
+# Usage : ./install.sh [install|status|dns|mta-sts enforce|testing|backup|upgrade <version>]
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
@@ -67,7 +67,7 @@ env_set() {
   mv -f "$tmp" "$file"
 }
 
-# Zone BIND (dnsZoneFile de Stalwart) → MX, SPF, DKIM, DMARC ; recolle les TXT multi-lignes.
+# Zone BIND (dnsZoneFile de Stalwart) → MX, SPF, DKIM, DMARC, MTA-STS, TLS-RPT, CNAME d'autoconfiguration ; recolle les TXT multi-lignes.
 filter_dns_zone() {
   awk '
     function emit(r,   name, type, v) {
@@ -77,9 +77,11 @@ filter_dns_zone() {
       if (type == "TXT") {
         v = ""
         while (match(r, /"[^"]*"/)) { v = v substr(r, RSTART + 1, RLENGTH - 2); r = substr(r, RSTART + RLENGTH) }
-        if (v ~ /^v=(spf1|DKIM1|DMARC1)/) printf "%-42s TXT  \"%s\"\n", name, v
+        if (v ~ /^v=(spf1|DKIM1|DMARC1|STSv1|TLSRPTv1)/) printf "%-42s TXT  \"%s\"\n", name, v
       } else if (type == "MX") {
         sub(/ +$/, "", r); printf "%-42s MX   %s\n", name, r
+      } else if (type == "CNAME" && name ~ /^(mta-sts|autoconfig|autodiscover)\./) {
+        sub(/ +$/, "", r); printf "%-42s CNAME %s\n", name, r
       }
     }
     inparen { buf = buf " " $0; if ($0 ~ /\)/) { inparen = 0; emit(buf) }; next }
@@ -155,7 +157,7 @@ deliverability_report() {
 
 ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PASSWORD ADMIN_NAME WEBMAIL_PORT ADMIN_PORT
   STALWART_API_PORT TLS_MODE ACME_DIRECTORY RELAY_HOST RELAY_PORT RELAY_USER RELAY_PASS
-  STALWART_ADMIN STALWART_RECOVERY_ADMIN)
+  STALWART_ADMIN STALWART_RECOVERY_ADMIN MTA_STS AUTOCONFIG)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
 
 compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" --env-file "$ENV_FILE" "$@"; }
@@ -477,8 +479,10 @@ print_dns() {
   info ""
   info "Enregistrements DNS à créer chez votre fournisseur de domaine :"
   jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
-    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone
+    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone \
+    | if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then cat; else grep -vE '^(_?mta-sts|autoconfig|autodiscover)\.'; fi
   printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
+  [[ ${WEBMAIL_PORT:-443} != 443 ]] || info "MTA-STS et autoconfiguration (mta-sts, autoconfig, autodiscover) s'activent une fois ces noms publiés : relancez alors ./install.sh."
   info "Ou laissez Stalwart les publier chez votre fournisseur (sauf A et MX) : voir « DNS automatique » dans le README, puis ./install.sh dns."
 }
 
@@ -573,15 +577,16 @@ cmd_status() {
   API_AUTH=${STALWART_ADMIN:-}
   info ""
   dns_status
+  services_status
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
 }
 
 # ---------- DNS automatique (spec 2026-10-13) ----------
 
-# Sortie de busybox nslookup → une valeur par ligne (TXT sans guillemets, MX « prio hôte », NS « hôte », A « ip »).
+# Sortie de busybox nslookup → une valeur par ligne (TXT sans guillemets, MX « prio hôte », NS « hôte », A « ip », CNAME « cible »).
 # L'en-tête « Address:<TAB>ip:port » (serveur interrogé) est exclu : les réponses A ont une espace.
 nslookup_values() {
-  sed -nE 's/^[^\t]+\t(text|mail exchanger|nameserver) = //p; s/^Address: ([0-9a-fA-F.:]+)$/\1/p' | sed -E 's/^"(.*)"$/\1/'
+  sed -nE 's/^[^\t]+\t(text|mail exchanger|nameserver|canonical name) = //p; s/^Address: ([0-9a-fA-F.:]+)$/\1/p' | sed -E 's/^"(.*)"$/\1/'
 }
 
 in_domain() { [[ ${1,,} == "${2,,}" || ${1,,} == *".${2,,}" ]]; }
@@ -700,7 +705,7 @@ dkim_adopt() {
 
 cmd_dns() {
   local resp sid sdesc did mode zone ip a auth mx cur host_txt dmarc_txt spf dmarc list before reason rc others
-  local exp_spf exp_host exp_dmarc origin
+  local exp_spf exp_host exp_dmarc origin tls_txt tlsrpt n v busy_m busy_c busy_d names
   load_env
   API_AUTH=$STALWART_ADMIN
   [[ -n $API_AUTH ]] || die "STALWART_ADMIN absent de .env : lancez d'abord ./install.sh"
@@ -760,10 +765,32 @@ cmd_dns() {
     others=$(grep -viE '^v=spf1( |$)' <<<"$cur" || true)
     [[ -z $others ]] || info "Autres TXT de $MAIL_DOMAIN, conservés si votre fournisseur sait les lister :"$'\n'"$others"
   fi
-  list=$(dns_publish_list "$spf" "$dmarc")
+  # 0.3 : TLS-RPT (gardé s'il diffère, sauf accord) ; noms de service déjà pris par autre chose → exclus.
+  tls_txt=$(dns_lookup "$auth" TXT "_smtp._tls.$MAIL_DOMAIN") || die "serveur DNS injoignable ($auth) : rien n'a été modifié"
+  tlsrpt=$(dns_decide TLS-RPT "$(txt_of_family TLSRPTv1 <<<"$tls_txt")" "$(zone_txt "$zone" "_smtp._tls.$MAIL_DOMAIN" TLSRPTv1)")
+  busy_m=ok busy_c=ok busy_d=ok
+  if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then
+    for n in mta-sts autoconfig autodiscover; do
+      v=$(dns_lookup "$auth" A "$n.$MAIL_DOMAIN") || die "serveur DNS injoignable ($auth) : rien n'a été modifié"
+      case $(service_name_state "$ip" "$MAIL_HOSTNAME" "$v") in
+        publish) continue ;;
+        keep) info "$n.$MAIL_DOMAIN désigne déjà ce serveur (enregistrement A) : conservé, non republié"
+          [[ $n != mta-sts ]] || info "  Publiez alors vous-même le TXT _mta-sts affiché par ./install.sh." ;;
+        *) warn "$n.$MAIL_DOMAIN est déjà utilisé (${v//$'\n'/, }) : non publié" ;;
+      esac
+      case $n in mta-sts) busy_m=busy ;; autoconfig) busy_c=busy ;; autodiscover) busy_d=busy ;; esac
+    done
+  else
+    info "MTA-STS et autoconfiguration non publiés : le webmail doit être sur le port 443."
+  fi
+  list=$(jq -cn --argjson a "$(dns_publish_list "$spf" "$dmarc")" \
+    --argjson b "$(dns_service_list "$tlsrpt" "${WEBMAIL_PORT:-443}" "$busy_m" "$busy_c" "$busy_d")" '$a + $b')
   info ""
   info "Publication automatique par « $sdesc » : $(jq -r 'keys_unsorted | join(", ")' <<<"$list")"
   info "Jamais publiés : A, MX, CAA (ils restent chez votre fournisseur)."
+  if jq -e '.mtaSts or .autoConfigLegacy or .autoDiscover' <<<"$list" >/dev/null; then
+    info "Une fois ces noms visibles, le webmail redémarre quelques secondes pour les activer."
+  fi
   confirm "Publier ces enregistrements ?"
 
   before=$(dns_tasks "$did" | jq -c '[.[] | select(.status["@type"] == "Failed") | .id]') || die "Stalwart injoignable"
@@ -779,6 +806,13 @@ cmd_dns() {
   if reason=$(dns_wait "$did" "$before"); then
     [[ $before == '[]' ]] || jq -cn --argjson b "$before" '[["x:Task/set", {destroy: $b}, "d"]]' | stalwart_api >/dev/null || true
     dkim_adopt "$did" || warn "rotation DKIM non armée : relancez ./install.sh dns"
+    names=$(jq -r --arg d "$MAIL_DOMAIN" '[(if .mtaSts then "mta-sts." + $d else empty end),
+      (if .autoConfigLegacy then "autoconfig." + $d else empty end), (if .autoDiscover then "autodiscover." + $d else empty end)] | join(" ")' <<<"$list")
+    if [[ -n $names ]]; then
+      # shellcheck disable=SC2086 # liste de noms sans espace
+      dns_wait_names "$auth" "$ip" $names || warn "noms pas encore visibles ($names) : relancez ./install.sh dans quelques minutes"
+    fi
+    services_sync # aussi quand rien n'est publié : noms déjà en place (A vers ce serveur)
     info "✓ Publié chez « $sdesc » : visible partout sous 30 min environ ; vérifiez ensuite avec ./install.sh status."
   else
     rc=$?
@@ -823,6 +857,181 @@ dns_status() {
       failed: [$r[4][1].list[] | select(.domainId == $d.id and (.["@type"] == "DnsManagement" or .["@type"] == "DkimManagement"))
         | {type: .["@type"], reason: .status.failureReason}],
       keys: [$r[5][1].list[] | select(.domainId == $d.id)]}' <<<"$resp" | dns_status_report
+}
+
+# ---------- MTA-STS et autoconfiguration (spec 2026-10-16) ----------
+
+# Le nom désigne-t-il ce serveur ? stdin = valeurs A ou cibles CNAME (nslookup_values).
+points_here() {
+  local -a pat=(-e "$2")
+  [[ -z $1 ]] || pat+=(-e "$1")
+  sed 's/\.$//' | grep -qixF "${pat[@]}"
+}
+
+# Publier le CNAME de service ? absent ou déjà CNAME vers l'hôte → publish ; A vers ce serveur → keep (un CNAME au même
+# nom serait refusé par le fournisseur, et le A suffit) ; autre chose → busy.
+service_name_state() {
+  if [[ -z $3 ]] || points_here "" "$2" <<<"$3"; then echo publish
+  elif points_here "$1" "$2" <<<"$3"; then echo keep
+  else echo busy; fi
+}
+
+# service_switch PORT IP HÔTE VALEURS… → on si port 443 et chaque nom désigne ce serveur.
+service_switch() {
+  local port=$1 ip=$2 host=$3 v
+  shift 3
+  if [[ $port != 443 ]]; then echo off; return; fi
+  for v in "$@"; do
+    if ! points_here "$ip" "$host" <<<"$v"; then echo off; return; fi
+  done
+  echo on
+}
+
+# Types publiés en plus de 0.2 : TLS-RPT (sauf gardé) ; services seulement sur le port 443 et noms libres.
+dns_service_list() {
+  jq -cn --arg t "$1" --arg p "$2" --arg m "$3" --arg c "$4" --arg d "$5" '
+    (if $t == "publish" then {tlsRpt: true} else {} end)
+    + (if $p == "443" and $m == "ok" then {mtaSts: true} else {} end)
+    + (if $p == "443" and $c == "ok" then {autoConfigLegacy: true} else {} end)
+    + (if $p == "443" and $d == "ok" then {autoDiscover: true} else {} end)'
+}
+
+mta_sts_id() { sed -nE 's/.*(^|[; ])id=([A-Za-z0-9]+).*/\2/p'; }
+
+# Active dans Caddy les services dont les noms désignent ce serveur (spec 2026-10-16 §5).
+# Lecture DNS impossible → état inchangé (ne jamais couper un service sur une panne de lecture).
+services_sync() {
+  local auth ip vm va vd mta auto changed=0
+  if [[ ${WEBMAIL_PORT:-443} != 443 ]]; then
+    mta=off auto=off
+    [[ -n $(env_get MTA_STS) ]] || info "MTA-STS et autoconfiguration : désactivés (le webmail doit être sur le port 443)."
+  else
+    dns_docker_ready
+    if ! auth=$(dns_authority) || ! vm=$(dns_lookup "$auth" A "mta-sts.$MAIL_DOMAIN") \
+      || ! va=$(dns_lookup "$auth" A "autoconfig.$MAIL_DOMAIN") || ! vd=$(dns_lookup "$auth" A "autodiscover.$MAIL_DOMAIN"); then
+      warn "MTA-STS et autoconfiguration : DNS de $MAIL_DOMAIN illisible, état inchangé"
+      return 0
+    fi
+    ip=${PUBLIC_IP:-$(public_ip)}
+    mta=$(service_switch 443 "$ip" "$MAIL_HOSTNAME" "$vm")
+    auto=$(service_switch 443 "$ip" "$MAIL_HOSTNAME" "$va" "$vd")
+  fi
+  # Toujours écrit (le message « port ≠ 443 » ne s'affiche qu'une fois) ; recréation seulement si la valeur effective change.
+  [[ $mta == "${MTA_STS:-off}" ]] || changed=1
+  [[ $auto == "${AUTOCONFIG:-off}" ]] || changed=1
+  env_set MTA_STS "$mta"; MTA_STS=$mta
+  env_set AUTOCONFIG "$auto"; AUTOCONFIG=$auto
+  if ((changed)); then
+    compose up -d --no-deps --wait stalmail-web >/dev/null || die "le webmail ne redémarre pas après l'activation de MTA-STS ou de l'autoconfiguration"
+    info "MTA-STS : $mta · autoconfiguration : $auto (webmail redémarré)"
+  fi
+}
+
+# Attend (60 s max) que les noms publiés désignent ce serveur sur le serveur faisant autorité.
+dns_wait_names() {
+  local auth=$1 ip=$2 n i ok
+  shift 2
+  for ((i = 0; i < 12; i++)); do
+    ok=1
+    for n in "$@"; do points_here "$ip" "$MAIL_HOSTNAME" <<<"$(dns_lookup "$auth" A "$n" || true)" || ok=0; done
+    ((ok)) && return 0
+    sleep 5
+  done
+  return 1
+}
+
+# Politique MTA-STS servie par ce serveur (Caddy) ; certificat vérifié sauf en TLS interne (localhost).
+mta_policy() {
+  local -a k=()
+  [[ ${TLS_MODE:-auto} != internal ]] || k=(-k)
+  curl -fsS "${k[@]}" --max-time 10 --resolve "mta-sts.$MAIL_DOMAIN:443:127.0.0.1" "https://mta-sts.$MAIL_DOMAIN/.well-known/mta-sts.txt"
+}
+
+# ./install.sh mta-sts enforce|testing (spec 2026-10-16 §7). Le changement de mode change l'id du TXT _mta-sts.
+cmd_mta_sts() {
+  local mode=${1:-} cur resp did dmode before reason old new i
+  [[ $mode == enforce || $mode == testing ]] || die "usage : $0 mta-sts enforce|testing"
+  load_env
+  API_AUTH=$STALWART_ADMIN
+  [[ ${MTA_STS:-off} == on ]] || die "MTA-STS n'est pas actif (mta-sts.$MAIL_DOMAIN doit désigner ce serveur, port 443) : voir ./install.sh status"
+  mta_policy >/dev/null || die "la politique n'est pas servie en HTTPS sur mta-sts.$MAIL_DOMAIN : rien n'a été modifié"
+  # En enforce, un certificat SMTP invalide bloque le courrier entrant : le vérifier d'abord (sauf TLS interne, localhost).
+  if [[ $mode == enforce && ${TLS_MODE:-auto} != internal ]]; then
+    openssl s_client -starttls smtp -connect 127.0.0.1:25 -servername "$MAIL_HOSTNAME" -verify_hostname "$MAIL_HOSTNAME" \
+      -verify_return_error </dev/null >/dev/null 2>&1 \
+      || die "certificat SMTP de $MAIL_HOSTNAME invalide (port 25) : enforce bloquerait le courrier entrant ; rien n'a été modifié"
+  fi
+  cur=$(jq -cn '[["x:MtaSts/get", {ids: ["singleton"]}, "g"]]' | stalwart_api | jq -r '.methodResponses[0][1].list[0].mode') \
+    || die "Stalwart injoignable"
+  if [[ $cur == "$mode" ]]; then info "MTA-STS déjà en mode $mode."; return 0; fi
+  old=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
+      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsZoneFile"]}, "d"]]' \
+    | stalwart_api | jq -r '.methodResponses[1][1].list[0].dnsZoneFile' | filter_dns_zone | grep -E '^_mta-sts\.' | mta_sts_id) || old=""
+  jq -cn --arg m "$mode" '[["x:MtaSts/set", {update: {singleton: {mode: $m}}}, "u"],
+      ["x:Action/set", {create: {a: {"@type": "ReloadSettings"}}}, "r"]]' | stalwart_api >/dev/null \
+    || die "changement de mode refusé par Stalwart"
+  info "MTA-STS : mode $mode."
+  # Le rechargement peut ne pas être instantané : attendre le nouvel id avant de publier (sinon l'ancien repartirait).
+  for ((i = 0; i < 10; i++)); do
+    resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
+        ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsManagement", "dnsZoneFile"]}, "d"]]' \
+      | stalwart_api) || die "Stalwart injoignable"
+    new=$(jq -r '.methodResponses[1][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone | grep -E '^_mta-sts\.' | mta_sts_id) || new=""
+    [[ -n $new && $new != "$old" ]] && break
+    sleep 1
+  done
+  [[ -n $new && $new != "$old" ]] || die "Stalwart n'a pas pris en compte le mode $mode (id inchangé) : relancez ./install.sh dns pour republier le TXT _mta-sts"
+  did=$(jq -r '.methodResponses[1][1].list[0].id' <<<"$resp")
+  dmode=$(jq -r '.methodResponses[1][1].list[0].dnsManagement["@type"]' <<<"$resp")
+  if [[ $dmode == Automatic ]]; then
+    before=$(dns_tasks "$did" | jq -c '[.[] | select(.status["@type"] == "Failed") | .id]') || die "Stalwart injoignable"
+    jq -cn --arg i "$did" '[["x:Task/set", {create: {t: {"@type": "DnsManagement", domainId: $i, updateRecords: {mtaSts: true}}}}, "t"]]' \
+      | stalwart_api >/dev/null || die "republication du TXT _mta-sts refusée par Stalwart"
+    if reason=$(dns_wait "$did" "$before"); then
+      info "✓ TXT _mta-sts republié."
+    else
+      die "republication du TXT _mta-sts en échec : ${reason:-délai dépassé} ; relancez ./install.sh dns pour le republier"
+    fi
+  else
+    info "Publiez ce TXT chez votre fournisseur (il remplace l'ancien) :"
+    jq -r '.methodResponses[1][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone | grep -E '^_mta-sts\.'
+  fi
+}
+
+services_report() {
+  local port=$1 mode=$2 mta=$3 mpts=$4 auto=$5 apts=$6 pol=$7 ids=$8 idp=$9
+  if [[ $port != 443 ]]; then info "MTA-STS et autoconfiguration : indisponibles (webmail sur le port $port, 443 requis)"; return; fi
+  if [[ $mta == on ]]; then
+    info "MTA-STS : actif, mode $mode"
+    ((pol)) || warn "politique MTA-STS non servie en HTTPS sur mta-sts.$MAIL_DOMAIN (certificat ?)"
+    [[ -z $ids || $ids == "$idp" ]] || warn "TXT _mta-sts (id ${idp:-absent}) différent de celui de Stalwart (id $ids) : relancez ./install.sh dns, ou publiez le TXT affiché par ./install.sh"
+  elif ((mpts)); then warn "mta-sts.$MAIL_DOMAIN désigne ce serveur mais n'est pas activé : relancez ./install.sh"
+  else info "MTA-STS : inactif (mta-sts.$MAIL_DOMAIN ne désigne pas ce serveur)"; fi
+  if [[ $auto == on ]]; then info "Autoconfiguration : active"
+  elif ((apts)); then warn "autoconfig.$MAIL_DOMAIN et autodiscover.$MAIL_DOMAIN désignent ce serveur mais ne sont pas activés : relancez ./install.sh"
+  else info "Autoconfiguration : inactive (autoconfig.$MAIL_DOMAIN et autodiscover.$MAIL_DOMAIN doivent désigner ce serveur)"; fi
+}
+
+services_status() {
+  local auth ip mode resp zone vm va vd mpts=0 apts=0 pol=0 ids="" idp=""
+  if [[ ${WEBMAIL_PORT:-443} != 443 ]]; then services_report "$WEBMAIL_PORT" "" off 0 off 0 0 "" ""; return 0; fi
+  resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:MtaSts/get", {ids: ["singleton"]}, "m"], ["x:Domain/query", {filter: {name: $n}}, "q"],
+      ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsZoneFile"]}, "d"]]' \
+    | stalwart_api 2>/dev/null) || { warn "MTA-STS : état illisible dans Stalwart"; return 0; }
+  mode=$(jq -r '.methodResponses[0][1].list[0].mode' <<<"$resp")
+  zone=$(jq -r '.methodResponses[2][1].list[0].dnsZoneFile' <<<"$resp" | filter_dns_zone)
+  ids=$(zone_txt "$zone" "_mta-sts.$MAIL_DOMAIN" STSv1 | mta_sts_id)
+  ip=${PUBLIC_IP:-$(public_ip)}
+  if auth=$(dns_authority 2>/dev/null) && vm=$(dns_lookup "$auth" A "mta-sts.$MAIL_DOMAIN") \
+    && va=$(dns_lookup "$auth" A "autoconfig.$MAIL_DOMAIN") && vd=$(dns_lookup "$auth" A "autodiscover.$MAIL_DOMAIN"); then
+    points_here "$ip" "$MAIL_HOSTNAME" <<<"$vm" && mpts=1
+    points_here "$ip" "$MAIL_HOSTNAME" <<<"$va" && points_here "$ip" "$MAIL_HOSTNAME" <<<"$vd" && apts=1
+    idp=$(dns_lookup "$auth" TXT "_mta-sts.$MAIL_DOMAIN" | txt_of_family STSv1 | mta_sts_id) || idp=""
+  else
+    warn "MTA-STS : DNS de $MAIL_DOMAIN illisible"
+  fi
+  [[ ${MTA_STS:-off} != on ]] || ! mta_policy >/dev/null 2>&1 || pol=1
+  services_report 443 "$mode" "${MTA_STS:-off}" "$mpts" "${AUTOCONFIG:-off}" "$apts" "$pol" "$ids" "$idp"
 }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------
@@ -966,6 +1175,7 @@ cmd_install() {
   bootstrap_stalwart
   load_env
   provision
+  services_sync
   print_dns
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
   print_summary
@@ -980,9 +1190,10 @@ main() {
     install) cmd_install ;;
     status) cmd_status ;;
     dns) cmd_dns ;;
+    mta-sts) shift; cmd_mta_sts "$@" ;;
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
-    *) die "usage : $0 [install|status|dns|backup|upgrade <version>]" ;;
+    *) die "usage : $0 [install|status|dns|mta-sts enforce|testing|backup|upgrade <version>]" ;;
   esac
 }
 
