@@ -149,6 +149,7 @@ t "dns : CNAME autoconfig → localhost" test "$(dig CNAME autoconfig.example.te
 t "dns : autodiscover occupé → laissé tel quel" test "$(dig A autodiscover.example.test)" = "192.0.2.1"
 t "dns : autodiscover occupé signalé" grep -q "autodiscover.example.test est déjà utilisé" out-dns.txt
 t "services : MTA_STS=on" test "$(envv MTA_STS)" = on
+t "dns : pas de sortie brute de docker compose" bash -c '! grep -qE "^\[\+\]|Container " "$1"' _ out-dns.txt
 t "services : AUTOCONFIG=off (autodiscover ailleurs)" test "$(envv AUTOCONFIG)" = off
 sts() { curl -sk --resolve "$1.example.test:443:127.0.0.1" "${@:3}" "https://$1.example.test$2"; }
 t "MTA-STS : politique servie" bash -c 'grep -q "^version: STSv1" <<<"$1"' _ "$(sts mta-sts /.well-known/mta-sts.txt)"

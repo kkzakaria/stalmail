@@ -901,7 +901,7 @@ mta_sts_id() { sed -nE 's/.*(^|[; ])id=([A-Za-z0-9]+).*/\2/p'; }
 # Active dans Caddy les services dont les noms désignent ce serveur (spec 2026-10-16 §5).
 # Lecture DNS impossible → état inchangé (ne jamais couper un service sur une panne de lecture).
 services_sync() {
-  local auth ip vm va vd mta auto changed=0
+  local auth ip vm va vd mta auto out changed=0
   if [[ ${WEBMAIL_PORT:-443} != 443 ]]; then
     mta=off auto=off
     [[ -n $(env_get MTA_STS) ]] || info "MTA-STS et autoconfiguration : désactivés (le webmail doit être sur le port 443)."
@@ -922,7 +922,11 @@ services_sync() {
   env_set MTA_STS "$mta"; MTA_STS=$mta
   env_set AUTOCONFIG "$auto"; AUTOCONFIG=$auto
   if ((changed)); then
-    compose up -d --no-deps --wait stalmail-web >/dev/null || die "le webmail ne redémarre pas après l'activation de MTA-STS ou de l'autoconfiguration"
+    # Progression de docker compose sur stderr : affichée seulement en cas d'échec.
+    if ! out=$(compose up -d --no-deps --wait stalmail-web 2>&1); then
+      printf '%s\n' "$out" >&2
+      die "le webmail ne redémarre pas après l'activation de MTA-STS ou de l'autoconfiguration"
+    fi
     info "MTA-STS : $mta · autoconfiguration : $auto (webmail redémarré)"
   fi
 }

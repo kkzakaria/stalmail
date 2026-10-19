@@ -67,6 +67,7 @@ Stalwart peut publier lui-même les enregistrements DKIM, SRV, SPF et DMARC chez
 - Exige le webmail sur le port 443. Enregistrements : CNAME `mta-sts`, `autoconfig`, `autodiscover` vers le nom d'hôte, TXT `_mta-sts` et `_smtp._tls` (affichés par `./install.sh`, publiés par `./install.sh dns`). Chaque nom n'est activé (certificat Let's Encrypt) qu'une fois qu'il désigne ce serveur : en DNS manuel, relancez `./install.sh` après les avoir créés.
 - Un nom déjà utilisé par autre chose n'est pas touché par `./install.sh dns`.
 - `./install.sh mta-sts enforce` vérifie d'abord la politique servie et le certificat SMTP du port 25 : un certificat invalide en enforce bloquerait le courrier entrant.
+- Ces noms sont publics et relayés à Stalwart par Caddy : Stalwart voit toutes ces requêtes anonymes (comme la connexion au webmail) venir de la même adresse et les limite à 100 par minute au total (réglage HTTP `rateLimitAnonymous` de Stalwart, modifiable dans son administration). Un afflux de requêtes peut donc ralentir brièvement les connexions au webmail ; sans conséquence pour le courrier ni pour MTA-STS, que les expéditeurs gardent en cache 7 jours.
 
 ### Espace compte des utilisateurs
 

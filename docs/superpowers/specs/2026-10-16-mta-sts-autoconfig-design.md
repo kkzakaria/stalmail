@@ -1,6 +1,6 @@
 # stalmail 0.3 — MTA-STS et autoconfiguration des clients : spécification de conception
 
-Date : 2026-10-16 · Statut : validée (rév. 2 après relecture indépendante)
+Date : 2026-10-16 · Statut : validée (rév. 3 : cas « A vers ce serveur » ajouté après la relecture finale, 0.3.1)
 
 ## 1. Objectif
 
@@ -102,9 +102,10 @@ utilisent la zone BIND de 0.2.
 
 - Liste publiée : `dkim, srv` + `spf`/`dmarc` (règles 0.2) + `tlsRpt` + `autoConfigLegacy` + `autoDiscover` +
   `mtaSts`. `WEBMAIL_PORT ≠ 443` → ni `mtaSts`, ni `autoConfigLegacy`, ni `autoDiscover`.
-- Garde-fous par nom : `mta-sts.`, `autoconfig.`, `autodiscover.` déjà occupés par autre chose qu'un CNAME vers
-  MAIL_HOSTNAME (ou un A vers l'IP du serveur) → type exclu, avertissement (sinon le fournisseur refuse et la
-  publication s'arrête à moitié). `_smtp._tls` existant différent → gardé sauf accord (règle SPF/DMARC de 0.2).
+- Garde-fous par nom (`service_name_state`) : absent ou CNAME vers MAIL_HOSTNAME → publié ; **A vers l'IP du serveur →
+  conservé, non republié** (un CNAME au même nom serait refusé par le fournisseur ; le A suffit à l'activation ; pour
+  `mta-sts.`, le TXT `_mta-sts` est alors à publier soi-même) ; autre chose → type exclu, avertissement (sinon la
+  publication s'arrêterait à moitié). `services_sync` est appelé même quand rien n'est publié. `_smtp._tls` existant différent → gardé sauf accord (règle SPF/DMARC de 0.2).
 - La confirmation annonce le court redémarrage du webmail quand des services seront activés.
 - Une seule publication : en `testing`, une politique pas encore servie pendant les minutes du certificat est sans
   conséquence (l'expéditeur livre et le signale). Puis `services_sync`.
