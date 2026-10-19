@@ -5,6 +5,16 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-10-19
+
+### Corrigé
+- `./install.sh` : si Docker ou l'image Alpine sont indisponibles, l'activation de MTA-STS et de l'autoconfiguration est ignorée avec un avertissement au lieu d'interrompre l'installation.
+- `./install.sh status` : signale un service actif dont le nom ne désigne plus le serveur.
+- Usage : `./install.sh mta-sts <enforce|testing>`.
+
+### Migration
+- Aucune.
+
 ## [0.3.1] - 2026-10-19
 
 ### Corrigé
