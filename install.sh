@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
-# Usage : ./install.sh [install|status|dns|mta-sts enforce|testing|backup|upgrade <version>]
+# Usage : ./install.sh [install|status|dns|mta-sts <enforce|testing>|backup|upgrade <version>]
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
@@ -592,9 +592,9 @@ nslookup_values() {
 in_domain() { [[ ${1,,} == "${2,,}" || ${1,,} == *".${2,,}" ]]; }
 
 # Avant toute lecture DNS : un échec de Docker ne doit pas passer pour un serveur DNS injoignable.
+alpine_ready() { docker image inspect "$ALPINE" >/dev/null 2>&1 || docker pull -q "$ALPINE" >/dev/null 2>&1; }
 dns_docker_ready() {
-  docker image inspect "$ALPINE" >/dev/null 2>&1 || docker pull -q "$ALPINE" >/dev/null 2>&1 \
-    || die "Docker injoignable ou image $ALPINE impossible à télécharger : rien n'a été modifié"
+  alpine_ready || die "Docker injoignable ou image $ALPINE impossible à télécharger : rien n'a été modifié"
 }
 
 txt_of_family() { grep -iE "^v=$1([ ;]|$)" || true; }
@@ -906,7 +906,11 @@ services_sync() {
     mta=off auto=off
     [[ -n $(env_get MTA_STS) ]] || info "MTA-STS et autoconfiguration : désactivés (le webmail doit être sur le port 443)."
   else
-    dns_docker_ready
+    # Pendant ./install.sh l'installation est déjà faite : avertir, ne pas l'interrompre.
+    if ! alpine_ready; then
+      warn "MTA-STS et autoconfiguration : Docker ou l'image $ALPINE indisponible, état inchangé"
+      return 0
+    fi
     if ! auth=$(dns_authority) || ! vm=$(dns_lookup "$auth" A "mta-sts.$MAIL_DOMAIN") \
       || ! va=$(dns_lookup "$auth" A "autoconfig.$MAIL_DOMAIN") || ! vd=$(dns_lookup "$auth" A "autodiscover.$MAIL_DOMAIN"); then
       warn "MTA-STS et autoconfiguration : DNS de $MAIL_DOMAIN illisible, état inchangé"
@@ -954,7 +958,7 @@ mta_policy() {
 # ./install.sh mta-sts enforce|testing (spec 2026-10-16 §7). Le changement de mode change l'id du TXT _mta-sts.
 cmd_mta_sts() {
   local mode=${1:-} cur resp did dmode before reason old new i
-  [[ $mode == enforce || $mode == testing ]] || die "usage : $0 mta-sts enforce|testing"
+  [[ $mode == enforce || $mode == testing ]] || die "usage : $0 mta-sts <enforce|testing>"
   load_env
   API_AUTH=$STALWART_ADMIN
   [[ ${MTA_STS:-off} == on ]] || die "MTA-STS n'est pas actif (mta-sts.$MAIL_DOMAIN doit désigner ce serveur, port 443) : voir ./install.sh status"
@@ -1007,11 +1011,14 @@ services_report() {
   if [[ $port != 443 ]]; then info "MTA-STS et autoconfiguration : indisponibles (webmail sur le port $port, 443 requis)"; return; fi
   if [[ $mta == on ]]; then
     info "MTA-STS : actif, mode $mode"
+    ((mpts)) || warn "mta-sts.$MAIL_DOMAIN ne désigne plus ce serveur : relancez ./install.sh (le service sera désactivé)"
     ((pol)) || warn "politique MTA-STS non servie en HTTPS sur mta-sts.$MAIL_DOMAIN (certificat ?)"
     [[ -z $ids || $ids == "$idp" ]] || warn "TXT _mta-sts (id ${idp:-absent}) différent de celui de Stalwart (id $ids) : relancez ./install.sh dns, ou publiez le TXT affiché par ./install.sh"
   elif ((mpts)); then warn "mta-sts.$MAIL_DOMAIN désigne ce serveur mais n'est pas activé : relancez ./install.sh"
   else info "MTA-STS : inactif (mta-sts.$MAIL_DOMAIN ne désigne pas ce serveur)"; fi
-  if [[ $auto == on ]]; then info "Autoconfiguration : active"
+  if [[ $auto == on ]]; then
+    info "Autoconfiguration : active"
+    ((apts)) || warn "autoconfig.$MAIL_DOMAIN ou autodiscover.$MAIL_DOMAIN ne désigne plus ce serveur : relancez ./install.sh (le service sera désactivé)"
   elif ((apts)); then warn "autoconfig.$MAIL_DOMAIN et autodiscover.$MAIL_DOMAIN désignent ce serveur mais ne sont pas activés : relancez ./install.sh"
   else info "Autoconfiguration : inactive (autoconfig.$MAIL_DOMAIN et autodiscover.$MAIL_DOMAIN doivent désigner ce serveur)"; fi
 }
@@ -1197,7 +1204,7 @@ main() {
     mta-sts) shift; cmd_mta_sts "$@" ;;
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
-    *) die "usage : $0 [install|status|dns|mta-sts enforce|testing|backup|upgrade <version>]" ;;
+    *) die "usage : $0 [install|status|dns|mta-sts <enforce|testing>|backup|upgrade <version>]" ;;
   esac
 }
 

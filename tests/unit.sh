@@ -381,7 +381,9 @@ t "in_domain : le domaine lui-même" in_domain ex.fr ex.fr
 t "in_domain : hors domaine" eq "$(in_domain localhost ex.fr; echo $?)" 1
 t "in_domain : suffixe sans point refusé" eq "$(in_domain mail.notex.fr ex.fr; echo $?)" 1
 # Docker ou image indisponible : arrêt explicite, pas « serveur DNS injoignable »
+# shellcheck disable=SC2317 # faux docker appelé via alpine_ready
 t "dns_docker_ready : Docker absent → message dédié" grep -q "Docker" <<<"$( (docker() { return 1; }; dns_docker_ready) 2>&1)"
+# shellcheck disable=SC2317 # faux docker appelé via alpine_ready
 t "dns_docker_ready : image présente → ok" eq "$( (docker() { return 0; }; dns_docker_ready; echo rc=$?) 2>&1)" "rc=0"
 t "txt_of_family : SPF parmi d'autres TXT" eq "$(printf '%s\n' google-site-verification=abc 'v=spf1 mx -all' | txt_of_family spf1)" "v=spf1 mx -all"
 t "txt_of_family : DMARC, casse ignorée" eq "$(echo 'V=dmarc1; p=none' | txt_of_family DMARC1)" "V=dmarc1; p=none"
@@ -457,5 +459,12 @@ t "service_name_state : absent → publish" eq "$(service_name_state 10.0.0.1 ma
 t "service_name_state : CNAME vers l'hôte → publish" eq "$(service_name_state 10.0.0.1 mail.ex.fr $'mail.ex.fr\n10.0.0.1')" publish
 t "service_name_state : A vers le serveur → keep" eq "$(service_name_state 10.0.0.1 mail.ex.fr 10.0.0.1)" keep
 t "service_name_state : ailleurs → busy" eq "$(service_name_state 10.0.0.1 mail.ex.fr 192.0.2.1)" busy
+# 0.3.2 : image alpine introuvable → services_sync avertit sans arrêter l'installation
+out=$( (docker() { return 1; }; WEBMAIL_PORT=443 MAIL_DOMAIN=ex.fr services_sync; echo "rc=$?") 2>&1)
+t "services_sync : Docker/image indisponible → pas d'arrêt" grep -q "rc=0" <<<"$out"
+t "services_sync : Docker/image indisponible → avertissement" grep -q "Attention : MTA-STS et autoconfiguration" <<<"$out"
+# 0.3.2 : service actif mais nom qui ne désigne plus le serveur
+t "status services : MTA-STS actif, nom parti" has "$(sr 443 testing on 0 off 0 1 42 42)" "Attention : mta-sts.ex.fr ne désigne plus ce serveur"
+t "status services : autoconfiguration active, noms partis" has "$(sr 443 testing off 0 on 0 0 42 "")" "Attention : autoconfig.ex.fr ou autodiscover.ex.fr ne désigne plus ce serveur"
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
