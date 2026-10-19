@@ -58,6 +58,13 @@ describe('images et liens (spec §7.2)', () => {
 });
 
 describe('CSS non analysable : rejeté et compté', () => {
+  it('url( suivi d\'une longue suite d\'espaces : temps linéaire (ReDoS à l\'ouverture d\'un mail)', () => {
+    const t0 = performance.now();
+    const r = clean(`<div style="background:url(${' '.repeat(50000)}x">a</div><style>p{background:url(${' '.repeat(50000)}x}</style><p>b</p>`);
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(r.html).not.toMatch(/url\(/);
+    expect(r.blocked).toBeGreaterThan(0);
+  });
   it.each([
     `<div style="background-image:image-set('https://evil.example/a.png' 1x)">x</div>`,
     '<div style="background:-webkit-image-set(&quot;https://evil.example/b.png&quot; 1x)">x</div>',

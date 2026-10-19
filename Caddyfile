@@ -34,6 +34,8 @@ http://{$MAIL_HOSTNAME} {
 https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 	import tls-{$TLS_MODE}
 	header -Server
+	# HSTS sur toute l'origine (page, relais Stalwart, DAV) : le navigateur ne repasse plus par http:// (audit F2).
+	header Strict-Transport-Security "max-age=31536000"
 
 	@stalwart path /.well-known/jmap /.well-known/oauth-* /jmap/* /auth/* /api/*
 	handle @stalwart {

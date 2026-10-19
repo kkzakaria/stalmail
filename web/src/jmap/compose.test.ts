@@ -38,6 +38,14 @@ const draft = (over: Partial<Draft> = {}): Draft => ({
 });
 
 describe('parseRecipients (spec §8.1)', () => {
+  it('nom affiché avec une longue suite d\'espaces : temps linéaire (audit F3, ReDoS)', () => {
+    const name = 'a' + '\u00a0'.repeat(50000) + 'b';
+    const t0 = performance.now();
+    const r = parseRecipients(`${name} <x@y.fr>, ${name}`);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(r.valid).toEqual([{ name, email: 'x@y.fr' }]);
+    expect(r.invalid).toHaveLength(1);
+  });
   it('nom et adresse, adresse seule, séparateurs virgule et point-virgule, virgule entre guillemets', () => {
     expect(parseRecipients('Alice <a@x.fr>, b@y.fr; "Dupont, Jean" <j@z.fr>')).toEqual({
       valid: [{ name: 'Alice', email: 'a@x.fr' }, { email: 'b@y.fr' }, { name: 'Dupont, Jean', email: 'j@z.fr' }],

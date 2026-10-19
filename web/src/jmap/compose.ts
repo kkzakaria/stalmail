@@ -54,9 +54,13 @@ export function parseRecipients(input: string): Recipients {
   parts.push(cur);
   const out: Recipients = { valid: [], invalid: [] };
   for (const raw of parts.map((p) => p.trim()).filter(Boolean)) {
-    const m = raw.match(/^(.*?)\s*<([^<>]+)>$/);
-    const email = (m ? m[2] : raw).trim();
-    const name = m ? m[1].trim().replace(/^"(.*)"$/, '$1').trim() : '';
+    // « Nom <adresse> » découpé sans expression régulière : un nom choisi par l'expéditeur (longue suite d'espaces)
+    // ne doit pas déclencher de retour arrière quadratique (audit F3, ReDoS).
+    const lt = raw.lastIndexOf('<');
+    const inner = lt >= 0 && raw.endsWith('>') ? raw.slice(lt + 1, -1) : null;
+    const m = inner && !inner.includes('>') ? inner : null;
+    const email = (m ?? raw).trim();
+    const name = m !== null ? raw.slice(0, lt).trim().replace(/^"(.*)"$/, '$1').trim() : '';
     if (EMAIL_RE.test(email)) out.valid.push(name ? { name, email } : { email });
     else out.invalid.push(raw);
   }

@@ -67,6 +67,11 @@ t "pas d'en-tête Server sur la SPA" \
 t "HTTP→HTTPS : status et pas d'en-tête Server" \
   bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr http://localhost/boite)"
 
+# Audit F2 : HSTS sur l'origine du webmail (page, relais Stalwart, DAV), sinon la redirection HTTP→HTTPS peut être supprimée
+for u in / /.well-known/jmap /dav/cal/; do
+  t "HSTS sur $u" bash -c 'grep -qi "^strict-transport-security: max-age=31536000" <<<"$1"' _ "$(hdr "https://localhost:8444$u")"
+done
+
 # 0.3 : snippets MTA-STS et autoconfiguration valides dans toutes les combinaisons (Review Focus 5 : clés absentes → off)
 for m in on off; do for a in on off; do
   t "Caddyfile valide (MTA_STS=$m, AUTOCONFIG=$a)" \
