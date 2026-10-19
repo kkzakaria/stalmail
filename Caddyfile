@@ -11,6 +11,16 @@
 	tls internal
 }
 
+# Vers le listener PROXY de Stalwart (audit F1) : Stalwart voit l'IP de chaque visiteur, pas celle de Caddy,
+# si bien qu'un scanneur ou une attaque par force brute ne bannit que son auteur. Créé par install.sh.
+(to-stalwart) {
+	reverse_proxy stalwart:8081 {
+		transport http {
+			proxy_protocol v2
+		}
+	}
+}
+
 (security-headers) {
 	header {
 		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -24,7 +34,7 @@ http://{$MAIL_HOSTNAME} {
 	header -Server
 	# Caddy résout ses propres challenges avant ce bloc ; les autres (Stalwart) sont relayés.
 	handle /.well-known/acme-challenge/* {
-		reverse_proxy stalwart:8080
+		import to-stalwart
 	}
 	handle {
 		redir https://{host}:{$WEBMAIL_PORT}{uri} 308
@@ -39,7 +49,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 
 	@stalwart path /.well-known/jmap /.well-known/oauth-* /jmap/* /auth/* /api/*
 	handle @stalwart {
-		reverse_proxy stalwart:8080
+		import to-stalwart
 	}
 
 	# CalDAV/CardDAV (SRV _caldavs/_carddavs vers le port 443) : agendas, contacts, principaux seulement.
@@ -48,7 +58,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 	handle @dav {
 		header Content-Security-Policy "sandbox; default-src 'none'"
 		header X-Content-Type-Options "nosniff"
-		reverse_proxy stalwart:8080
+		import to-stalwart
 	}
 
 	# Configuration lue par le webmail : adresse de l'espace compte Stalwart (mot de passe, 2FA ; spec §7.4).
@@ -84,7 +94,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 		handle /.well-known/mta-sts.txt {
 			header Content-Security-Policy "sandbox; default-src 'none'"
 			header X-Content-Type-Options "nosniff"
-			reverse_proxy stalwart:8080
+			import to-stalwart
 		}
 		respond 404
 	}
@@ -101,7 +111,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 		handle @auto {
 			header Content-Security-Policy "sandbox; default-src 'none'"
 			header X-Content-Type-Options "nosniff"
-			reverse_proxy stalwart:8080
+			import to-stalwart
 		}
 		respond 404
 	}

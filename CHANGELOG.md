@@ -5,6 +5,17 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Sécurité
+- Une seule requête anonyme (par exemple `/jmap/x.php`, typique des robots qui cherchent des failles) faisait bannir définitivement par Stalwart l'adresse de Caddy, coupant le webmail, l'agenda, l'autoconfiguration, MTA-STS et le renouvellement du certificat de Stalwart pour tous les utilisateurs. Caddy transmet désormais à Stalwart la vraie adresse de chaque visiteur (protocole PROXY, listener interne `http-proxy` sur le port 8081) : un abuseur n'est banni que lui-même.
+- Bannissements d'une journée au lieu de permanents (une durée déjà réglée est conservée).
+- En-tête HSTS sur le webmail : la redirection HTTP → HTTPS ne peut plus être supprimée par un attaquant sur le réseau.
+- Webmail : deux expressions régulières pouvaient figer l'onglet sur un contenu choisi par un expéditeur (le filtre CSS des mails HTML à l'ouverture d'un message, et l'analyse des destinataires en réponse) ; elles sont désormais linéaires.
+- `./install.sh upgrade` crée le listener s'il manque et vérifie, après la mise à jour, que le webmail atteint bien Stalwart (sinon retour arrière).
+
+### Migration
+- **Après `./install.sh upgrade 0.3.3`, relancez `./install.sh`** : la mise à jour depuis une version antérieure s'exécute avec l'ancien script, qui ne crée pas encore le listener `http-proxy`. Tant que ce n'est pas fait, le webmail ne peut pas joindre Stalwart (erreur 502). Stalwart redémarre quelques secondes.
+- Si une adresse « jamais bannie » a été ajoutée pour Caddy en mesure d'urgence (réseau Docker dans `x:AllowedIp`), retirez-la ensuite dans l'administration.
+
 ## [0.3.2] - 2026-10-19
 
 ### Corrigé

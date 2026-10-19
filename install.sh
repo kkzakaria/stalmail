@@ -377,6 +377,53 @@ account_json() {
     + (if $name == "" then {} else {description: $name} end)'
 }
 
+# Audit F1 : listener HTTP interne à protocole PROXY. Caddy y relaie les visiteurs et Stalwart voit leur vraie IP ;
+# seuls les membres du réseau compose (plages privées) s'y présentent, en-tête PROXY obligatoire. Le port 8443 est inchangé.
+# Renvoie 0 : déjà là ; 2 : créé (Stalwart doit redémarrer pour l'ouvrir) ; 1 : échec.
+proxy_listener_ensure() {
+  local n
+  n=$(jq -cn '[["x:NetworkListener/query", {filter: {name: "http-proxy"}}, "q"]]' | stalwart_api \
+    | jq '.methodResponses[0][1].ids | length') || return 1
+  ((n == 0)) || return 0
+  jq -cn '[["x:NetworkListener/set", {create: {l: {name: "http-proxy", bind: {"[::]:8081": true},
+      protocol: "http", useTls: false, tlsImplicit: false,
+      overrideProxyTrustedNetworks: {"10.0.0.0/8": true, "172.16.0.0/12": true, "192.168.0.0/16": true}}}}, "s"]]' \
+    | stalwart_api | jq -e '.methodResponses[0][1].created.l' >/dev/null || return 1
+  info "  Listener http-proxy (8081, protocole PROXY) : créé" >&2
+  return 2
+}
+
+# Bans d'une journée au lieu de permanents (défaut de Stalwart) ; une durée déjà choisie par l'administrateur est gardée.
+# Renvoie 0 : rien à faire ; 2 : réglé ; 1 : échec.
+ban_periods_ensure() {
+  local upd
+  upd=$(jq -cn '[["x:Security/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
+    | jq -c '.methodResponses[0][1].list[0] | {authBanPeriod, scanBanPeriod} | with_entries(select(.value == null) | .value = 86400000)') \
+    || return 1
+  [[ $upd != '{}' ]] || return 0
+  jq -cn --argjson u "$upd" '[["x:Security/set", {update: {singleton: $u}}, "s"]]' | stalwart_api \
+    | jq -e '.methodResponses[0][1].updated | has("singleton")' >/dev/null || return 1
+  info "  Bannissements : une journée (échecs d'authentification, scans)" >&2
+  return 2
+}
+
+# Listener PROXY et durée des bans, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
+# Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
+stalwart_hardening() {
+  local restart=${1:-0} rc reload=0
+  rc=0; proxy_listener_ensure || rc=$?
+  if ((rc == 1)); then warn "création impossible : listener http-proxy"; return 1; fi
+  if ((rc == 2)); then restart=1; fi
+  rc=0; ban_periods_ensure || rc=$?
+  if ((rc == 1)); then warn "réglage impossible : durée des bannissements"; return 1; fi
+  if ((rc == 2)); then reload=1; fi
+  if ((restart)); then
+    { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || { warn "Stalwart ne redémarre pas"; return 1; }
+  elif ((reload)); then
+    jq -cn '[["x:Action/set", {create: {r: {"@type": "ReloadSettings"}}}, "r"]]' | stalwart_api >/dev/null || return 1
+  fi
+}
+
 # Journaux sur la sortie standard (docker compose logs) ; pris en compte au redémarrage de Stalwart.
 provision_tracer() {
   local has
@@ -389,7 +436,7 @@ provision_tracer() {
 }
 
 provision() {
-  local domain_id local_part=${ADMIN_EMAIL%@*} existed
+  local domain_id local_part=${ADMIN_EMAIL%@*} existed restart
   API_AUTH=$STALWART_ADMIN
   info "Configuration de Stalwart :"
   domain_id=$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}' | ensure Domain "$(jq -cn --arg n "$MAIL_DOMAIN" '{name: $n}')")
@@ -402,9 +449,9 @@ provision() {
       '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}}' \
     | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
   # Tracer + redémarrage avant l'ACME : un restart couperait la demande Let's Encrypt en cours.
-  if provision_tracer; then
-    { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || die "Stalwart ne redémarre pas"
-  fi
+  restart=0
+  if provision_tracer; then restart=1; fi
+  stalwart_hardening "$restart" || die "configuration du relais de Stalwart impossible"
   if [[ $TLS_MODE != internal ]]; then provision_acme "$domain_id"; fi
   provision_relay
 }
@@ -1089,6 +1136,14 @@ restore_backup() {
   { cp "$dir/env" "$ENV_FILE" && chmod 600 "$ENV_FILE"; } || { warn "restauration de .env impossible"; return 1; }
 }
 
+# Le webmail atteint-il Stalwart à travers Caddy (listener PROXY) ? /.well-known/jmap y répond 307.
+relay_ok() {
+  local c
+  c=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$MAIL_HOSTNAME:$WEBMAIL_PORT:127.0.0.1" \
+    "https://$MAIL_HOSTNAME:$WEBMAIL_PORT/.well-known/jmap")
+  [[ $c == 307 ]] || { warn "santé : le webmail n'atteint pas Stalwart (HTTP $c)"; return 1; }
+}
+
 health_check() {
   load_env
   wait_http "$API_URL/.well-known/jmap" || { warn "santé : Stalwart ne répond pas"; return 1; }
@@ -1166,7 +1221,9 @@ cmd_upgrade() {
   }
   trap rollback_upgrade INT TERM
   env_set STALMAIL_VERSION "$target"
-  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && health_check; then
+  # Après coup : listener PROXY et bans (une installation qui n'en a pas les reçoit), puis relais vérifié.
+  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && health_check \
+    && API_AUTH=$STALWART_ADMIN stalwart_hardening && relay_ok; then
     trap - INT TERM
     [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"

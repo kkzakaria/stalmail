@@ -75,6 +75,33 @@ t "admin Stalwart sur 8443" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}"
 t "OAuth : authorization_endpoint sur le port de l'admin" \
   bash -c 'curl -sk https://localhost:8443/.well-known/oauth-authorization-server | jq -e '"'"'.authorization_endpoint | startswith("https://localhost:8443/")'"'"' >/dev/null'
 
+# --- Audit F1 : relais Caddy → listener PROXY de Stalwart (vraie IP du client), bans d'une journée ---
+listener_count() { echo '[["x:NetworkListener/query",{"filter":{"name":"http-proxy"}},"q"]]' | api | jq '.methodResponses[0][1].ids | length'; }
+security() { echo '[["x:Security/get",{"ids":["singleton"]},"g"]]' | api | jq -r ".methodResponses[0][1].list[0].$1"; }
+hdr() { curl -sk -D - -o /dev/null "$@" | tr -d '\r'; }
+t "F1 : listener http-proxy créé" test "$(listener_count)" = 1
+t "F1 : ban d'authentification d'une journée" test "$(security authBanPeriod)" = 86400000
+t "F1 : ban de scan d'une journée" test "$(security scanBanPeriod)" = 86400000
+t "relais : /.well-known/jmap → /jmap/session" bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost/.well-known/jmap)"
+t "relais : /api/auth servi par Stalwart" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{}" https://localhost/api/auth); [[ $c != 200 && $c != 502 ]]'
+t "relais : oauth-* (métadonnées JSON)" bash -c 'curl -sk https://localhost/.well-known/oauth-authorization-server | jq -e ".token_endpoint" >/dev/null'
+t "relais : challenge ACME relayé (ni redirection ni 502)" bash -c 'c=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/.well-known/acme-challenge/test); [[ $c != 308 && $c != 502 ]]'
+t "relais : pas de CSP ni d'en-tête Server" bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qiE "^(content-security-policy|server):" <<<"$1"' _ "$(hdr https://localhost/.well-known/oauth-authorization-server)"
+for u in /.well-known/jmap /dav/cal/; do
+  t "HSTS sur le relais $u" bash -c 'grep -qi "^strict-transport-security: max-age=31536000" <<<"$1"' _ "$(hdr "https://localhost$u")"
+done
+# Un client qui scanne est banni seul : Caddy, et donc les autres utilisateurs, continuent d'être servis.
+STALWART_IMG=$(grep -oE 'stalwartlabs/stalwart:[^ ]+' docker-compose.yml | head -n 1)
+CADDY_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalmail-web)")
+PROBE_IP=$(docker run --rm --network "${COMPOSE_PROJECT_NAME}_default" --entrypoint sh "$STALWART_IMG" -c \
+  'curl -sk -o /dev/null --resolve "localhost:443:$1" https://localhost/jmap/x.php; hostname -i' _ "$CADDY_IP" | tr -d ' \n')
+blocked() { echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -r '.methodResponses[0][1].list[].address'; }
+t "F1 : le client scanneur est banni" bash -c 'grep -qxF "$1" <<<"$2"' _ "$PROBE_IP" "$(blocked)"
+t "F1 : Caddy n'est pas banni" bash -c '! grep -qxF "$1" <<<"$2"' _ "$CADDY_IP" "$(blocked)"
+t "F1 : les autres clients restent servis" bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost/.well-known/jmap)"
+ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodResponses[0][1].list[].id]')
+echo "[[\"x:BlockedIp/set\",{\"destroy\":$ids},\"d\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadBlockedIps\"}}},\"r\"]]" | api >/dev/null
+
 # --- Idempotence (Review Focus) ---
 started=$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalwart)")
 run out-rerun.txt ./install.sh
@@ -82,6 +109,7 @@ t "relance : Stalwart pas redémarré (traceur déjà présent)" test "$(docker 
 t "2e passage : aucun secret réaffiché" test "$(grep -c 'affiché une seule fois' out-rerun.txt)" = 0
 t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
 t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
+t "2e passage : listener http-proxy non recréé" test "$(listener_count)" = 1
 
 # --- DNS automatique (spec 2026-10-13) : BIND local, mises à jour RFC 2136 signées TSIG ---
 NET=${COMPOSE_PROJECT_NAME}_default
@@ -314,6 +342,17 @@ t "upgrade réel : compte alice présent" test "$(echo '[["x:Account/query",{"fi
 t "upgrade réel : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 t "upgrade réel : image de l'ancienne version supprimée" bash -c '! docker image inspect stalmail-web:$1 >/dev/null 2>&1' _ "$cur"
 cur=90.0.1
+
+# --- upgrade : une installation sans listener PROXY (ancienne version) en reçoit un, relais vérifié après coup ---
+lid=$(echo '[["x:NetworkListener/query",{"filter":{"name":"http-proxy"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
+echo "[[\"x:NetworkListener/set\",{\"destroy\":[\"$lid\"]},\"d\"]]" | api >/dev/null
+docker compose -p "$COMPOSE_PROJECT_NAME" restart stalwart >/dev/null 2>&1
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; wait_http "$API_URL/.well-known/jmap"' >/dev/null
+t "upgrade sans listener : relais cassé avant (502)" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/.well-known/jmap)" = 502
+if ./install.sh upgrade 90.0.1 >out-upgrade-listener.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-listener.txt; fi
+t "upgrade sans listener : réussi" test "$rc" = 0
+t "upgrade sans listener : listener recréé" test "$(listener_count)" = 1
+t "upgrade sans listener : relais rétabli" bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost/.well-known/jmap)"
 
 # --- upgrade vers une image introuvable : échec au pull, avant toute sauvegarde ni modification ---
 prev=$(git rev-parse HEAD)
