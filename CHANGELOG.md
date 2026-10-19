@@ -5,6 +5,8 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-10-19
+
 ### Corrigé
 - `./install.sh dns` / `./install.sh` : la recréation du webmail n'affiche plus la progression brute de Docker (seulement en cas d'échec).
 
