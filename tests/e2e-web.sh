@@ -6,8 +6,14 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=stalmail-webe2e
 export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
+# Fausse commande crontab : les tests ne doivent jamais toucher la crontab réelle de l'utilisateur.
+CRON_DIR=$(mktemp -d)
+# shellcheck disable=SC2016 # script écrit tel quel
+printf '#!/usr/bin/env bash\nf=%s/crontab.txt\nif [[ ${1:-} == -l ]]; then cat "$f" 2>/dev/null || { echo "no crontab for test" >&2; exit 1; }; else cat >"$f"; fi\n' "$CRON_DIR" >"$CRON_DIR/crontab"
+chmod +x "$CRON_DIR/crontab"
+export STALMAIL_CRONTAB=$CRON_DIR/crontab
 TOTP_SECRET=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ # 160 bits : Stalwart refuse les secrets < 128 bits
-cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; rm -rf "$W"; }
+cleanup() { (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; rm -rf "$W" "$CRON_DIR"; }
 trap cleanup EXIT
 
 cp -a "$ROOT/." "$W/"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
-# Usage : ./install.sh [install|status|dns|mta-sts <enforce|testing>|backup|upgrade <version>]
+# Usage : ./install.sh [install|status|dns|mta-sts <enforce|testing>|bans|backup|upgrade <version>]
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
@@ -634,6 +634,7 @@ cmd_status() {
   info ""
   dns_status
   services_status
+  bans_status
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
 }
 
@@ -1101,6 +1102,75 @@ services_status() {
   services_report 443 "$mode" "${MTA_STS:-off}" "$mpts" "${AUTOCONFIG:-off}" "$apts" "$pol" "$ids" "$idp"
 }
 
+# ---------- Bannissements (0.3.4) ----------
+# Stalwart v0.16.24 garde en mémoire un bannissement expiré : une IP qui récidive n'y est plus bloquée (le nouveau
+# bannissement ne remplace pas l'entrée périmée) jusqu'au prochain rechargement. ./install.sh bans recharge la liste ;
+# la crontab de l'utilisateur le lance toutes les 5 minutes.
+cron_ensure() {
+  local cmd=${STALMAIL_CRONTAB:-crontab} cur l q
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    warn "commande crontab introuvable : le rechargement des bannissements n'est pas programmé (installez cron, par exemple « sudo apt install cron », puis relancez ./install.sh)"
+    return 0
+  fi
+  # « crontab -l » échoue aussi quand l'utilisateur n'en a pas encore : seul ce cas part d'une crontab vide.
+  # Tout autre échec (droits, démon) laisserait réécrire la crontab sans ses lignes : on n'y touche pas.
+  if ! cur=$("$cmd" -l 2>"$WORKDIR/crontab.err"); then
+    if ! grep -qi "no crontab" "$WORKDIR/crontab.err"; then
+      warn "crontab illisible ($(head -n 1 "$WORKDIR/crontab.err")) : le rechargement des bannissements n'est pas programmé"
+      return 0
+    fi
+    cur=""
+  fi
+  while IFS= read -r l; do [[ $l != *"# stalmail-bans $STALMAIL_DIR" ]] || return 0; done <<<"$cur"
+  q="'${STALMAIL_DIR//\'/\'\\\'\'}'"
+  q=${q//%/\\%} # % est un saut de ligne pour cron
+  { [[ -z $cur ]] || printf '%s\n' "$cur"
+    printf '*/5 * * * * cd %s && PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./install.sh bans >/dev/null 2>&1 # stalmail-bans %s\n' \
+      "$q" "$STALMAIL_DIR"; } | "$cmd" - \
+    || { warn "crontab non modifiable : le rechargement des bannissements n'est pas programmé"; return 0; }
+  info "Rechargement des bannissements programmé (crontab, toutes les 5 minutes)."
+}
+
+# Adresses bannies au moins deux fois (stdin : liste x:BlockedIp), de la plus fréquente à la moins fréquente.
+recidivists() { jq -r 'group_by(.address) | map(select(length > 1) | {a: .[0].address, n: length}) | sort_by(-.n) | .[] | "\(.a) (\(.n))"'; }
+
+BANS_STATE=.bans-state
+cmd_bans() {
+  local tmp
+  exec 9>"$STALMAIL_DIR/.bans.lock"
+  if command -v flock >/dev/null 2>&1; then flock -n 9 || exit 0; fi # un passage précédent tourne encore
+  load_env
+  API_AUTH=$STALWART_ADMIN
+  tmp=$(mktemp -p "$STALMAIL_DIR" .bans-state.XXXXXX)
+  chmod 600 "$tmp"
+  if jq -cn '[["x:Action/set", {create: {r: {"@type": "ReloadBlockedIps"}}}, "r"]]' | stalwart_api 2>/dev/null \
+    | jq -e '.methodResponses[0][1].created.r' >/dev/null 2>&1; then
+    printf 'ok %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+    mv -f "$tmp" "$STALMAIL_DIR/$BANS_STATE"
+  else
+    printf 'erreur %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+    mv -f "$tmp" "$STALMAIL_DIR/$BANS_STATE"
+    die "rechargement des bannissements impossible (Stalwart injoignable ?)"
+  fi
+}
+
+bans_status() {
+  local kind when age resp now
+  if [[ ! -f $STALMAIL_DIR/$BANS_STATE ]]; then
+    warn "bannissements : jamais rechargés (crontab ?) : relancez ./install.sh"
+  else
+    read -r kind when <"$STALMAIL_DIR/$BANS_STATE" || true
+    if ! age=$(date -u -d "${when:-x}" +%s 2>/dev/null); then warn "bannissements : état illisible ($STALMAIL_DIR/$BANS_STATE) : relancez ./install.sh bans"
+    elif age=$(( ($(date -u +%s) - age) / 60 )); [[ $kind != ok ]]; then warn "bannissements : dernier rechargement en échec ($when)"
+    elif ((age > 15)); then warn "bannissements : dernier rechargement il y a $age min (la crontab tourne-t-elle ?)"
+    else info "Bannissements : rechargés il y a $age min"; fi
+  fi
+  resp=$(jq -cn '[["x:BlockedIp/get", {ids: null}, "b"]]' | stalwart_api 2>/dev/null) || return 0
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  info "Adresses bannies en ce moment : $(jq --arg n "$now" '[.methodResponses[0][1].list[] | select(.expiresAt == null or .expiresAt > $n)] | length' <<<"$resp")"
+  jq -c '.methodResponses[0][1].list' <<<"$resp" | recidivists | head -n 5 | sed 's/^/  bannie plusieurs fois : /' || true
+}
+
 # ---------- Sauvegarde, restauration, mise à jour ----------
 
 ALPINE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
@@ -1235,6 +1305,7 @@ cmd_upgrade() {
     && API_AUTH=$STALWART_ADMIN stalwart_hardening && relay_ok; then
     trap - INT TERM
     [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
+    cron_ensure
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else
     rollback_upgrade
@@ -1253,6 +1324,7 @@ cmd_install() {
   load_env
   provision
   services_sync
+  cron_ensure
   print_dns
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
   print_summary
@@ -1267,10 +1339,11 @@ main() {
     install) cmd_install ;;
     status) cmd_status ;;
     dns) cmd_dns ;;
+    bans) cmd_bans ;;
     mta-sts) shift; cmd_mta_sts "$@" ;;
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
-    *) die "usage : $0 [install|status|dns|mta-sts <enforce|testing>|backup|upgrade <version>]" ;;
+    *) die "usage : $0 [install|status|dns|mta-sts <enforce|testing>|bans|backup|upgrade <version>]" ;;
   esac
 }
 

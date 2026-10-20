@@ -8,3 +8,6 @@ spikes/out/
 spikes/acme/ca-bundle.crt
 .bootstrap-response.json
 .env.*
+.bans-state
+.bans-state.*
+.bans.lock

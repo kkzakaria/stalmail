@@ -10,7 +10,12 @@ TMPDIR=$(mktemp -d); export TMPDIR # privé : permet de vérifier qu'aucun fichi
 W=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=stalmail-e2e
 export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test ADMIN_NAME="Alice Martin" STALMAIL_ASSUME_YES=1
-cleanup() { docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null 2>&1 || true; (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR"; }
+# Fausse commande crontab : les tests ne doivent jamais toucher la crontab réelle de l'utilisateur.
+CRON_DIR=$(mktemp -d)
+printf '#!/usr/bin/env bash\nf=%s/crontab.txt\nif [[ ${1:-} == -l ]]; then cat "$f" 2>/dev/null || { echo "no crontab for test" >&2; exit 1; }; else cat >"$f"; fi\n' "$CRON_DIR" >"$CRON_DIR/crontab"
+chmod +x "$CRON_DIR/crontab"
+export STALMAIL_CRONTAB=$CRON_DIR/crontab
+cleanup() { docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null 2>&1 || true; (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR" "$CRON_DIR"; docker rm -f stalmail-e2e-probe >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 cp -a "$ROOT/." "$W/"
@@ -103,6 +108,30 @@ t "F1 : les autres clients restent servis" bash -c 'grep -qi "^location: /jmap/s
 ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodResponses[0][1].list[].id]')
 echo "[[\"x:BlockedIp/set\",{\"destroy\":$ids},\"d\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadBlockedIps\"}}},\"r\"]]" | api >/dev/null
 
+# --- 0.3.4 : rechargement périodique des bannissements, crontab ---
+t "crontab : rechargement des bannissements programmé" test "$(grep -c 'stalmail-bans' "$CRON_DIR/crontab.txt")" = 1
+# Aucune adresse exemptée : sur un hôte où Docker relaie en espace utilisateur, la passerelle porte tout le trafic externe.
+t "aucune exemption de bannissement posée par stalmail" test "$(echo '[["x:AllowedIp/get",{"ids":null},"a"]]' | api | jq '.methodResponses[0][1].list | length')" = 0
+run out-bans.txt ./install.sh bans
+t "bans : rechargement réussi" grep -q '^ok ' .bans-state
+t "bans : fichier d'état en 0600" test "$(stat -c %a .bans-state)" = 600
+# Bug Stalwart contourné : après expiration d'un ban, une IP qui récidive n'est rebloquée qu'après un rechargement.
+setban() { echo "[[\"x:Security/set\",{\"update\":{\"singleton\":{\"scanBanPeriod\":$1}}},\"s\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadSettings\"}}},\"r\"]]" | api >/dev/null; }
+setban 10000
+docker run -d --name stalmail-e2e-probe --network "${COMPOSE_PROJECT_NAME}_default" --entrypoint sleep "$STALWART_IMG" 600 >/dev/null
+probe() { docker exec stalmail-e2e-probe curl -sk --max-time 5 -o /dev/null -w '%{http_code}' --resolve "localhost:443:$CADDY_IP" "https://localhost$1"; }
+probe /jmap/x.php >/dev/null
+t "récidive : 1er ban appliqué" test "$(probe /.well-known/jmap)" != 307
+sleep 15
+t "récidive : ban expiré, sonde de nouveau servie" test "$(probe /.well-known/jmap)" = 307
+run out-bans2.txt ./install.sh bans
+probe /jmap/y.php >/dev/null
+t "récidive : 2e ban appliqué après rechargement" test "$(probe /.well-known/jmap)" != 307
+setban 86400000
+docker rm -f stalmail-e2e-probe >/dev/null
+ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodResponses[0][1].list[].id]')
+echo "[[\"x:BlockedIp/set\",{\"destroy\":$ids},\"d\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadBlockedIps\"}}},\"r\"]]" | api >/dev/null
+
 # --- Idempotence (Review Focus) ---
 started=$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalwart)")
 run out-rerun.txt ./install.sh
@@ -111,6 +140,7 @@ t "2e passage : aucun secret réaffiché" test "$(grep -c 'affiché une seule fo
 t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
 t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
 t "2e passage : listener http-proxy non recréé" test "$(listener_count)" = 1
+t "2e passage : crontab sans doublon" test "$(grep -c 'stalmail-bans' "$CRON_DIR/crontab.txt")" = 1
 
 # --- DNS automatique (spec 2026-10-13) : BIND local, mises à jour RFC 2136 signées TSIG ---
 NET=${COMPOSE_PROJECT_NAME}_default
