@@ -5,6 +5,8 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-10-20
+
 ### Sécurité
 - Bannissements : contournement d'un bug de Stalwart v0.16 ([stalwart#3326](https://github.com/stalwartlabs/stalwart/issues/3326)) qui laissait passer une adresse récidiviste une fois son premier bannissement expiré. `./install.sh bans` recharge la liste des bannissements ; `./install.sh` le programme toutes les 5 minutes dans la crontab de l'utilisateur (sans sudo).
 - `./install.sh status` : dernier rechargement des bannissements, adresses bannies en ce moment et adresses bannies plusieurs fois.
