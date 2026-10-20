@@ -1148,7 +1148,7 @@ restore_backup() {
 # Le webmail atteint-il Stalwart à travers Caddy (listener PROXY) ? /.well-known/jmap y répond 307.
 relay_ok() {
   local c
-  c=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$MAIL_HOSTNAME:$WEBMAIL_PORT:127.0.0.1" \
+  c=$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' --resolve "$MAIL_HOSTNAME:$WEBMAIL_PORT:127.0.0.1" \
     "https://$MAIL_HOSTNAME:$WEBMAIL_PORT/.well-known/jmap")
   [[ $c == 307 ]] || { warn "santé : le webmail n'atteint pas Stalwart (HTTP $c)"; return 1; }
 }
