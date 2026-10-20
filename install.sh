@@ -408,27 +408,7 @@ ban_periods_ensure() {
   return 2
 }
 
-# Exemption de la passerelle Docker : l'API d'install.sh (127.0.0.1:18080) y arrive sous son adresse, qu'un
-# bannissement couperait (administration, mises à jour, rechargement des bannissements). Tenue à jour si le réseau change.
-# Renvoie 0 : à jour ; 2 : modifié (ReloadSettings nécessaire) ; 1 : échec.
-GATEWAY_REASON="stalmail : passerelle Docker (API d'install.sh)"
-gateway_allow_ensure() {
-  local gw resp stale have
-  gw=$(docker network inspect "${PROJECT}_default" -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null) || return 1
-  [[ -n $gw ]] || return 1
-  resp=$(jq -cn '[["x:AllowedIp/get", {ids: null}, "a"]]' | stalwart_api) || return 1
-  # Entrées posées par stalmail : périmées (autre adresse) supprimées, la bonne créée si absente.
-  stale=$(jq -c --arg r "$GATEWAY_REASON" --arg g "$gw" '[.methodResponses[0][1].list[] | select(.reason == $r and .address != $g) | .id]' <<<"$resp")
-  have=$(jq --arg r "$GATEWAY_REASON" --arg g "$gw" 'any(.methodResponses[0][1].list[]; .reason == $r and .address == $g)' <<<"$resp")
-  if [[ $stale == '[]' && $have == true ]]; then return 0; fi
-  jq -cn --argjson d "$stale" --arg g "$gw" --arg r "$GATEWAY_REASON" --argjson h "$have" \
-    '[["x:AllowedIp/set", {destroy: $d} + (if $h then {} else {create: {g: {address: $g, reason: $r}}} end), "s"]]' \
-    | stalwart_api >/dev/null || return 1
-  info "  Passerelle Docker $gw : jamais bannie" >&2
-  return 2
-}
-
-# Listener PROXY, durée des bans et passerelle exemptée, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
+# Listener PROXY et durée des bans, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
   local restart=${1:-0} rc reload=0
@@ -437,9 +417,6 @@ stalwart_hardening() {
   if ((rc == 2)); then restart=1; fi
   rc=0; ban_periods_ensure || rc=$?
   if ((rc == 1)); then warn "réglage impossible : durée des bannissements"; return 1; fi
-  if ((rc == 2)); then reload=1; fi
-  rc=0; gateway_allow_ensure || rc=$?
-  if ((rc == 1)); then warn "exemption de la passerelle Docker impossible"; return 1; fi
   if ((rc == 2)); then reload=1; fi
   if ((restart)); then
     { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || { warn "Stalwart ne redémarre pas"; return 1; }
@@ -1139,7 +1116,8 @@ cron_ensure() {
   while IFS= read -r l; do [[ $l != *"# stalmail-bans $STALMAIL_DIR" ]] || return 0; done <<<"$cur"
   q="'${STALMAIL_DIR//\'/\'\\\'\'}'"
   { [[ -z $cur ]] || printf '%s\n' "$cur"
-    printf '*/5 * * * * cd %s && ./install.sh bans >/dev/null 2>&1 # stalmail-bans %s\n' "$q" "$STALMAIL_DIR"; } | "$cmd" - \
+    printf '*/5 * * * * cd %s && PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./install.sh bans >/dev/null 2>&1 # stalmail-bans %s\n' \
+      "$q" "$STALMAIL_DIR"; } | "$cmd" - \
     || { warn "crontab non modifiable : le rechargement des bannissements n'est pas programmé"; return 0; }
   info "Rechargement des bannissements programmé (crontab, toutes les 5 minutes)."
 }
@@ -1172,9 +1150,9 @@ bans_status() {
   if [[ ! -f $STALMAIL_DIR/$BANS_STATE ]]; then
     warn "bannissements : jamais rechargés (crontab ?) : relancez ./install.sh"
   else
-    read -r kind when <"$STALMAIL_DIR/$BANS_STATE"
-    age=$(( ($(date -u +%s) - $(date -u -d "$when" +%s)) / 60 ))
-    if [[ $kind != ok ]]; then warn "bannissements : dernier rechargement en échec ($when)"
+    read -r kind when <"$STALMAIL_DIR/$BANS_STATE" || true
+    if ! age=$(date -u -d "${when:-x}" +%s 2>/dev/null); then warn "bannissements : état illisible ($STALMAIL_DIR/$BANS_STATE) : relancez ./install.sh bans"
+    elif age=$(( ($(date -u +%s) - age) / 60 )); [[ $kind != ok ]]; then warn "bannissements : dernier rechargement en échec ($when)"
     elif ((age > 15)); then warn "bannissements : dernier rechargement il y a $age min (la crontab tourne-t-elle ?)"
     else info "Bannissements : rechargés il y a $age min"; fi
   fi

@@ -479,7 +479,7 @@ cron_lines() { grep -c "stalmail-bans" "$ct"; }
 t "cron_ensure : ligne ajoutée" eq "$(cron_lines)" 1
 (STALMAIL_DIR='/srv/mail x' STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
 t "cron_ensure : pas de doublon" eq "$(cron_lines)" 1
-t "cron_ensure : chemin avec espace protégé, toutes les 5 min" grep -qF "*/5 * * * * cd '/srv/mail x' && ./install.sh bans" "$ct"
+t "cron_ensure : chemin avec espace protégé, toutes les 5 min" grep -qF "*/5 * * * * cd '/srv/mail x' && PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./install.sh bans" "$ct"
 printf '0 3 * * * echo autre\n' >"$ct"
 (STALMAIL_DIR=/srv/y STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
 t "cron_ensure : lignes existantes conservées" grep -q "echo autre" "$ct"
@@ -488,6 +488,11 @@ out=$( (STALMAIL_DIR=/srv/z STALMAIL_CRONTAB=/nonexistent/crontab cron_ensure; e
 t "cron_ensure : crontab absente → pas d'arrêt" grep -q "rc=0" <<<"$out"
 t "cron_ensure : crontab absente → avertissement" grep -q "Attention : .*crontab" <<<"$out"
 rm -f "$ct"
+sd=$(mktemp -d); printf 'pas une date\n' >"$sd/.bans-state"
+out=$( (STALMAIL_DIR=$sd; stalwart_api() { return 1; }; bans_status; echo "rc=$?") 2>&1)
+t "bans_status : état corrompu → avertissement, pas d'arrêt" grep -q "rc=0" <<<"$out"
+t "bans_status : état corrompu signalé" grep -q "Attention : bannissements" <<<"$out"
+rm -rf "$sd"
 t "recidivists : adresses bannies au moins deux fois" eq "$(recidivists <<<'[{"address":"1.2.3.4"},{"address":"5.6.7.8"},{"address":"1.2.3.4"},{"address":"9.9.9.9"},{"address":"9.9.9.9"},{"address":"9.9.9.9"}]')" $'9.9.9.9 (3)\n1.2.3.4 (2)'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

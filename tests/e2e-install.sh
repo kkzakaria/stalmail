@@ -110,9 +110,8 @@ echo "[[\"x:BlockedIp/set\",{\"destroy\":$ids},\"d\"],[\"x:Action/set\",{\"creat
 
 # --- 0.3.4 : rechargement périodique des bannissements, crontab, passerelle Docker exemptée ---
 t "crontab : rechargement des bannissements programmé" test "$(grep -c 'stalmail-bans' "$CRON_DIR/crontab.txt")" = 1
-GW=$(docker network inspect "${COMPOSE_PROJECT_NAME}_default" -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
-allowed() { echo '[["x:AllowedIp/get",{"ids":null},"a"]]' | api | jq -r '.methodResponses[0][1].list[].address'; }
-t "passerelle Docker exemptée de bannissement (API d'install.sh)" bash -c 'grep -qxF "$1" <<<"$2"' _ "$GW" "$(allowed)"
+# Aucune adresse exemptée : sur un hôte où Docker relaie en espace utilisateur, la passerelle porte tout le trafic externe.
+t "aucune exemption de bannissement posée par stalmail" test "$(echo '[["x:AllowedIp/get",{"ids":null},"a"]]' | api | jq '.methodResponses[0][1].list | length')" = 0
 run out-bans.txt ./install.sh bans
 t "bans : rechargement réussi" grep -q '^ok ' .bans-state
 t "bans : fichier d'état en 0600" test "$(stat -c %a .bans-state)" = 600
