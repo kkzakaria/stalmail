@@ -387,7 +387,7 @@ proxy_listener_ensure() {
   ((n == 0)) || return 0
   jq -cn '[["x:NetworkListener/set", {create: {l: {name: "http-proxy", bind: {"[::]:8081": true},
       protocol: "http", useTls: false, tlsImplicit: false,
-      overrideProxyTrustedNetworks: {"10.0.0.0/8": true, "172.16.0.0/12": true, "192.168.0.0/16": true}}}}, "s"]]' \
+      overrideProxyTrustedNetworks: {"10.0.0.0/8": true, "172.16.0.0/12": true, "192.168.0.0/16": true, "fd00::/8": true}}}}, "s"]]' \
     | stalwart_api | jq -e '.methodResponses[0][1].created.l' >/dev/null || return 1
   info "  Listener http-proxy (8081, protocole PROXY) : créé" >&2
   return 2
@@ -398,12 +398,13 @@ proxy_listener_ensure() {
 ban_periods_ensure() {
   local upd
   upd=$(jq -cn '[["x:Security/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
-    | jq -c '.methodResponses[0][1].list[0] | {authBanPeriod, scanBanPeriod} | with_entries(select(.value == null) | .value = 86400000)') \
+    | jq -c '.methodResponses[0][1].list[0] | {authBanPeriod, scanBanPeriod, abuseBanPeriod, loiterBanPeriod}
+      | with_entries(select(.value == null) | .value = 86400000)') \
     || return 1
   [[ $upd != '{}' ]] || return 0
   jq -cn --argjson u "$upd" '[["x:Security/set", {update: {singleton: $u}}, "s"]]' | stalwart_api \
     | jq -e '.methodResponses[0][1].updated | has("singleton")' >/dev/null || return 1
-  info "  Bannissements : une journée (échecs d'authentification, scans)" >&2
+  info "  Bannissements : une journée (au lieu de permanents)" >&2
   return 2
 }
 
@@ -556,6 +557,12 @@ resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { pri
 resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
 
 # TXT par DNS-over-HTTPS (curl seul ; dig absent des images minimales). Morceaux "…" "…" recollés.
+# AAAA par DNS-over-HTTPS : stalmail n'écoute qu'en IPv4, un AAAA sur le nom d'hôte enverrait les clients IPv6 dans le vide.
+resolve_aaaa() {
+  curl -fsS --max-time 5 "https://dns.google/resolve?name=$1&type=AAAA" 2>/dev/null \
+    | jq -r '.Answer[]? | select(.type == 28) | .data' 2>/dev/null || true
+}
+
 resolve_txt() {
   local resp
   resp=$(curl -fsS --max-time 5 "https://dns.google/resolve?name=$1&type=TXT" 2>/dev/null) || return 1 # injoignable ≠ absent
@@ -579,13 +586,15 @@ dkim_dns_report() {
 is_tty() { [[ -t 0 ]]; }
 
 deliverability() {
-  local mode=${1:-interactive} ip port25 ptr="" k keys
+  local mode=${1:-interactive} ip port25 ptr="" k keys aaaa
   ip=${PUBLIC_IP:-$(public_ip)}
   port25=$(probe_port25)
   [[ -z $ip ]] || ptr=$(resolve_ptr "$ip")
   info ""
   info "Diagnostic de délivrabilité :"
   deliverability_report "$port25" "$ip" "$(resolve_a "$MAIL_HOSTNAME")" "$ptr" "$MAIL_HOSTNAME"
+  aaaa=$(resolve_aaaa "$MAIL_HOSTNAME")
+  [[ -z $aaaa ]] || warn "$MAIL_HOSTNAME a une adresse IPv6 publiée (AAAA ${aaaa//$'\n'/, }) alors que stalmail n'écoute qu'en IPv4 : supprimez cet enregistrement chez votre fournisseur DNS."
   API_AUTH=${STALWART_ADMIN:-}
   if keys=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["selector", "stage", "publicKey"]}, "g"]]' | stalwart_api 2>/dev/null \
     | jq -r '.methodResponses[0][1].list[] | select(.stage == "active") | "\(.selector)\t\(.publicKey)"' 2>/dev/null); then

@@ -49,6 +49,8 @@ t "HTTP → HTTPS avec le port 8444" \
   test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/boite?x=1)" = "308 https://localhost:8444/boite?x=1"
 t "API Stalwart sur 127.0.0.1:18081 seulement" \
   bash -c 'docker port '"$P"'-stalwart-1 8080/tcp | grep -qx "127.0.0.1:18081"'
+t "IPv4 seulement : aucun port publié sur [::] (sinon Stalwart verrait la passerelle Docker pour tout client IPv6)" \
+  bash -c '! docker port '"$P"'-stalwart-1 | grep -q "\[::\]" && ! docker port '"$P"'-stalmail-web-1 | grep -q "\[::\]"'
 t "port 8080 de Stalwart non publié publiquement" \
   bash -c '! docker port '"$P"'-stalwart-1 8080/tcp | grep -q "0.0.0.0"'
 t "pas d'en-tête Server sur la SPA" \

@@ -82,6 +82,9 @@ hdr() { curl -sk -D - -o /dev/null "$@" | tr -d '\r'; }
 t "F1 : listener http-proxy créé" test "$(listener_count)" = 1
 t "F1 : ban d'authentification d'une journée" test "$(security authBanPeriod)" = 86400000
 t "F1 : ban de scan d'une journée" test "$(security scanBanPeriod)" = 86400000
+t "F1 : ban d'abus d'une journée" test "$(security abuseBanPeriod)" = 86400000
+t "F1 : ban de connexions traînantes d'une journée" test "$(security loiterBanPeriod)" = 86400000
+t "F1 : listener http-proxy fait aussi confiance au réseau IPv6 interne (fd00::/8)" test "$(echo '[["x:NetworkListener/query",{"filter":{"name":"http-proxy"}},"q"],["x:NetworkListener/get",{"#ids":{"resultOf":"q","name":"x:NetworkListener/query","path":"/ids"}},"g"]]' | api | jq -r '.methodResponses[1][1].list[0].overrideProxyTrustedNetworks["fd00::/8"]')" = true
 t "relais : /.well-known/jmap → /jmap/session" bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost/.well-known/jmap)"
 t "relais : /api/auth servi par Stalwart" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{}" https://localhost/api/auth); [[ $c != 200 && $c != 502 ]]'
 t "relais : oauth-* (métadonnées JSON)" bash -c 'curl -sk https://localhost/.well-known/oauth-authorization-server | jq -e ".token_endpoint" >/dev/null'
