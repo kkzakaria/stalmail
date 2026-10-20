@@ -9,6 +9,7 @@ Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, I
 - Ports ouverts : 25, 80, 443, 465, 993, 4190 et 8443 (administration, à réserver à votre IP ou à un VPN).
 - Le reverse DNS (PTR) de l'IP réglé sur le nom d'hôte, chez votre hébergeur.
 - Le port 25 **sortant** ouvert. Beaucoup d'hébergeurs (OVH, Hetzner, Scaleway…) et tous les FAI résidentiels le bloquent : `install.sh` le détecte et propose un relais SMTP.
+- **IPv4 seulement** : stalmail n'écoute pas en IPv6. Ne publiez pas d'enregistrement AAAA pour le nom d'hôte (`./install.sh status` le signale).
 
 ## Installation
 
@@ -67,11 +68,14 @@ Stalwart peut publier lui-même les enregistrements DKIM, SRV, SPF et DMARC chez
 - Exige le webmail sur le port 443. Enregistrements : CNAME `mta-sts`, `autoconfig`, `autodiscover` vers le nom d'hôte, TXT `_mta-sts` et `_smtp._tls` (affichés par `./install.sh`, publiés par `./install.sh dns`). Chaque nom n'est activé (certificat Let's Encrypt) qu'une fois qu'il désigne ce serveur : en DNS manuel, relancez `./install.sh` après les avoir créés.
 - Un nom déjà utilisé par autre chose n'est pas touché par `./install.sh dns`.
 - `./install.sh mta-sts enforce` vérifie d'abord la politique servie et le certificat SMTP du port 25 : un certificat invalide en enforce bloquerait le courrier entrant.
-- Ces noms sont publics et relayés à Stalwart par Caddy : Stalwart voit toutes ces requêtes anonymes (comme la connexion au webmail) venir de la même adresse et les limite à 100 par minute au total (réglage HTTP `rateLimitAnonymous` de Stalwart, modifiable dans son administration). Un afflux de requêtes peut donc ralentir brièvement les connexions au webmail ; sans conséquence pour le courrier ni pour MTA-STS, que les expéditeurs gardent en cache 7 jours.
 
 ### Espace compte des utilisateurs
 
 Mot de passe et validation en deux étapes se gèrent dans l'espace compte de Stalwart, sur le port d'administration (`https://<nom d'hôte>:8443/account/`) ; le webmail y renvoie depuis Réglages → Confidentialité. Si ce port est réservé à votre IP, c'est vous qui changez les mots de passe depuis l'administration.
+
+### Protection contre les abus
+
+Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de passe ou cherche des failles connues (par exemple des URL en `.php`), et limite les requêtes anonymes à 100 par minute et par adresse. Caddy lui transmet la vraie adresse de chaque visiteur (protocole PROXY sur un accès interne au réseau Docker, port 8081), si bien qu'un attaquant n'est banni que lui-même : le webmail reste servi aux autres. Les bannissements durent une journée (réglage `authBanPeriod`/`scanBanPeriod` de Stalwart, une durée déjà choisie dans l'administration est conservée ; « permanent » ne se distingue pas du réglage par défaut et devient une journée). Pour lever un bannissement : administration de Stalwart, adresses bloquées.
 
 ### Corbeille et Indésirables
 

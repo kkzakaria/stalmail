@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016  # les $1/$c des bash -c sont volontairement évalués par le sous-shell
 # Test de la pile compose sans install.sh : routage Caddy, en-têtes, redirections, port non standard.
+# Les relais vers Stalwart passent par son listener PROXY, créé par install.sh : ils sont testés dans e2e-install.sh.
 # Détruit le projet compose « stalmail-stack ».
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,10 +39,6 @@ t "index.html en no-cache (route profonde)" bash -c 'grep -qi "^cache-control: n
 asset=$(curl -sk https://localhost:8444/ | grep -oE '/assets/[^"]+\.js' | head -n 1)
 t "assets Vite en immutable" bash -c 'grep -qi "^cache-control: public, max-age=31536000, immutable" <<<"$1"' _ "$(hdr "https://localhost:8444$asset")"
 t "SPA : bundle JavaScript référencé" test -n "$asset"
-t "/.well-known/jmap relayé à Stalwart (307 vers /jmap/session)" \
-  bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/jmap)"
-t "/api/auth relayé à Stalwart (pas le fallback SPA)" \
-  bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{}" https://localhost:8444/api/auth); [[ $c != 200 ]]'
 t "/config.json : adresse de l'espace compte (port d'administration)" \
   test "$(curl -sk https://localhost:8444/config.json | jq -r .accountUrl)" = "https://localhost:8445/account/"
 t "PWA : manifeste servi en JSON de manifeste, sans cache" \
@@ -50,22 +47,23 @@ t "PWA : icônes du manifeste servies" \
   bash -c 'icons=$(curl -sk https://localhost:8444/manifest.webmanifest | jq -r ".icons[].src"); [[ -n $icons ]] || exit 1; for i in $icons; do [[ $(curl -sk -o /dev/null -w "%{http_code}" "https://localhost:8444$i") == 200 ]] || exit 1; done'
 t "HTTP → HTTPS avec le port 8444" \
   test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/boite?x=1)" = "308 https://localhost:8444/boite?x=1"
-t "challenge ACME relayé à Stalwart (pas de redirection)" \
-  bash -c 'c=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/.well-known/acme-challenge/test); [[ $c != 308 ]]'
 t "API Stalwart sur 127.0.0.1:18081 seulement" \
   bash -c 'docker port '"$P"'-stalwart-1 8080/tcp | grep -qx "127.0.0.1:18081"'
+t "IPv4 seulement : aucun port publié sur [::] (sinon Stalwart verrait la passerelle Docker pour tout client IPv6)" \
+  bash -c '! docker port '"$P"'-stalwart-1 | grep -q "\[::\]" && ! docker port '"$P"'-stalmail-web-1 | grep -q "\[::\]"'
 t "port 8080 de Stalwart non publié publiquement" \
   bash -c '! docker port '"$P"'-stalwart-1 8080/tcp | grep -q "0.0.0.0"'
-t "oauth-* relayé à Stalwart (métadonnées JSON)" \
-  bash -c 'curl -sk https://localhost:8444/.well-known/oauth-authorization-server | jq -e ".token_endpoint" >/dev/null'
-t "pas de CSP sur une réponse relayée" \
-  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^content-security-policy:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
-t "pas d'en-tête Server sur une réponse relayée" \
-  bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/.well-known/oauth-authorization-server)"
 t "pas d'en-tête Server sur la SPA" \
   bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
 t "HTTP→HTTPS : status et pas d'en-tête Server" \
   bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^server:" <<<"$1"' _ "$(hdr http://localhost/boite)"
+
+# Audit F2 : HSTS sur l'origine du webmail (page, relais Stalwart, DAV), sinon la redirection HTTP→HTTPS peut être supprimée
+# (relais Stalwart : e2e-install.sh, le listener PROXY étant créé par install.sh)
+# HSTS seulement avec un certificat public : en TLS interne (localhost), il épinglerait localhost un an dans le navigateur.
+t "pas de HSTS en TLS interne" bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^strict-transport-security:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
+t "HSTS en mode certificat public" bash -c 'dc() { docker compose -p "$1" --env-file "$2" "${@:3}"; }; dc "$1" "$2" run --rm --no-deps -e TLS_MODE=auto -e MAIL_DOMAIN=example.test --entrypoint caddy stalmail-web adapt --config /etc/caddy/Caddyfile 2>/dev/null | grep -q "max-age=31536000"' _ "$P" "$ENVF"
+t "HSTS réservé au port 443 (sinon le navigateur viserait :443 au lieu du port du webmail)" bash -c 'dc() { docker compose -p "$1" --env-file "$2" "${@:3}"; }; dc "$1" "$2" run --rm --no-deps -e TLS_MODE=auto -e MAIL_DOMAIN=example.test --entrypoint caddy stalmail-web adapt --config /etc/caddy/Caddyfile 2>/dev/null | jq -e "[.. | objects | select(.handler? == \"headers\" and (.response.set[\"Strict-Transport-Security\"]? != null))] | length > 0" >/dev/null && dc "$1" "$2" run --rm --no-deps -e TLS_MODE=auto -e MAIL_DOMAIN=example.test --entrypoint caddy stalmail-web adapt --config /etc/caddy/Caddyfile 2>/dev/null | grep -q "http.request.local.port"' _ "$P" "$ENVF"
 
 # 0.3 : snippets MTA-STS et autoconfiguration valides dans toutes les combinaisons (Review Focus 5 : clés absentes → off)
 for m in on off; do for a in on off; do

@@ -5,10 +5,25 @@
 }
 
 (tls-auto) {
+	# HSTS sur toute l'origine (page, relais Stalwart, DAV) : le navigateur ne repasse plus par http:// (audit F2).
+	# Certificat public seulement : en TLS interne (localhost), il épinglerait localhost un an dans le navigateur.
+	# Port 443 seulement (port d'écoute, comparé en nombre) : ailleurs, le navigateur viserait :443 au lieu du webmail.
+	@hsts expression {http.request.local.port} == 443
+	header @hsts Strict-Transport-Security "max-age=31536000"
 }
 
 (tls-internal) {
 	tls internal
+}
+
+# Vers le listener PROXY de Stalwart (audit F1) : Stalwart voit l'IP de chaque visiteur, pas celle de Caddy,
+# si bien qu'un scanneur ou une attaque par force brute ne bannit que son auteur. Créé par install.sh.
+(to-stalwart) {
+	reverse_proxy stalwart:8081 {
+		transport http {
+			proxy_protocol v2
+		}
+	}
 }
 
 (security-headers) {
@@ -24,7 +39,7 @@ http://{$MAIL_HOSTNAME} {
 	header -Server
 	# Caddy résout ses propres challenges avant ce bloc ; les autres (Stalwart) sont relayés.
 	handle /.well-known/acme-challenge/* {
-		reverse_proxy stalwart:8080
+		import to-stalwart
 	}
 	handle {
 		redir https://{host}:{$WEBMAIL_PORT}{uri} 308
@@ -37,7 +52,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 
 	@stalwart path /.well-known/jmap /.well-known/oauth-* /jmap/* /auth/* /api/*
 	handle @stalwart {
-		reverse_proxy stalwart:8080
+		import to-stalwart
 	}
 
 	# CalDAV/CardDAV (SRV _caldavs/_carddavs vers le port 443) : agendas, contacts, principaux seulement.
@@ -46,7 +61,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 	handle @dav {
 		header Content-Security-Policy "sandbox; default-src 'none'"
 		header X-Content-Type-Options "nosniff"
-		reverse_proxy stalwart:8080
+		import to-stalwart
 	}
 
 	# Configuration lue par le webmail : adresse de l'espace compte Stalwart (mot de passe, 2FA ; spec §7.4).
@@ -82,7 +97,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 		handle /.well-known/mta-sts.txt {
 			header Content-Security-Policy "sandbox; default-src 'none'"
 			header X-Content-Type-Options "nosniff"
-			reverse_proxy stalwart:8080
+			import to-stalwart
 		}
 		respond 404
 	}
@@ -99,7 +114,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 		handle @auto {
 			header Content-Security-Policy "sandbox; default-src 'none'"
 			header X-Content-Type-Options "nosniff"
-			reverse_proxy stalwart:8080
+			import to-stalwart
 		}
 		respond 404
 	}

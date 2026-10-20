@@ -466,5 +466,10 @@ t "services_sync : Docker/image indisponible → avertissement" grep -q "Attenti
 # 0.3.2 : service actif mais nom qui ne désigne plus le serveur
 t "status services : MTA-STS actif, nom parti" has "$(sr 443 testing on 0 off 0 1 42 42)" "Attention : mta-sts.ex.fr ne désigne plus ce serveur"
 t "status services : autoconfiguration active, noms partis" has "$(sr 443 testing off 0 on 0 0 42 "")" "Attention : autoconfig.ex.fr ou autodiscover.ex.fr ne désigne plus ce serveur"
+# 0.3.3 : stalmail n'écoute qu'en IPv4 ; un AAAA restant sur le nom d'hôte est signalé
+# shellcheck disable=SC2317 # faux curl appelé via resolve_aaaa
+t "resolve_aaaa : lit les AAAA" eq "$( (curl() { echo '{"Answer":[{"type":5,"data":"x."},{"type":28,"data":"2a01::1"}]}'; }; resolve_aaaa mail.ex.fr) )" "2a01::1"
+# shellcheck disable=SC2317
+t "resolve_aaaa : aucun" eq "$( (curl() { echo '{"Status":0}'; }; resolve_aaaa mail.ex.fr) )" ""
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

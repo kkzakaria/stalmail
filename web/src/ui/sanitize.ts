@@ -17,7 +17,10 @@ const cidOf = (ref: string) => {
 };
 // L'iframe n'autorise que https: après consentement : http:// et //hôte y sont réécrits.
 const toHttps = (u: string) => u.replace(/^(?:https?:)?\/\//i, 'https://');
-const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
+// Une branche par forme (guillemets doubles, simples, sans guillemets), chacune excluant espaces et délimiteurs :
+// pas de retour arrière quadratique sur `url(` suivi d'espaces (le CSS d'un mail est choisi par l'expéditeur).
+// Les guillemets ne franchissent pas une fin de ligne : `url('…⏎…')` reste non analysé, donc rejeté par css().
+const CSS_URL = /url\(\s*(?:"([^"\n\r\f]*)"|'([^'\n\r\f]*)'|([^\s'"()]+))\s*\)/gi;
 // Éditeur : liste blanche des propriétés de mise en forme, lues par le CSSOM (commentaires et échappements déjà résolus).
 const EDITOR_CSS = /^(?:color|background-color|font(?:-[a-z-]+)?|text-(?:align|decoration(?:-[a-z]+)?|indent|transform)|line-height|letter-spacing|word-spacing|white-space|vertical-align|(?:margin|padding)(?:-(?:top|right|bottom|left))?|border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?|border-radius|border-collapse|list-style-type|width|height|max-width)$/;
 const editorStyle = (st: CSSStyleDeclaration) =>
@@ -37,7 +40,8 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitize
         blocked++;
         return '';
       })
-      .replace(CSS_URL, (m, _q: string, url: string) => {
+      .replace(CSS_URL, (m, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+        const url = dq ?? sq ?? bare ?? '';
         if (/^data:image\//i.test(url)) return m;
         if (/^cid:/i.test(url)) {
           const u = opts.cid(cidOf(url));

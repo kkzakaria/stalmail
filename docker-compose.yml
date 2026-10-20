@@ -19,12 +19,14 @@ services:
       # connexion part vers le webmail). Le webmail n'utilise pas la découverte : /api/auth et
       # /auth/token sont appelés sur sa propre origine, les URL de session JMAP sont réécrites.
       STALWART_PUBLIC_URL: https://${MAIL_HOSTNAME:?MAIL_HOSTNAME manquant dans .env}:${ADMIN_PORT:-8443}
+    # IPv4 seulement (audit F1) : sans IPv6 sur le réseau compose, Docker relaie l'IPv6 en espace utilisateur et
+    # Stalwart verrait tous ces clients sous l'adresse de la passerelle, qu'un seul abus ferait bannir.
     ports:
-      - "25:25"
-      - "465:465"
-      - "993:993"
-      - "4190:4190"
-      - "${ADMIN_PORT:-8443}:443"
+      - "0.0.0.0:25:25"
+      - "0.0.0.0:465:465"
+      - "0.0.0.0:993:993"
+      - "0.0.0.0:4190:4190"
+      - "0.0.0.0:${ADMIN_PORT:-8443}:443"
       # API d'administration pour install.sh : boucle locale uniquement.
       - "127.0.0.1:${STALWART_API_PORT:-18080}:8080"
     volumes:
@@ -56,8 +58,8 @@ services:
       MTA_STS: ${MTA_STS:-off}
       AUTOCONFIG: ${AUTOCONFIG:-off}
     ports:
-      - "80:80"
-      - "${WEBMAIL_PORT:-443}:${WEBMAIL_PORT:-443}"
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:${WEBMAIL_PORT:-443}:${WEBMAIL_PORT:-443}"
     volumes:
       - caddy-data:/data
       - caddy-config:/config
