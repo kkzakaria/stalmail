@@ -9,7 +9,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - Une seule requête anonyme (par exemple `/jmap/x.php`, typique des robots qui cherchent des failles) faisait bannir définitivement par Stalwart l'adresse de Caddy, coupant le webmail, l'agenda, l'autoconfiguration, MTA-STS et le renouvellement du certificat de Stalwart pour tous les utilisateurs. Caddy transmet désormais à Stalwart la vraie adresse de chaque visiteur (protocole PROXY, listener interne `http-proxy` sur le port 8081) : un abuseur n'est banni que lui-même.
 - Bannissements d'une journée au lieu de permanents, pour les quatre motifs de Stalwart (une durée déjà réglée est conservée).
 - **IPv4 seulement** : les ports ne sont plus publiés en IPv6. Docker relayait l'IPv6 en espace utilisateur et Stalwart voyait tous ces clients (et l'API locale d'`install.sh`) sous l'adresse de la passerelle Docker, qu'un seul abus aurait fait bannir. `./install.sh status` signale un AAAA restant sur le nom d'hôte.
-- En-tête HSTS sur le webmail : la redirection HTTP → HTTPS ne peut plus être supprimée par un attaquant sur le réseau.
+- En-tête HSTS sur le webmail (avec un certificat public ; pas en mode `localhost`) : la redirection HTTP → HTTPS ne peut plus être supprimée par un attaquant sur le réseau.
 - Webmail : deux expressions régulières pouvaient figer l'onglet sur un contenu choisi par un expéditeur (le filtre CSS des mails HTML à l'ouverture d'un message, et l'analyse des destinataires en réponse) ; elles sont désormais linéaires.
 - `./install.sh upgrade` crée le listener s'il manque et vérifie, après la mise à jour, que le webmail atteint bien Stalwart (sinon retour arrière).
 

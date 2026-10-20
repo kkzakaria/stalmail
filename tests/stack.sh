@@ -60,7 +60,9 @@ t "HTTP→HTTPS : status et pas d'en-tête Server" \
 
 # Audit F2 : HSTS sur l'origine du webmail (page, relais Stalwart, DAV), sinon la redirection HTTP→HTTPS peut être supprimée
 # (relais Stalwart : e2e-install.sh, le listener PROXY étant créé par install.sh)
-t "HSTS sur la page" bash -c 'grep -qi "^strict-transport-security: max-age=31536000" <<<"$1"' _ "$(hdr https://localhost:8444/)"
+# HSTS seulement avec un certificat public : en TLS interne (localhost), il épinglerait localhost un an dans le navigateur.
+t "pas de HSTS en TLS interne" bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^strict-transport-security:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
+t "HSTS en mode certificat public" bash -c 'dc() { docker compose -p "$1" --env-file "$2" "${@:3}"; }; dc "$1" "$2" run --rm --no-deps -e TLS_MODE=auto -e MAIL_DOMAIN=example.test --entrypoint caddy stalmail-web adapt --config /etc/caddy/Caddyfile 2>/dev/null | grep -q "max-age=31536000"' _ "$P" "$ENVF"
 
 # 0.3 : snippets MTA-STS et autoconfiguration valides dans toutes les combinaisons (Review Focus 5 : clés absentes → off)
 for m in on off; do for a in on off; do

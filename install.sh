@@ -556,13 +556,13 @@ public_ip() { curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true; 
 resolve_a() { { getent ahostsv4 "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $1 }'; }
 resolve_ptr() { { getent hosts "$1" 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'; }
 
-# TXT par DNS-over-HTTPS (curl seul ; dig absent des images minimales). Morceaux "…" "…" recollés.
 # AAAA par DNS-over-HTTPS : stalmail n'écoute qu'en IPv4, un AAAA sur le nom d'hôte enverrait les clients IPv6 dans le vide.
 resolve_aaaa() {
   curl -fsS --max-time 5 "https://dns.google/resolve?name=$1&type=AAAA" 2>/dev/null \
     | jq -r '.Answer[]? | select(.type == 28) | .data' 2>/dev/null || true
 }
 
+# TXT par DNS-over-HTTPS (curl seul ; dig absent des images minimales). Morceaux "…" "…" recollés.
 resolve_txt() {
   local resp
   resp=$(curl -fsS --max-time 5 "https://dns.google/resolve?name=$1&type=TXT" 2>/dev/null) || return 1 # injoignable ≠ absent

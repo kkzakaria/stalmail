@@ -90,14 +90,12 @@ t "relais : /api/auth servi par Stalwart" bash -c 'c=$(curl -sk -o /dev/null -w 
 t "relais : oauth-* (métadonnées JSON)" bash -c 'curl -sk https://localhost/.well-known/oauth-authorization-server | jq -e ".token_endpoint" >/dev/null'
 t "relais : challenge ACME relayé (ni redirection ni 502)" bash -c 'c=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/.well-known/acme-challenge/test); [[ $c != 308 && $c != 502 ]]'
 t "relais : pas de CSP ni d'en-tête Server" bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qiE "^(content-security-policy|server):" <<<"$1"' _ "$(hdr https://localhost/.well-known/oauth-authorization-server)"
-for u in /.well-known/jmap /dav/cal/; do
-  t "HSTS sur le relais $u" bash -c 'grep -qi "^strict-transport-security: max-age=31536000" <<<"$1"' _ "$(hdr "https://localhost$u")"
-done
 # Un client qui scanne est banni seul : Caddy, et donc les autres utilisateurs, continuent d'être servis.
 STALWART_IMG=$(grep -oE 'stalwartlabs/stalwart:[^ ]+' docker-compose.yml | head -n 1)
 CADDY_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalmail-web)")
 PROBE_IP=$(docker run --rm --network "${COMPOSE_PROJECT_NAME}_default" --entrypoint sh "$STALWART_IMG" -c \
   'curl -sk -o /dev/null --resolve "localhost:443:$1" https://localhost/jmap/x.php; hostname -i' _ "$CADDY_IP" | tr -d ' \n')
+t "F1 : adresse de la sonde lue" test -n "$PROBE_IP"
 blocked() { echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -r '.methodResponses[0][1].list[].address'; }
 t "F1 : le client scanneur est banni" bash -c 'grep -qxF "$1" <<<"$2"' _ "$PROBE_IP" "$(blocked)"
 t "F1 : Caddy n'est pas banni" bash -c '! grep -qxF "$1" <<<"$2"' _ "$CADDY_IP" "$(blocked)"
