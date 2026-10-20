@@ -5,6 +5,14 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Sécurité
+- Bannissements : contournement d'un bug de Stalwart v0.16 ([stalwart#3326](https://github.com/stalwartlabs/stalwart/issues/3326)) qui laissait passer une adresse récidiviste une fois son premier bannissement expiré. `./install.sh bans` recharge la liste des bannissements ; `./install.sh` le programme toutes les 5 minutes dans la crontab de l'utilisateur (sans sudo).
+- La passerelle Docker, par laquelle `install.sh` parle à l'API de Stalwart, n'est jamais bannie : un abus ne peut plus couper l'administration ni les mises à jour.
+- `./install.sh status` : dernier rechargement des bannissements, adresses bannies en ce moment et adresses bannies plusieurs fois.
+
+### Migration
+- Après `./install.sh upgrade 0.3.4`, relancez `./install.sh` : il installe l'entrée de crontab et l'exemption de la passerelle (la mise à jour depuis une version antérieure s'exécute avec l'ancien script).
+
 ## [0.3.3] - 2026-10-20
 
 ### Sécurité

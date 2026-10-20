@@ -471,5 +471,23 @@ t "status services : autoconfiguration active, noms partis" has "$(sr 443 testin
 t "resolve_aaaa : lit les AAAA" eq "$( (curl() { echo '{"Answer":[{"type":5,"data":"x."},{"type":28,"data":"2a01::1"}]}'; }; resolve_aaaa mail.ex.fr) )" "2a01::1"
 # shellcheck disable=SC2317
 t "resolve_aaaa : aucun" eq "$( (curl() { echo '{"Status":0}'; }; resolve_aaaa mail.ex.fr) )" ""
+# 0.3.4 : rechargement périodique des bannissements (contourne un bug de Stalwart), crontab idempotente
+ct=$(mktemp); rm -f "$ct"
+fake_crontab() { if [[ $1 == -l ]]; then cat "$ct" 2>/dev/null || return 1; else cat >"$ct"; fi; }
+cron_lines() { grep -c "stalmail-bans" "$ct"; }
+(STALMAIL_DIR='/srv/mail x' STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
+t "cron_ensure : ligne ajoutée" eq "$(cron_lines)" 1
+(STALMAIL_DIR='/srv/mail x' STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
+t "cron_ensure : pas de doublon" eq "$(cron_lines)" 1
+t "cron_ensure : chemin avec espace protégé, toutes les 5 min" grep -qF "*/5 * * * * cd '/srv/mail x' && ./install.sh bans" "$ct"
+printf '0 3 * * * echo autre\n' >"$ct"
+(STALMAIL_DIR=/srv/y STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
+t "cron_ensure : lignes existantes conservées" grep -q "echo autre" "$ct"
+t "cron_ensure : ligne du dossier ajoutée" grep -q "/srv/y" "$ct"
+out=$( (STALMAIL_DIR=/srv/z STALMAIL_CRONTAB=/nonexistent/crontab cron_ensure; echo "rc=$?") 2>&1)
+t "cron_ensure : crontab absente → pas d'arrêt" grep -q "rc=0" <<<"$out"
+t "cron_ensure : crontab absente → avertissement" grep -q "Attention : .*crontab" <<<"$out"
+rm -f "$ct"
+t "recidivists : adresses bannies au moins deux fois" eq "$(recidivists <<<'[{"address":"1.2.3.4"},{"address":"5.6.7.8"},{"address":"1.2.3.4"},{"address":"9.9.9.9"},{"address":"9.9.9.9"},{"address":"9.9.9.9"}]')" $'9.9.9.9 (3)\n1.2.3.4 (2)'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

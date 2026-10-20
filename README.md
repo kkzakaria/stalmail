@@ -77,6 +77,8 @@ Mot de passe et validation en deux étapes se gèrent dans l'espace compte de St
 
 Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de passe ou cherche des failles connues (par exemple des URL en `.php`), et limite les requêtes anonymes à 100 par minute et par adresse. Caddy lui transmet la vraie adresse de chaque visiteur (protocole PROXY sur un accès interne au réseau Docker, port 8081), si bien qu'un attaquant n'est banni que lui-même : le webmail reste servi aux autres. Les bannissements durent une journée (réglage `authBanPeriod`/`scanBanPeriod` de Stalwart, une durée déjà choisie dans l'administration est conservée ; « permanent » ne se distingue pas du réglage par défaut et devient une journée). Pour lever un bannissement : administration de Stalwart, adresses bloquées.
 
+Stalwart v0.16 garde en mémoire un bannissement expiré, si bien qu'une adresse qui récidive n'est plus bloquée ([stalwart#3326](https://github.com/stalwartlabs/stalwart/issues/3326)) : `./install.sh bans`, lancé toutes les 5 minutes par votre crontab (installée par `./install.sh`, sans sudo), recharge la liste pour contourner ce bug. Si la commande `crontab` est absente, installez cron (`sudo apt install cron`) puis relancez `./install.sh`. `./install.sh status` indique le dernier rechargement et les adresses bannies plusieurs fois. La passerelle Docker, par laquelle `install.sh` parle à Stalwart, n'est jamais bannie.
+
 ### Corbeille et Indésirables
 
 Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expungeTrashAfter`, réglable dans l'administration).
