@@ -5,6 +5,8 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-10-20
+
 ### Sécurité
 - Une seule requête anonyme (par exemple `/jmap/x.php`, typique des robots qui cherchent des failles) faisait bannir définitivement par Stalwart l'adresse de Caddy, coupant le webmail, l'agenda, l'autoconfiguration, MTA-STS et le renouvellement du certificat de Stalwart pour tous les utilisateurs. Caddy transmet désormais à Stalwart la vraie adresse de chaque visiteur (protocole PROXY, listener interne `http-proxy` sur le port 8081) : un abuseur n'est banni que lui-même.
 - Bannissements d'une journée au lieu de permanents, pour les quatre motifs de Stalwart (une durée déjà réglée est conservée ; « permanent », indiscernable du défaut, devient une journée).
