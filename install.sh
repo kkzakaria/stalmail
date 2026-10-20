@@ -1103,6 +1103,7 @@ services_status() {
 }
 
 # ---------- Bannissements (0.3.4) ----------
+# Signalé en amont : stalwart#3326 et https://support.stalw.art/t/auto-ban-once-an-ips-first-ban-has-expired-later-bans-of-that-ip-are-not-enforced/1982
 # Stalwart v0.16.24 garde en mémoire un bannissement expiré : une IP qui récidive n'y est plus bloquée (le nouveau
 # bannissement ne remplace pas l'entrée périmée) jusqu'au prochain rechargement. ./install.sh bans recharge la liste ;
 # la crontab de l'utilisateur le lance toutes les 5 minutes.
