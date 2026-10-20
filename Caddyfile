@@ -7,7 +7,9 @@
 (tls-auto) {
 	# HSTS sur toute l'origine (page, relais Stalwart, DAV) : le navigateur ne repasse plus par http:// (audit F2).
 	# Certificat public seulement : en TLS interne (localhost), il épinglerait localhost un an dans le navigateur.
-	header Strict-Transport-Security "max-age=31536000"
+	# Port 443 seulement (port d'écoute, comparé en nombre) : ailleurs, le navigateur viserait :443 au lieu du webmail.
+	@hsts expression {http.request.local.port} == 443
+	header @hsts Strict-Transport-Security "max-age=31536000"
 }
 
 (tls-internal) {

@@ -63,6 +63,7 @@ t "HTTP→HTTPS : status et pas d'en-tête Server" \
 # HSTS seulement avec un certificat public : en TLS interne (localhost), il épinglerait localhost un an dans le navigateur.
 t "pas de HSTS en TLS interne" bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qi "^strict-transport-security:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
 t "HSTS en mode certificat public" bash -c 'dc() { docker compose -p "$1" --env-file "$2" "${@:3}"; }; dc "$1" "$2" run --rm --no-deps -e TLS_MODE=auto -e MAIL_DOMAIN=example.test --entrypoint caddy stalmail-web adapt --config /etc/caddy/Caddyfile 2>/dev/null | grep -q "max-age=31536000"' _ "$P" "$ENVF"
+t "HSTS réservé au port 443 (sinon le navigateur viserait :443 au lieu du port du webmail)" bash -c 'dc() { docker compose -p "$1" --env-file "$2" "${@:3}"; }; dc "$1" "$2" run --rm --no-deps -e TLS_MODE=auto -e MAIL_DOMAIN=example.test --entrypoint caddy stalmail-web adapt --config /etc/caddy/Caddyfile 2>/dev/null | jq -e "[.. | objects | select(.handler? == \"headers\" and (.response.set[\"Strict-Transport-Security\"]? != null))] | length > 0" >/dev/null && dc "$1" "$2" run --rm --no-deps -e TLS_MODE=auto -e MAIL_DOMAIN=example.test --entrypoint caddy stalmail-web adapt --config /etc/caddy/Caddyfile 2>/dev/null | grep -q "http.request.local.port"' _ "$P" "$ENVF"
 
 # 0.3 : snippets MTA-STS et autoconfiguration valides dans toutes les combinaisons (Review Focus 5 : clés absentes → off)
 for m in on off; do for a in on off; do

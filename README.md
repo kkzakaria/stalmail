@@ -75,7 +75,7 @@ Mot de passe et validation en deux étapes se gèrent dans l'espace compte de St
 
 ### Protection contre les abus
 
-Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de passe ou cherche des failles connues (par exemple des URL en `.php`), et limite les requêtes anonymes à 100 par minute et par adresse. Caddy lui transmet la vraie adresse de chaque visiteur (protocole PROXY sur un accès interne au réseau Docker, port 8081), si bien qu'un attaquant n'est banni que lui-même : le webmail reste servi aux autres. Les bannissements durent une journée (réglage `authBanPeriod`/`scanBanPeriod` de Stalwart, une durée déjà choisie dans l'administration est conservée). Pour lever un bannissement : administration de Stalwart, adresses bloquées.
+Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de passe ou cherche des failles connues (par exemple des URL en `.php`), et limite les requêtes anonymes à 100 par minute et par adresse. Caddy lui transmet la vraie adresse de chaque visiteur (protocole PROXY sur un accès interne au réseau Docker, port 8081), si bien qu'un attaquant n'est banni que lui-même : le webmail reste servi aux autres. Les bannissements durent une journée (réglage `authBanPeriod`/`scanBanPeriod` de Stalwart, une durée déjà choisie dans l'administration est conservée ; « permanent » ne se distingue pas du réglage par défaut et devient une journée). Pour lever un bannissement : administration de Stalwart, adresses bloquées.
 
 ### Corbeille et Indésirables
 
