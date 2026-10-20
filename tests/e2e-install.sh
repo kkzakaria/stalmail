@@ -12,7 +12,7 @@ export COMPOSE_PROJECT_NAME=stalmail-e2e
 export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test ADMIN_NAME="Alice Martin" STALMAIL_ASSUME_YES=1
 # Fausse commande crontab : les tests ne doivent jamais toucher la crontab réelle de l'utilisateur.
 CRON_DIR=$(mktemp -d)
-printf '#!/usr/bin/env bash\nf=%s/crontab.txt\nif [[ ${1:-} == -l ]]; then cat "$f" 2>/dev/null || exit 1; else cat >"$f"; fi\n' "$CRON_DIR" >"$CRON_DIR/crontab"
+printf '#!/usr/bin/env bash\nf=%s/crontab.txt\nif [[ ${1:-} == -l ]]; then cat "$f" 2>/dev/null || { echo "no crontab for test" >&2; exit 1; }; else cat >"$f"; fi\n' "$CRON_DIR" >"$CRON_DIR/crontab"
 chmod +x "$CRON_DIR/crontab"
 export STALMAIL_CRONTAB=$CRON_DIR/crontab
 cleanup() { docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null 2>&1 || true; (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR" "$CRON_DIR"; docker rm -f stalmail-e2e-probe >/dev/null 2>&1 || true; }
@@ -108,7 +108,7 @@ t "F1 : les autres clients restent servis" bash -c 'grep -qi "^location: /jmap/s
 ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodResponses[0][1].list[].id]')
 echo "[[\"x:BlockedIp/set\",{\"destroy\":$ids},\"d\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadBlockedIps\"}}},\"r\"]]" | api >/dev/null
 
-# --- 0.3.4 : rechargement périodique des bannissements, crontab, passerelle Docker exemptée ---
+# --- 0.3.4 : rechargement périodique des bannissements, crontab ---
 t "crontab : rechargement des bannissements programmé" test "$(grep -c 'stalmail-bans' "$CRON_DIR/crontab.txt")" = 1
 # Aucune adresse exemptée : sur un hôte où Docker relaie en espace utilisateur, la passerelle porte tout le trafic externe.
 t "aucune exemption de bannissement posée par stalmail" test "$(echo '[["x:AllowedIp/get",{"ids":null},"a"]]' | api | jq '.methodResponses[0][1].list | length')" = 0

@@ -1112,9 +1112,18 @@ cron_ensure() {
     warn "commande crontab introuvable : le rechargement des bannissements n'est pas programmé (installez cron, par exemple « sudo apt install cron », puis relancez ./install.sh)"
     return 0
   fi
-  cur=$("$cmd" -l 2>/dev/null) || cur=""
+  # « crontab -l » échoue aussi quand l'utilisateur n'en a pas encore : seul ce cas part d'une crontab vide.
+  # Tout autre échec (droits, démon) laisserait réécrire la crontab sans ses lignes : on n'y touche pas.
+  if ! cur=$("$cmd" -l 2>"$WORKDIR/crontab.err"); then
+    if ! grep -qi "no crontab" "$WORKDIR/crontab.err"; then
+      warn "crontab illisible ($(head -n 1 "$WORKDIR/crontab.err")) : le rechargement des bannissements n'est pas programmé"
+      return 0
+    fi
+    cur=""
+  fi
   while IFS= read -r l; do [[ $l != *"# stalmail-bans $STALMAIL_DIR" ]] || return 0; done <<<"$cur"
   q="'${STALMAIL_DIR//\'/\'\\\'\'}'"
+  q=${q//%/\\%} # % est un saut de ligne pour cron
   { [[ -z $cur ]] || printf '%s\n' "$cur"
     printf '*/5 * * * * cd %s && PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./install.sh bans >/dev/null 2>&1 # stalmail-bans %s\n' \
       "$q" "$STALMAIL_DIR"; } | "$cmd" - \
@@ -1159,7 +1168,7 @@ bans_status() {
   resp=$(jq -cn '[["x:BlockedIp/get", {ids: null}, "b"]]' | stalwart_api 2>/dev/null) || return 0
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   info "Adresses bannies en ce moment : $(jq --arg n "$now" '[.methodResponses[0][1].list[] | select(.expiresAt == null or .expiresAt > $n)] | length' <<<"$resp")"
-  jq -c '.methodResponses[0][1].list' <<<"$resp" | recidivists | head -n 5 | sed 's/^/  bannie plusieurs fois : /'
+  jq -c '.methodResponses[0][1].list' <<<"$resp" | recidivists | head -n 5 | sed 's/^/  bannie plusieurs fois : /' || true
 }
 
 # ---------- Sauvegarde, restauration, mise à jour ----------
