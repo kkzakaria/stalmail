@@ -408,7 +408,21 @@ ban_periods_ensure() {
   return 2
 }
 
-# Listener PROXY et durée des bans, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
+# Fichiers de journaux (volume stalwart-logs) sans codes couleur ANSI, actifs par défaut dans Stalwart.
+# Renvoie 0 : déjà réglé ; 2 : modifié (Stalwart doit redémarrer) ; 1 : échec.
+log_tracer_ensure() {
+  local upd
+  upd=$(jq -cn '[["x:Tracer/get", {ids: null}, "g"]]' | stalwart_api \
+    | jq -c '[.methodResponses[0][1].list[] | select(.["@type"] == "Log" and .ansi != false) | {(.id): {ansi: false}}] | add // {}') \
+    || return 1
+  [[ $upd != '{}' ]] || return 0
+  jq -cn --argjson u "$upd" '[["x:Tracer/set", {update: $u}, "s"]]' | stalwart_api \
+    | jq -e --argjson u "$upd" '($u | keys) - (.methodResponses[0][1].updated // {} | keys) == []' >/dev/null || return 1
+  info "  Journaux : fichiers sans couleurs" >&2
+  return 2
+}
+
+# Listener PROXY, durée des bans et journaux sans couleurs, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
   local restart=${1:-0} rc reload=0
@@ -418,6 +432,9 @@ stalwart_hardening() {
   rc=0; ban_periods_ensure || rc=$?
   if ((rc == 1)); then warn "réglage impossible : durée des bannissements"; return 1; fi
   if ((rc == 2)); then reload=1; fi
+  rc=0; log_tracer_ensure || rc=$?
+  if ((rc == 1)); then warn "réglage impossible : journaux sans couleurs"; return 1; fi
+  if ((rc == 2)); then restart=1; fi
   if ((restart)); then
     { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || { warn "Stalwart ne redémarre pas"; return 1; }
   elif ((reload)); then
