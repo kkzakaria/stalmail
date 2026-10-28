@@ -9,9 +9,21 @@ x-logging: &logging
     max-file: "3"
 
 services:
+  # Le traceur « Log » de Stalwart écrit dans /var/log/stalwart, absent de l'image : Docker crée le volume au nom
+  # de root et Stalwart (uid 2000) ne pourrait pas y écrire. Même image que ALPINE dans install.sh.
+  stalwart-logs-init:
+    image: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+    command: ["chown", "2000:2000", "/logs"]
+    volumes:
+      - stalwart-logs:/logs
+    logging: *logging
+
   stalwart:
     image: stalwartlabs/stalwart:v0.16.24@sha256:ec011be228596e37e65f41aab17deed573859614430472f7eeb42178c50d87b7
     restart: unless-stopped
+    depends_on:
+      stalwart-logs-init:
+        condition: service_completed_successfully
     environment:
       # Vide hors bootstrap : l'admin de secours est alors désactivé (spec §4.5.5).
       STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN:-}
@@ -32,6 +44,8 @@ services:
     volumes:
       - stalwart-etc:/etc/stalwart
       - stalwart-data:/var/lib/stalwart
+      # Hors sauvegarde : l'historique survit aux recréations du conteneur, sans purge (~0,2 Mo par jour).
+      - stalwart-logs:/var/log/stalwart
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/.well-known/jmap >/dev/null 2>&1 || curl -fsS -o /dev/null http://localhost:8080/.well-known/jmap || exit 1"]
       interval: 5s
@@ -73,5 +87,6 @@ services:
 volumes:
   stalwart-etc:
   stalwart-data:
+  stalwart-logs:
   caddy-data:
   caddy-config:

@@ -5,6 +5,14 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-10-28
+
+### Corrigé
+- Journaux de Stalwart : le traceur « fichier » de Stalwart échouait au démarrage (`telemetry.log-error`, « Failed to create log file ») faute de dossier `/var/log/stalwart` dans l'image. Un volume `stalwart-logs` le fournit désormais : l'historique quotidien (`stalwart.AAAA-MM-JJ`) survit aux recréations du conteneur, alors que `docker compose logs` repart de zéro à chaque mise à jour. Le volume n'entre pas dans les sauvegardes et n'est pas purgé (environ 60 Mo par an).
+
+### Migration
+- Rien à faire : `./install.sh upgrade` crée le volume au redémarrage de Stalwart.
+
 ## [0.3.4] - 2026-10-20
 
 ### Sécurité
