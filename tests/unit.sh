@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tests des fonctions pures d'install.sh. Usage : bash tests/unit.sh
+# shellcheck disable=SC2329  # fausses commandes (curl, docker…) appelées indirectement par la fonction testée
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091  # source=../install.sh : source suivi sans -x
