@@ -5,6 +5,14 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-10-28
+
+### Corrigé
+- Fichiers de journaux de Stalwart sans codes couleur ANSI (lisibles avec `less`, `grep`, `tail` sans `-R`). Le réglage est appliqué par `./install.sh` et `./install.sh upgrade` ; Stalwart redémarre quelques secondes.
+
+### Migration
+- Après `./install.sh upgrade 0.3.6`, relancez `./install.sh` : la mise à jour depuis une version antérieure s'exécute avec l'ancien script, qui ne connaît pas ce réglage. Les lignes déjà écrites gardent leurs couleurs.
+
 ## [0.3.5] - 2026-10-28
 
 ### Corrigé

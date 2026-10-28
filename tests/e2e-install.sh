@@ -60,6 +60,10 @@ for _ in $(seq 10); do # écriture tamponnée : le fichier peut rester vide quel
   [[ -n $logf ]] && break; sleep 1
 done
 t "journaux : fichier écrit dans le volume stalwart-logs" test -n "$logf"
+t "journaux : traceur fichier sans couleurs" test "$(printf '%s' '[["x:Tracer/get",{"ids":null},"t"]]' | api \
+  | jq '[.methodResponses[0][1].list[] | select(.["@type"] == "Log" and .ansi == false)] | length')" = 1
+# Dernières lignes seulement : celles d'avant le redémarrage qui applique le réglage sont encore en couleur.
+t "journaux : fichier sans codes ANSI" bash -c '! docker compose -p "$1" exec -T stalwart sh -c "tail -n 5 /var/log/stalwart/*" | grep -q $'"'"'\e\['"'"'' _ "$COMPOSE_PROJECT_NAME"
 t "journaux : aucune erreur de fichier (telemetry.log-error)" bash -c '! docker compose -p "$1" logs stalwart 2>&1 | grep -q telemetry.log-error' _ "$COMPOSE_PROJECT_NAME"
 t "nom affiché d'alice : description du compte" test "$(printf '%s' '[["x:Account/query",{"filter":{"name":"alice"}},"q"],["x:Account/get",{"#ids":{"resultOf":"q","name":"x:Account/query","path":"/ids"},"properties":["description"]},"g"]]' | api \
   | jq -r '.methodResponses[1][1].list[0].description')" = "Alice Martin"
