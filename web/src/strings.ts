@@ -117,6 +117,15 @@ export const t = {
           { keys: ['X'], desc: 'Sélectionner la conversation' },
         ],
       },
+      {
+        title: 'Liste de suggestions (destinataires)',
+        items: [
+          { keys: ['↑', '↓'], desc: 'Choisir une suggestion' },
+          { keys: ['Entrée'], desc: 'Valider la suggestion' },
+          { keys: ['Tab'], desc: 'Valider la suggestion' },
+          { keys: ['Échap'], desc: 'Fermer la liste' },
+        ],
+      },
     ] as { title: string; combo?: boolean; items: { keys: string[]; desc: string }[] }[],
     gestureList: [
       { icon: 'archive', bg: '#2f9e64', title: 'Glisser vers la droite', desc: 'Archive la conversation.' },

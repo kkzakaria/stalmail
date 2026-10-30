@@ -5,6 +5,18 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-10-30
+
+### Ajouté
+- Carnet d'adresses dans le webmail : les contacts sont stockés dans Stalwart (donc sauvegardés avec le reste), avec plusieurs adresses et téléphones par contact, favoris, couleurs, notes, conversations récentes et suggestions.
+- Groupes de contacts.
+- Auto-complétion des destinataires (À, Cc, Cci) en pastilles : contacts, groupes et adresses déjà écrites.
+- Import Google Contacts (fichier vCard ou CSV) avec un écran de validation : l'import complète le carnet sans jamais effacer ce qui y est déjà.
+- Export des contacts en vCard.
+
+### Migration
+- Rien à faire. Si le webmail est déjà ouvert dans un onglet, rechargez la page pour obtenir la nouvelle version.
+
 ## [0.3.6] - 2026-10-28
 
 ### Corrigé

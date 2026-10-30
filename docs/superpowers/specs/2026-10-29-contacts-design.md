@@ -1,6 +1,6 @@
 # stalmail — Contacts du webmail : spécification de conception
 
-Date : 2026-10-29 · Statut : à valider
+Date : 2026-10-29 · Statut : validée
 
 ## 1. Intention
 
