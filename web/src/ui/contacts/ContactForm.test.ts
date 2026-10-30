@@ -45,11 +45,16 @@ describe('formulaire de contact', () => {
     expect(cardPatch(c, { ...f, addresses: [{ key: 'a2', value: '2 rue' }] }).addresses).toEqual({ a2: { full: '2 rue' }, a1: { components: [] } });
   });
 
-  it('doublon signalé sur toute adresse d’un autre contact, au moins un e-mail', () => {
+  it('doublon signalé sur toute adresse d’un autre contact ; e-mail facultatif', () => {
     const other: Card = { id: 'c2', uid: 'u2', addressBookIds: {}, name: { full: 'Paul' }, emails: { a: { address: 'z@x.fr' }, b: { address: 'B@X.fr' } } };
     const f = { ...fieldsOf({ uid: 'n' }, []), name: 'X', emails: [{ key: '', value: 'ok@x.fr' }, { key: '', value: 'b@x.fr' }] };
     expect(validate(f, [card, other], 'c1').email).toEqual({ i: 1, msg: 'Déjà enregistrée pour Paul' });
-    expect(validate({ ...f, emails: [{ key: '', value: ' ' }] }, [], undefined).email?.msg).toBe('Au moins une adresse e-mail');
+    expect(validate({ ...f, emails: [{ key: '', value: ' ' }] }, [], undefined)).toEqual({ name: null, email: null });
+  });
+
+  it('création sans e-mail : ni emails vide ni null dans le patch', () => {
+    const f = { ...fieldsOf({ uid: 'n' }, []), name: 'Tel', emails: [{ key: '', value: '' }], phones: [{ key: '', value: '06 00' }] };
+    expect(cardPatch({ uid: 'n' }, f)).toEqual({ name: { full: 'Tel' }, phones: { n0: { number: '06 00' } } });
   });
 
   it('adresse saisie deux fois dans le même formulaire : signalée', () => {

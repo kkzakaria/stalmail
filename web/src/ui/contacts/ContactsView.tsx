@@ -400,7 +400,7 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
                   {s.items.map((c) => {
                     const name = fullName(c);
                     const company = Object.values(c.organizations ?? {})[0]?.name;
-                    const email = Object.values(c.emails ?? {})[0]?.address ?? '';
+                    const email = Object.values(c.emails ?? {})[0]?.address ?? Object.values(c.phones ?? {})[0]?.number ?? ''; // sinon le numéro
                     return (
                       <div role="listitem" key={c.id} className={'ct-row' + (c.id === id ? ' active' : '') + (picked.has(c.id) ? ' picked' : '') + (picked.size ? ' picking' : '')}
                         onClick={(e) => (picked.size || e.metaKey || e.ctrlKey || e.shiftKey ? togglePick(c.id, e) : open(c.id === id ? undefined : c.id))}>

@@ -19,6 +19,11 @@ describe('suggest', () => {
     expect(suggest('amelie', cards, [], []).map((s) => s.name)).toEqual(['Amélie Roux']);
     expect(suggest('', cards, [], [])).toEqual([]);
   });
+  it('contact sans e-mail (téléphone seul) jamais proposé, ni comme membre de groupe', () => {
+    const tel = card('9', 'Amandine Tel', [], { phones: { p: { number: '06 00' } } });
+    const g = card('g', 'Amis', [], { kind: 'group', members: { 'u-9': true, 'u-1': true } });
+    expect(suggest('am', [...cards, tel, g], [], []).map((s) => [s.name, s.members?.length])).toEqual([['Amélie Roux', undefined], ['Thomas Amblard', undefined], ['Amis', 1]]);
+  });
   it('mots du nom découpés aussi sur - \' . @ _', () => {
     const r = suggest('paul', [card('7', 'Jean-Paul Roux', ['jp@x.fr']), card('8', "Anne d'Arc", ['ad@x.fr'])], [], []);
     expect(r.map((s) => s.name)).toEqual(['Jean-Paul Roux']);

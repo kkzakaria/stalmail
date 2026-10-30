@@ -526,7 +526,6 @@ export const t = {
     removeRow: (what: string) => `Retirer : ${what}`,
     notesPh: 'Contexte, préférences, rappels…',
     nameRequired: 'Nom requis',
-    emailRequired: 'Au moins une adresse e-mail',
     emailInvalid: 'Adresse e-mail invalide',
     duplicate: (who: string) => `Déjà enregistrée pour ${who}`,
     duplicateSelf: 'Adresse saisie deux fois',

@@ -366,6 +366,10 @@ test('import Gmail (.csv Google et Outlook) : nouveau et complément ; CSV incon
     return [Object.values<any>(olga?.phones ?? {}).map((p) => p.number), !!all.find((c) => c.kind === 'group' && c.name?.full === 'Collègues')?.members?.[olga?.uid]];
   }).toEqual([['06 70 70 70 70', '06 70 70 70 71'], true]);
   expect((await allCards()).filter((c) => c.kind === 'group' && /^Importés le/.test(c.name?.full ?? ''))).toEqual([]);
+  // Liste : un contact sans e-mail montre son numéro ; sa fiche n'offre pas « Écrire ».
+  await contactList(page).getByText('Olga Outlook', { exact: true }).click();
+  await expect(contactList(page).getByRole('button', { name: /Olga Outlook/ })).toContainText('06 70 70 70 70');
+  await expect(page.getByRole('button', { name: 'Écrire', exact: true })).toBeDisabled();
 });
 
 test('« Importer dans… » un groupe : contact existant et nouveau y entrent, rien d’autre n’est touché', async ({ page }) => {

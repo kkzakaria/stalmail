@@ -82,7 +82,7 @@ export function cardPatch(c: NewCard, f: ContactFields): Patch {
   return p;
 }
 
-// Erreurs du formulaire : index de la ligne d'e-mail fautive (-1 : aucune adresse).
+// Erreurs du formulaire : index de la ligne d'e-mail fautive. Les e-mails sont facultatifs (spec §5).
 export function validate(f: ContactFields, cards: Card[], self?: string) {
   let email: { i: number; msg: string } | null = null;
   const filled = f.emails.map((r, i) => ({ v: r.value.trim(), i })).filter((r) => r.v);
@@ -95,7 +95,6 @@ export function validate(f: ContactFields, cards: Card[], self?: string) {
     seen.add(v.toLowerCase());
     if (email) break;
   }
-  if (!filled.length) email = { i: 0, msg: t.contacts.emailRequired };
   return { name: f.name.trim() ? null : t.contacts.nameRequired, email };
 }
 
