@@ -5,7 +5,7 @@ import { navigate } from '../../app/route';
 import { colorOf, colorPatch } from '../../jmap/cardColor';
 import { formatAddress } from '../../jmap/compose';
 import type { ContactState, ContactStore } from '../../jmap/contactStore';
-import { FAVORITE, fullName, isFavorite, isGroup, memberPatch, newUid, norm, type Card, type NewCard } from '../../jmap/contacts';
+import { byId, byName, FAVORITE, fullName, isFavorite, isGroup, memberPatch, newUid, norm, type Card, type NewCard } from '../../jmap/contacts';
 import { t } from '../../strings';
 import { Avatar } from '../bits';
 import { Icon } from '../icons';
@@ -19,9 +19,6 @@ type Sort = 'name' | 'nameDesc' | 'recent' | 'oldest';
 type Filter = 'all' | 'fav' | string; // string : id d'une carte de groupe
 type FormState = { card: NewCard & { id?: string }; seed?: Partial<ContactFields> };
 
-const byName = (a: Card, b: Card) => fullName(a).localeCompare(fullName(b), 'fr');
-// Création : pas de date sur la carte ; ordre des ids (Stalwart les attribue croissants, plus courts d'abord).
-const byId = (a: Card, b: Card) => a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const toLine = (cards: Card[]) => cards.flatMap((c) => {
   const e = Object.values(c.emails ?? {})[0];
   return e ? [formatAddress({ name: fullName(c), email: e.address })] : [];
@@ -166,7 +163,8 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
     // Contact enregistré : le formulaire se ferme ; un échec sur les groupes est signalé à part (pas de faux doublon au réessai).
     setForm(null);
     try {
-      for (const g of groups) {
+      // État courant du magasin : un groupe créé à la volée pendant le formulaire n'est pas dans le rendu de la soumission.
+      for (const g of store.getState().cards.filter(isGroup)) {
         if (r.groups.add.includes(g.id)) await setMembers(g, [editing.uid], true);
         if (r.groups.remove.includes(g.id)) await setMembers(g, [editing.uid], false);
       }

@@ -1,5 +1,8 @@
-// Menu déroulant ancré sous un bouton et ses options (portage de CtMenu, CtOpt, design/mail-contacts.jsx).
-import { useEffect, useRef, type ReactNode } from 'react';
+// Petits éléments partagés du carnet : menu déroulant et ses options, icône de groupe (portage de CtMenu, CtOpt,
+// GroupIcon, design/mail-contacts.jsx).
+import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { colorOf } from '../../jmap/cardColor';
+import { photoOf, type Card } from '../../jmap/contacts';
 import { Icon } from '../icons';
 
 // Échap ferme le menu (ou la palette) ouvert et rien d'autre : écouteur en capture sur window, avant celui de la vue
@@ -38,5 +41,15 @@ export function CtOpt({ on, dot, icon, label, n, onClick }: { on?: boolean; dot?
       {n != null && <small>{n}</small>}
       {on && <Icon name="check" size={15} className="ct-opt-ck" />}
     </button>
+  );
+}
+
+export function GroupIcon({ group, size = 16, xl }: { group: Card; size?: number; xl?: boolean }) {
+  const img = photoOf(group);
+  const style = { '--c': colorOf(group), ...(img && { backgroundImage: `url("${img}")` }) } as CSSProperties;
+  return (
+    <span className={'ct-gic' + (img ? ' img' : '') + (xl ? ' xl' : '')} style={style} aria-hidden="true">
+      {!img && <Icon name="users" size={size} />}
+    </span>
   );
 }

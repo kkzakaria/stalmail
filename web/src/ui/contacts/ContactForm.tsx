@@ -135,6 +135,9 @@ export function ContactForm({ card, seed, cards, onCancel, onSave, onCreateGroup
   const [busy, setBusy] = useState(false);
   const [newG, setNewG] = useState<string | null>(null);
   const skipNewG = useRef(false);
+  // Dernière création à la volée et son groupe : la soumission l'attend (le clic sur « Créer » peut la précéder).
+  const pendingG = useRef<Promise<string | null> | null>(null);
+  const lastG = useRef<string | null>(null);
   const ref = useRef<HTMLFormElement>(null);
   useFocusTrap(ref, onCancel);
   const err = validate(f, cards, card.id);
@@ -143,16 +146,20 @@ export function ContactForm({ card, seed, cards, onCancel, onSave, onCreateGroup
     e.preventDefault();
     setTried(true);
     if (err.name || err.email || busy) return;
-    const before = new Set(fieldsOf(card, groups).groups);
-    const now = new Set(f.groups);
     setBusy(true);
-    const ok = await onSave({ patch: cardPatch(card, f), groups: { add: f.groups.filter((g) => !before.has(g)), remove: [...before].filter((g) => !now.has(g)) } });
+    const gid = await pendingG.current;
+    const chosen = gid && !f.groups.includes(gid) ? [...f.groups, gid] : f.groups;
+    const before = new Set(fieldsOf(card, groups).groups);
+    const now = new Set(chosen);
+    const ok = await onSave({ patch: cardPatch(card, f), groups: { add: chosen.filter((g) => !before.has(g)), remove: [...before].filter((g) => !now.has(g)) } });
     if (!ok) setBusy(false);
   };
   // Groupe créé à la volée (un nom déjà pris reprend le groupe existant) puis coché.
   const addGroup = async (name: string) => {
     const gid = groups.find((g) => norm(fullName(g)) === norm(name))?.id ?? await onCreateGroup(name);
     if (gid) setF((x) => ({ ...x, groups: x.groups.includes(gid) ? x.groups : [...x.groups, gid] }));
+    lastG.current = gid;
+    return gid;
   };
   const title = card.id ? t.contacts.formEdit : t.contacts.formNew;
   return (
@@ -186,7 +193,10 @@ export function ContactForm({ card, seed, cards, onCancel, onSave, onCreateGroup
                 const on = f.groups.includes(g.id);
                 return (
                   <button type="button" key={g.id} className={'ct-chip' + (on ? ' on' : '')} style={{ '--c': colorOf(g) } as CSSProperties} aria-pressed={on}
-                    onClick={() => setF((x) => ({ ...x, groups: on ? x.groups.filter((y) => y !== g.id) : [...x.groups, g.id] }))}>
+                    onClick={() => {
+                      if (g.id === lastG.current) pendingG.current = null; // décoché ensuite : la soumission ne le remet pas
+                      setF((x) => ({ ...x, groups: on ? x.groups.filter((y) => y !== g.id) : [...x.groups, g.id] }));
+                    }}>
                     {on ? <Icon name="check" size={13} /> : <span className="ct-dot" />}
                     {fullName(g)}
                   </button>
@@ -214,7 +224,7 @@ export function ContactForm({ card, seed, cards, onCancel, onSave, onCreateGroup
                     onBlur={(e) => {
                       const n = e.currentTarget.value.trim();
                       setNewG(null);
-                      if (!skipNewG.current && n) void addGroup(n);
+                      if (!skipNewG.current && n) pendingG.current = addGroup(n);
                       skipNewG.current = false;
                     }} />
                 </span>

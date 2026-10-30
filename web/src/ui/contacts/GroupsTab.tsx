@@ -1,28 +1,26 @@
 // Onglet Groupes (portage de l'onglet Groupes, GroupName, GroupIcon, ctResizeImage, design/mail-contacts.jsx).
 // Groupe = carte kind 'group' ; membres par uid ; supprimer un groupe ne touche pas aux contacts.
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { navigate } from '../../app/route';
 import { colorOf, colorPatch } from '../../jmap/cardColor';
 import type { ContactStore } from '../../jmap/contactStore';
-import { fullName, norm, photoOf, photoPatch, type Card } from '../../jmap/contacts';
+import { byId, byName, fullName, norm, photoOf, photoPatch, type Card } from '../../jmap/contacts';
 import { t } from '../../strings';
 import { Avatar } from '../bits';
 import { Icon } from '../icons';
 import { ConfirmModal } from '../Modal';
 import { ColorPalette } from './ContactSheet';
-import { CtMenu, CtOpt } from './menu';
+import { CtMenu, CtOpt, GroupIcon } from './menu';
 
 type GSort = 'name' | 'nameDesc' | 'recent' | 'oldest' | 'size';
 type GFilter = 'all' | 'filled' | 'empty';
 
-const byName = (a: Card, b: Card) => fullName(a).localeCompare(fullName(b), 'fr');
-const byId = (a: Card, b: Card) => a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const haystack = (c: Card) => norm([fullName(c), ...Object.values(c.emails ?? {}).map((e) => e.address), ...Object.values(c.organizations ?? {}).map((o) => o.name ?? '')].join(' '));
 
 export function newGroupName(groups: Card[]) {
-  const taken = new Set(groups.map((g) => fullName(g)));
+  const taken = new Set(groups.map((g) => norm(fullName(g))));
   let n: string = t.contacts.newGroup;
-  for (let i = 2; taken.has(n); i++) n = `${t.contacts.newGroup} ${i}`;
+  for (let i = 2; taken.has(norm(n)); i++) n = `${t.contacts.newGroup} ${i}`;
   return n;
 }
 
@@ -36,16 +34,6 @@ export async function resizeImage(file: Blob, max = 128): Promise<string> {
   cv.getContext('2d')!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, out, out);
   img.close();
   return cv.toDataURL('image/jpeg', 0.85);
-}
-
-export function GroupIcon({ group, size = 16, xl }: { group: Card; size?: number; xl?: boolean }) {
-  const img = photoOf(group);
-  const style = { '--c': colorOf(group), ...(img && { backgroundImage: `url("${img}")` }) } as CSSProperties;
-  return (
-    <span className={'ct-gic' + (img ? ' img' : '') + (xl ? ' xl' : '')} style={style} aria-hidden="true">
-      {!img && <Icon name="users" size={size} />}
-    </span>
-  );
 }
 
 // Nom de groupe éditable en place ; vide ou déjà pris : on revient au nom actuel.
@@ -115,7 +103,7 @@ export function GroupsTab({ store, head, status, groups, contacts, id, fresh, on
 
   const countOf = (g: Card) => contacts.filter((c) => g.members?.[c.uid]).length;
   const list = useMemo(() => {
-    let l = groups.map((g) => ({ g, n: contacts.filter((c) => g.members?.[c.uid]).length }));
+    let l = groups.map((g) => ({ g, n: countOf(g) }));
     if (filter === 'filled') l = l.filter((x) => x.n > 0);
     if (filter === 'empty') l = l.filter((x) => x.n === 0);
     const nq = norm(gq.trim());
@@ -136,8 +124,9 @@ export function GroupsTab({ store, head, status, groups, contacts, id, fresh, on
     setMq('');
   }, [id]);
 
+  // Un nom déjà pris (tous groupes, filtre ignoré) ouvre le groupe existant au lieu d'en créer un double.
   const add = async (name: string, rename: boolean) => {
-    const gid = await createGroup(name);
+    const gid = groups.find((g) => norm(fullName(g)) === norm(name))?.id ?? await createGroup(name);
     if (!gid) return;
     setGq('');
     setFilter('all');

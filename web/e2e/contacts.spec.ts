@@ -198,3 +198,24 @@ test('groupes : créer, ajouter depuis la sélection, écrire au groupe, supprim
   expect(await groupCard()).toBeUndefined();
   expect((await jmap([['ContactCard/get', { ids, properties: ['uid'] }, 'g']]))[0][1].list).toHaveLength(2);
 });
+
+test('formulaire : groupe créé à la volée puis « Créer le contact » directement — le contact en est membre', async ({ page }) => {
+  const stamp = Date.now();
+  const [name, group] = [`Volée ${stamp}`, `Volée groupe ${stamp}`];
+  await start(page);
+  await openContacts(page);
+  await page.getByRole('button', { name: 'Nouveau contact' }).click();
+  const f = page.getByRole('dialog', { name: 'Nouveau contact' });
+  await f.getByLabel('Nom complet').fill(name);
+  await f.getByLabel('E-mail 1', { exact: true }).fill(`volee.${stamp}@ex.test`);
+  await f.getByRole('button', { name: 'Nouveau groupe' }).click();
+  await f.getByRole('textbox', { name: 'Nom du groupe' }).fill(group);
+  await f.getByRole('button', { name: 'Créer le contact' }).click(); // la perte du focus lance la création du groupe
+  await expect(f).toHaveCount(0);
+  const all = async () => (await jmap([['ContactCard/get', { ids: null, properties: ['uid', 'name', 'kind', 'members'] }, 'g']]))[0][1].list as Record<string, any>[];
+  await expect.poll(async () => {
+    const l = await all();
+    const uid = l.find((c) => c.name?.full === name)?.uid;
+    return !!uid && !!l.find((c) => c.kind === 'group' && c.name?.full === group)?.members?.[uid];
+  }).toBe(true);
+});

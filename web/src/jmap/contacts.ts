@@ -35,6 +35,9 @@ export function fullName(c: NewCard): string {
 }
 
 export const isGroup = (c: NewCard) => c.kind === 'group';
+export const byName = (a: NewCard, b: NewCard) => fullName(a).localeCompare(fullName(b), 'fr');
+// Création : pas de date sur la carte ; ordre des ids (Stalwart les attribue croissants, plus courts d'abord).
+export const byId = (a: Card, b: Card) => a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 export const isFavorite = (c: NewCard) => !!c.keywords?.[FAVORITE];
 
 export function membersOf(group: Card, cards: Card[]): Card[] {

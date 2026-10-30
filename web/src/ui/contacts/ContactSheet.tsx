@@ -1,12 +1,11 @@
 // Fiche d'un contact (portage de la colonne de détail de ContactsView et de CtColorPicker, design/mail-contacts.jsx).
 import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { colorOf, CT_COLORS } from '../../jmap/cardColor';
-import { addressText, fullName, isFavorite, type Card } from '../../jmap/contacts';
+import { addressText, byName, fullName, isFavorite, type Card } from '../../jmap/contacts';
 import { t } from '../../strings';
 import { Avatar } from '../bits';
 import { Icon } from '../icons';
-import { GroupIcon } from './GroupsTab';
-import { CtMenu, CtOpt, useEscape } from './menu';
+import { CtMenu, CtOpt, GroupIcon, useEscape } from './menu';
 
 type Hsv = { h: number; s: number; v: number };
 function hexToHsv(hex: string): Hsv {
@@ -174,7 +173,6 @@ export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEd
   const company = Object.values(card.organizations ?? {})[0]?.name ?? '';
   const role = Object.values(card.titles ?? {})[0]?.name ?? '';
   const note = Object.values(card.notes ?? {})[0]?.note ?? '';
-  const byName = (a: Card, b: Card) => fullName(a).localeCompare(fullName(b), 'fr');
   const mine = groups.filter((g) => g.members?.[card.uid]).sort(byName);
   const others = groups.filter((g) => !g.members?.[card.uid]).sort(byName);
   const copy = (txt: string, what: string) => {
