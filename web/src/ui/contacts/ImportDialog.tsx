@@ -1,16 +1,16 @@
 // Import de contacts (spec §6, maquette import.html) : fichier vCard ou CSV Google déposé, plan affiché, rien n'est
 // écrit avant validation. Ordre : cartes et groupes créés (par lots), puis mises à jour (complément et membres).
-import { useRef, useState, type DragEvent } from 'react';
+import { useMemo, useRef, useState, type DragEvent } from 'react';
 import { useFocusTrap } from '../../app/useFocusTrap';
 import type { ContactStore } from '../../jmap/contactStore';
-import { addressText, emailsOf, fullName, isGroup, type Card } from '../../jmap/contacts';
+import { addressText, emailsOf, fullName, isGroup, type Card, type NewCard } from '../../jmap/contacts';
 import { looksLikeCsv, parseGoogleCsv } from '../../jmap/gcsv';
-import { importCalls, planImport, type Gain, type ImportPlan } from '../../jmap/importPlan';
+import { carryChoice, importCalls, planImport, type Gain, type ImportPlan } from '../../jmap/importPlan';
 import { parseVcf } from '../../jmap/vcard';
 import { t } from '../../strings';
 import { Icon } from '../icons';
 
-const SHOWN = 5; // nouveaux visibles avant « … N autres »
+const SHOWN = 5; // lignes visibles par liste avant « … N autres »
 const LABEL: Record<Gain['field'], string> = {
   emails: t.contacts.email, phones: t.contacts.phone, addresses: t.contacts.address, organizations: t.contacts.company,
   titles: t.contacts.role, name: t.contacts.fullName, groups: t.contacts.groupsCard,
@@ -39,12 +39,12 @@ export function ImportDialog({ store, target, onClose, onToast }: {
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const [plan, setPlan] = useState<{ p: ImportPlan; existing: Card[] } | null>(null);
+  const [plan, setPlan] = useState<{ p: ImportPlan; existing: Card[]; incoming: NewCard[] } | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set());
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState({ added: false, updated: false });
   const [over, setOver] = useState(false);
   useFocusTrap(ref, () => !busy && onClose());
 
@@ -59,7 +59,7 @@ export function ImportDialog({ store, target, onClose, onToast }: {
       if (!incoming.some((c) => emailsOf(c).some((e) => e.trim()))) return setMsg(t.contacts.importNoEmail);
       const existing = store.getState().cards;
       const p = planImport(incoming, existing, target);
-      setPlan({ p, existing });
+      setPlan({ p, existing, incoming });
       setChosen(new Set([...p.added.map((c) => c.uid), ...p.updated.map((u) => u.id)]));
       setMsg(null);
     } catch {
@@ -79,6 +79,8 @@ export function ImportDialog({ store, target, onClose, onToast }: {
   });
 
   const p = plan?.p;
+  const byId = useMemo(() => new Map(plan?.existing.map((c) => [c.id, c])), [plan]);
+  const joins = p ? Object.values(p.groups.join).reduce((n, l) => n + l.length, 0) : 0;
   const nNew = p ? p.added.filter((c) => chosen.has(c.uid)).length : 0;
   const nUpd = p ? p.updated.filter((u) => chosen.has(u.id)).length : 0;
 
@@ -86,10 +88,14 @@ export function ImportDialog({ store, target, onClose, onToast }: {
     if (!plan) return;
     setBusy(true);
     try {
-      const { create, update } = importCalls(plan.p, chosen, plan.existing);
+      // Plan refait sur le carnet à jour : un changement reçu pendant la validation n'est pas écrasé.
+      const existing = store.getState().cards;
+      const next = planImport(plan.incoming, existing, target);
+      const keep = carryChoice(plan.p, chosen, next);
+      const { create, update } = importCalls(next, keep, existing);
       if (create.length) await store.create(create);
-      for (const [id, patch] of Object.entries(update)) await store.update(id, patch);
-      onToast(t.contacts.imported(nNew, nUpd));
+      await store.updateMany(update);
+      onToast(t.contacts.imported(next.added.filter((c) => keep.has(c.uid)).length, next.updated.filter((u) => keep.has(u.id)).length));
       onClose();
     } catch {
       // Rien de masqué : le message reste ; un nouvel essai repasse par le plan (sans doublon).
@@ -105,12 +111,13 @@ export function ImportDialog({ store, target, onClose, onToast }: {
     [p.noEmail, t.contacts.sumNoEmail(p.noEmail), ''],
     [p.ambiguous.length, t.contacts.sumAmbiguous, 'amb'],
     [p.groups.create.length, t.contacts.sumGroups(p.groups.create.length), ''],
+    [joins, t.contacts.sumJoins(joins), ''],
   ] : [];
-  const added = p ? (all ? p.added : p.added.slice(0, SHOWN)) : [];
-  const byId = (id: string) => plan?.existing.find((c) => c.id === id);
+  const added = p ? (all.added ? p.added : p.added.slice(0, SHOWN)) : [];
+  const updated = p ? (all.updated ? p.updated : p.updated.slice(0, SHOWN)) : [];
 
   return (
-    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => e.preventDefault()}>
       <div ref={ref} className="modal ct-imp" role="dialog" aria-modal="true" aria-labelledby="imp-t">
         <div className="ct-imp-hd">
           <div className="modal-t" id="imp-t">{target ? t.contacts.importTitleInto(target) : t.contacts.importTitle}</div>
@@ -142,14 +149,14 @@ export function ImportDialog({ store, target, onClose, onToast }: {
                       <b>{fullName(c)}</b><span>{Object.values(c.emails ?? {})[0]?.address}</span>
                     </label>
                   ))}
-                  {!all && p.added.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll(true)}>{t.contacts.more(p.added.length - SHOWN)}</button>}
+                  {!all.added && p.added.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll((a) => ({ ...a, added: true }))}>{t.contacts.more(p.added.length - SHOWN)}</button>}
                 </section>
               )}
               {p.updated.length > 0 && (
                 <section aria-label={t.contacts.secUpd}>
                   <div className="ct-imp-sec">{t.contacts.secUpd}</div>
                   <p className="ct-hint">{t.contacts.secUpdHint}</p>
-                  {p.updated.map((u) => (
+                  {updated.map((u) => (
                     <div className="ct-imp-row upd" key={u.id}>
                       <label><input type="checkbox" checked={chosen.has(u.id)} onChange={() => toggle(u.id)} disabled={busy} /><b>{u.name}</b></label>
                       <div className="ct-imp-diff">
@@ -157,13 +164,14 @@ export function ImportDialog({ store, target, onClose, onToast }: {
                         {u.gains.map((g) => (
                           <div className="ct-imp-g" key={g.field}>
                             <span className="h">{LABEL[g.field]}</span>
-                            <span className="old">{current(byId(u.id), g.field, plan!.existing).join(', ') || '—'}</span>
+                            <span className="old">{current(byId.get(u.id), g.field, plan!.existing).join(', ') || '—'}</span>
                             <span className="nw">{g.values.map((v) => `+ ${v}`).join(', ')}</span>
                           </div>
                         ))}
                       </div>
                     </div>
                   ))}
+                  {!all.updated && p.updated.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll((a) => ({ ...a, updated: true }))}>{t.contacts.more(p.updated.length - SHOWN)}</button>}
                 </section>
               )}
               {p.ambiguous.length > 0 && (

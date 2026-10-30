@@ -294,6 +294,7 @@ test('import Gmail (.vcf) : validation contact par contact, libellé → groupe,
   await expect.poll(async () => Object.values<any>((await getCard(id))!.phones ?? {}).map((p) => p.number)).toEqual(['+33 6 11 22 33 44']);
   expect((await getCard(id))!.notes).toEqual({ n: { note: 'note du carnet' } });
   expect((await allCards()).filter((c) => byMail([c], 'chloe.import@ex.test'))).toHaveLength(1);
+  expect((await allCards()).filter((c) => c.kind === 'group' && /mycontacts/i.test(c.name?.full ?? ''))).toEqual([]);
 
   await page.getByRole('button', { name: 'Sélectionner Chloé Martin' }).click();
   const dl = page.waitForEvent('download');
@@ -324,4 +325,31 @@ test('import Gmail (.csv) : nouveau et complément ; CSV non Google signalé', a
   await expect.poll(async () => Object.values<any>((await getCard(id))!.phones ?? {}).map((p) => p.number)).toEqual(['+33 6 55 44 33 22']);
   const l = await allCards();
   expect(l.find((c) => c.kind === 'group' && c.name?.full === 'Amis')?.members?.[byMail(l, 'denise.import@ex.test')!.uid]).toBe(true);
+});
+
+test('« Importer dans… » un groupe : contact existant et nouveau y entrent, rien d’autre n’est touché', async ({ page }) => {
+  const stamp = Date.now();
+  const [group, old, neu] = [`Cible ${stamp}`, `old.${stamp}@ex.test`, `neu.${stamp}@ex.test`];
+  const book = (await jmap([['AddressBook/get', { ids: null }, 'a']]))[0][1].list.find((b: { isDefault: boolean }) => b.isDefault).id;
+  await jmap([['ContactCard/set', { create: { g: { uid: `urn:uuid:${crypto.randomUUID()}`, kind: 'group', addressBookIds: { [book]: true }, name: { full: group }, members: {} } } }, 's']]);
+  const id = await createCard(`Ancien ${stamp}`, old, { notes: { n: { note: 'garde' } } });
+  await start(page);
+  await openContacts(page);
+  await page.getByRole('button', { name: 'Importer / exporter' }).click();
+  await page.getByRole('menuitemradio', { name: group }).click();
+  const d = page.getByRole('dialog', { name: `Importer dans « ${group} »` });
+  const vcf = ['BEGIN:VCARD', 'VERSION:3.0', `FN:Ancien ${stamp}`, `EMAIL:${old}`, 'END:VCARD', 'BEGIN:VCARD', 'VERSION:3.0', `FN:Nouveau ${stamp}`, `EMAIL:${neu}`, 'END:VCARD'].join('\r\n');
+  await d.locator('input[type=file]').setInputFiles({ name: 'g.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) });
+  const sum = d.locator('.ct-imp-sum');
+  await expect(sum).toContainText('1 nouveau');
+  await expect(sum).toContainText('1 à valider');
+  await expect(sum).toContainText('2 appartenances à un groupe ajoutées');
+  await d.getByRole('button', { name: 'Importer 1 · mettre à jour 1' }).click();
+  await expect(d).toHaveCount(0);
+  await expect.poll(async () => {
+    const l = await allCards();
+    const g = l.find((c) => c.kind === 'group' && c.name?.full === group);
+    return [old, neu].every((e) => !!g?.members?.[byMail(l, e)?.uid]);
+  }).toBe(true);
+  expect((await getCard(id))!.notes).toEqual({ n: { note: 'garde' } });
 });

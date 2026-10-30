@@ -1832,18 +1832,19 @@ form.aa-card{padding:34px 36px 30px}
 .ct-swatches{display:flex;flex-wrap:wrap;gap:8px}
 .ct-sw{width:24px;height:24px;border-radius:50%;border:2px solid var(--surface);outline:1px solid var(--line);outline-offset:1px;cursor:pointer;padding:0}
 .ct-sw.on{outline:2px solid var(--ink)}
-.modal.ct-imp{max-width:620px;max-height:calc(100% - 40px);padding:0;gap:0;overflow:hidden}
+.modal.ct-imp{--imp-new:#1a7f37;--imp-upd:#a85f00;--imp-amb:#c23b2e;max-width:620px;max-height:calc(100% - 40px);padding:0;gap:0;overflow:hidden}
+[data-theme='dark'] .modal.ct-imp{--imp-new:#4ac26b;--imp-upd:#e3a03c;--imp-amb:#f0776a}
 .ct-imp-hd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)}
 .ct-imp-drop{margin:16px;padding:28px 20px;border:1.5px dashed var(--line);border-radius:var(--r-md);display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;color:var(--muted)}
 .ct-imp-drop.over{border-color:var(--accent);background:var(--accent-softer)}
 .ct-imp-drop p{margin:0;font-size:13px;line-height:1.5;max-width:380px}
 .ct-imp-msg{margin:0;font-size:12.5px;color:var(--ink-2)}
-.ct-imp-msg.err{margin:10px 16px 0;color:#d6493b}
+.ct-imp-msg.err{margin:10px 16px 0;color:var(--imp-amb)}
 .ct-imp-sum{display:flex;flex-wrap:wrap;gap:6px 18px;padding:12px 16px;font-size:13.5px;color:var(--muted);border-bottom:1px solid var(--line)}
 .ct-imp-sum b{font-size:16px;font-variant-numeric:tabular-nums}
-.ct-imp-sum .new{color:#1f9d55}
-.ct-imp-sum .upd{color:#c27c0e}
-.ct-imp-sum .amb{color:#d6493b}
+.ct-imp-sum .new{color:var(--imp-new)}
+.ct-imp-sum .upd{color:var(--imp-upd)}
+.ct-imp-sum .amb{color:var(--imp-amb)}
 .ct-imp-body{flex:1;min-height:0;overflow-y:auto;padding-bottom:8px}
 .ct-imp-sec{padding:12px 16px 4px;font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
 .ct-imp-row{display:flex;align-items:center;gap:8px;padding:9px 16px;border-top:1px solid var(--line-2);font-size:13.5px;cursor:pointer}
@@ -1857,7 +1858,7 @@ form.aa-card{padding:34px 36px 30px}
 .ct-imp-g{display:contents}
 .ct-imp-diff .h{color:var(--muted)}
 .ct-imp-diff .old{color:var(--ink-2);overflow-wrap:anywhere}
-.ct-imp-diff .nw{color:#1f9d55;overflow-wrap:anywhere}
+.ct-imp-diff .nw{color:var(--imp-new);overflow-wrap:anywhere}
 .ct-imp-more{display:block;width:100%;padding:9px 16px;border:none;border-top:1px solid var(--line-2);background:none;text-align:left;font-family:inherit;font-size:13px;color:var(--accent);cursor:pointer}
 .ct-imp-more:hover{background:var(--hover)}
 .ct-imp .modal-actions{padding:12px 16px;margin:0;border-top:1px solid var(--line)}

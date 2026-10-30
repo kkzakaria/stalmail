@@ -131,3 +131,11 @@ export function importCalls(plan: ImportPlan, chosen: Set<string>, existing: Car
   }
   return { create, update };
 }
+
+// Plan refait sur le carnet à jour (push reçu pendant la validation) : les cases cochées sont reportées, nouveaux par
+// adresses (les uid sont tirés à chaque plan), mises à jour par id. Ce qui n'était pas affiché n'est pas coché.
+export function carryChoice(prev: ImportPlan, chosen: Set<string>, next: ImportPlan): Set<string> {
+  const k = (c: NewCard) => mails(c).sort().join(' ');
+  const added = new Set(prev.added.filter((c) => chosen.has(c.uid)).map(k));
+  return new Set([...next.added.filter((c) => added.has(k(c))).map((c) => c.uid), ...next.updated.filter((u) => chosen.has(u.id)).map((u) => u.id)]);
+}

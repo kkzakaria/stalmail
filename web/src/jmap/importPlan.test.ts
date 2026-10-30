@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Card, NewCard } from './contacts';
-import { importCalls, planImport } from './importPlan';
+import { carryChoice, importCalls, planImport } from './importPlan';
 
 const book = { b: true as const };
 const ex = (id: string, p: Partial<Card> = {}): Card => ({ id, uid: `u-${id}`, addressBookIds: book, ...p });
@@ -200,5 +200,28 @@ describe('importCalls', () => {
   it('non cochés (update ou nouveau) : leurs appartenances ne sont pas écrites', () => {
     const p = planImport([inc({ emails: mail('anne@x.fr'), keywords: { Neuf: true } }), inc({ emails: mail('n@x.fr'), keywords: { Neuf: true } })], [anne]);
     expect(importCalls(p, new Set(), [anne])).toEqual({ create: [], update: {} });
+  });
+});
+
+describe('carryChoice', () => {
+  it('plan refait : choix reportés par e-mail (nouveaux) et par id (mises à jour) ; ce qui a disparu ou est apparu est laissé', () => {
+    const files = [
+      inc({ name: { full: 'Bob' }, emails: mail('bob@x.fr') }),
+      inc({ name: { full: 'Cid' }, emails: mail('cid@x.fr') }),
+      inc({ emails: mail('anne@x.fr'), phones: { p: { number: '07 11' } } }),
+      inc({ name: { full: 'Dan' }, emails: mail('dan@x.fr') }),
+    ];
+    const before = planImport(files, [anne]);
+    const uid = (e: string) => before.added.find((c) => Object.values(c.emails!)[0].address === e)!.uid;
+    const chosen = new Set([uid('bob@x.fr'), uid('dan@x.fr'), '1']);
+    // Entre-temps : Dan créé ailleurs, le téléphone d'Anne ajouté ailleurs.
+    const now = [{ ...anne, phones: { p: { number: '07 11' } } }, ex('9', { name: { full: 'Dan' }, emails: mail('dan@x.fr') })];
+    const after = planImport(files, now);
+    const c = carryChoice(before, chosen, after);
+    expect(after.added.filter((x) => c.has(x.uid)).map((x) => x.name?.full)).toEqual(['Bob']);
+    expect(after.updated).toEqual([]);
+    expect(c.size).toBe(1);
+    const again = planImport(files, [anne]);
+    expect(again.updated.filter((u) => carryChoice(before, chosen, again).has(u.id)).map((u) => u.id)).toEqual(['1']);
   });
 });

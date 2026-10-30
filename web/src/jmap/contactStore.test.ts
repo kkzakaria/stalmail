@@ -124,6 +124,22 @@ describe('contactStore', () => {
     expect(s.getState().cards).toHaveLength(250);
   });
 
+  it('updateMany : lots de 100, une synchronisation à la fin, échec signalé', async () => {
+    const f = fake();
+    const s = createContactStore(f.client);
+    await s.load();
+    const patches = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`c${i}`, { [`members/u${i}`]: true }]));
+    await s.updateMany(patches);
+    const sets = f.log.filter((l) => l.method === 'ContactCard/set');
+    expect(sets.map((l) => Object.keys(l.args.update).length)).toEqual([100, 100, 50]);
+    expect(sets[2].args.update.c249).toEqual({ 'members/u249': true });
+    expect(f.log.filter((l) => l.method === 'ContactCard/changes')).toHaveLength(1);
+    f.failSet(4);
+    await expect(s.updateMany({ x: {} })).rejects.toThrow();
+    await s.updateMany({});
+    expect(f.log.filter((l) => l.method === 'ContactCard/set')).toHaveLength(4);
+  });
+
   it('destroy retire les cartes', async () => {
     const f = fake();
     f.db.set('c1', card('c1'));

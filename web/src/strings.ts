@@ -600,6 +600,7 @@ export const t = {
     sumNoEmail: (n: number) => `sans e-mail, ignoré${n > 1 ? 's' : ''}`,
     sumAmbiguous: 'à traiter à la main',
     sumGroups: (n: number) => `groupe${n > 1 ? 's' : ''} créé${n > 1 ? 's' : ''}`,
+    sumJoins: (n: number) => `appartenance${n > 1 ? 's' : ''} à un groupe ajoutée${n > 1 ? 's' : ''}`,
     secNew: 'Nouveaux (ajoutés)',
     secUpd: 'Modifiés : à valider',
     secUpdHint: 'Les valeurs du fichier s’ajoutent ; rien n’est effacé. Décochez un contact pour garder la version du carnet.',

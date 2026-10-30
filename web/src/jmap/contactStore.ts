@@ -159,6 +159,19 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     await sync();
   }
 
+  // Plusieurs patchs (import) : lots de BATCH par ContactCard/set, un seul sync à la fin, même après un échec.
+  async function updateMany(patches: Record<string, Record<string, unknown>>) {
+    const all = Object.entries(patches);
+    if (!all.length) return;
+    try {
+      for (let i = 0; i < all.length; i += BATCH) {
+        ensureOk(result<SetResult>(await call([['ContactCard/set', { update: Object.fromEntries(all.slice(i, i + BATCH)) }, 's']]), 's'));
+      }
+    } finally {
+      await sync();
+    }
+  }
+
   async function destroy(ids: string[]) {
     ensureOk(result<SetResult>(await call([['ContactCard/set', { destroy: ids }, 's']]), 's'));
     await sync();
@@ -179,7 +192,7 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    load, sync, loadCorrespondents, create, update, destroy, reset,
+    load, sync, loadCorrespondents, create, update, updateMany, destroy, reset,
   };
 }
 
