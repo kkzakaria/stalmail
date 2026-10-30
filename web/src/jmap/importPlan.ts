@@ -12,9 +12,13 @@ export interface ImportPlan {
 export const SYSTEM_LABEL = /^\*|^(mycontacts|starred)$/i;
 
 const key = (s: string) => norm(s).replace(/\s+/g, ' ').trim();
-const phoneKey = (n: string) => n.trim().replace(/^(\+|00)33/, '0').replace(/\D/g, '');
+const phoneKey = (n: string) => n.replace(/\(0\)/g, '').trim().replace(/^(\+|00)33/, '0').replace(/\D/g, '');
 const named = <T extends { name?: string }>(m?: Record<string, T>) => Object.values(m ?? {}).map((x) => x.name?.trim() ?? '').filter(Boolean);
 const hasName = (c: NewCard) => !!(c.name?.full?.trim() || c.name?.components?.some((x) => x.value.trim()));
+// Adresses rapprochées : sans espaces ni casse ; une adresse vide n'en est pas une.
+const mails = (c: NewCard) => [...new Set(emailsOf(c).map((e) => e.trim()).filter(Boolean))];
+// Premier groupe du nom (norm) : même règle pour le plan et les appels.
+const findGroup = (cards: Card[], name: string) => cards.find((g) => isGroup(g) && key(fullName(g)) === key(name));
 
 // Ajoute à `base` les valeurs absentes (comparées par `k`) ; clés d'origine gardées, nouvelles clés libres.
 function complete<T>(base: Record<string, T> | undefined, extra: Record<string, T> | undefined, k: (v: T) => string) {
@@ -35,79 +39,90 @@ function complete<T>(base: Record<string, T> | undefined, extra: Record<string, 
 
 export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: string): ImportPlan {
   const plan: ImportPlan = { added: [], updated: [], same: 0, noEmail: 0, ambiguous: [], groups: { create: [], join: {} } };
-  const people = existing.filter((c) => !isGroup(c));
-  const groups = existing.filter(isGroup);
   const owners = new Map<string, Card[]>();
-  for (const c of people) for (const e of new Set(emailsOf(c))) owners.set(e, [...(owners.get(e) ?? []), c]);
+  for (const c of existing) if (!isGroup(c)) for (const e of mails(c)) owners.set(e, [...(owners.get(e) ?? []), c]);
 
-  const withMail = incoming.filter((c) => emailsOf(c).length || (plan.noEmail++, false));
+  const withMail = incoming.filter((c) => mails(c).length || (plan.noEmail++, false));
   const count = new Map<string, number>();
-  for (const c of withMail) for (const e of new Set(emailsOf(c))) count.set(e, (count.get(e) ?? 0) + 1);
+  for (const c of withMail) for (const e of mails(c)) count.set(e, (count.get(e) ?? 0) + 1);
 
-  // Libellé → nom du groupe (existant, sinon le premier libellé rencontré, à créer).
-  const groupName = new Map(groups.map((g) => [key(fullName(g)), fullName(g)]));
-  const join = (label: string, uid: string, member: boolean) => {
-    const k = key(label);
-    if (!groupName.has(k)) { groupName.set(k, label.trim()); plan.groups.create.push(label.trim()); }
-    const name = groupName.get(k)!;
-    if (member || plan.groups.join[name]?.includes(uid)) return false;
+  // Libellé → groupe existant, sinon groupe à créer (première graphie rencontrée). Renvoie le nom si l'uid y entre.
+  const created = new Map<string, string>();
+  const join = (label: string, uid: string) => {
+    const g = findGroup(existing, label);
+    if (g?.members?.[uid]) return false;
+    const l = label.trim();
+    const name = g ? fullName(g) : created.get(key(l)) ?? (created.set(key(l), l), plan.groups.create.push(l), l);
+    if (plan.groups.join[name]?.includes(uid)) return false;
     (plan.groups.join[name] ??= []).push(uid);
     return name;
   };
   const labels = (c: NewCard) => [...Object.keys(c.keywords ?? {}), ...(targetGroup ? [targetGroup] : [])].filter((l) => l.trim() && !SYSTEM_LABEL.test(l.trim()));
 
+  // Une seule mise à jour par contact : chaque entrée complète l'état déjà complété par les précédentes.
+  const updates = new Map<string, Update>();
   for (const c of withMail) {
-    const emails = [...new Set(emailsOf(c))];
+    const emails = mails(c);
     const name = fullName(c);
     if (emails.some((e) => count.get(e)! > 1)) { plan.ambiguous.push({ name, emails, reason: 'shared' }); continue; }
     const match = [...new Set(emails.flatMap((e) => owners.get(e) ?? []))];
     if (match.length > 1) { plan.ambiguous.push({ name, emails, reason: 'several' }); continue; }
 
     if (!match.length) {
-      const { keywords: _, ...card } = c;
+      const { keywords: _k, media: _m, ...card } = c; // photos Gmail non importées
       const uid = newUid();
       plan.added.push({ ...card, uid });
-      for (const l of labels(c)) join(l, uid, false);
+      for (const l of labels(c)) join(l, uid);
       continue;
     }
 
     const e = match[0];
+    const u = updates.get(e.id) ?? { id: e.id, name: fullName(e), patch: {}, gains: [] };
+    const cur: NewCard = { ...e, ...u.patch };
     const patch: Partial<NewCard> = {};
     const gains: Gain[] = [];
-    const em = complete(e.emails, c.emails, (x) => x.address.trim().toLowerCase());
+    const em = complete(cur.emails, c.emails, (x) => x.address.trim().toLowerCase());
     if (em.added.length) { patch.emails = em.out; gains.push({ field: 'emails', values: em.added.map((x) => x.address) }); }
-    const ph = complete(e.phones, c.phones, (x) => phoneKey(x.number));
+    const ph = complete(cur.phones, c.phones, (x) => phoneKey(x.number));
     if (ph.added.length) { patch.phones = ph.out; gains.push({ field: 'phones', values: ph.added.map((x) => x.number) }); }
-    const ad = complete(e.addresses, c.addresses, (x) => key(addressText(x)));
+    const ad = complete(cur.addresses, c.addresses, (x) => key(addressText(x)));
     if (ad.added.length) { patch.addresses = ad.out; gains.push({ field: 'addresses', values: ad.added.map(addressText) }); }
-    // Valeur unique : remplie seulement si vide dans le carnet.
-    if (!hasName(e) && hasName(c)) { patch.name = c.name; gains.push({ field: 'name', values: [name] }); }
+    // Valeur unique : remplie seulement si vide dans le carnet ; les entrées existantes (sans nom) sont gardées.
+    if (!hasName(cur) && hasName(c)) { patch.name = c.name; gains.push({ field: 'name', values: [name] }); }
     for (const f of ['organizations', 'titles'] as const) {
-      if (!named(e[f]).length && named(c[f]).length) {
-        patch[f] = Object.fromEntries(Object.entries(c[f]!).filter(([, x]) => x.name?.trim())) as never;
-        gains.push({ field: f, values: named(c[f]) });
-      }
+      if (named(cur[f]).length) continue;
+      const r = complete<{ name?: string }>(cur[f], c[f], (x) => (x.name?.trim() ? key(x.name) : ''));
+      if (r.added.length) { patch[f] = r.out as never; gains.push({ field: f, values: r.added.map((x) => x.name!.trim()) }); }
     }
-    const joined = labels(c).flatMap((l) => join(l, e.uid, !!groups.find((g) => key(fullName(g)) === key(l))?.members?.[e.uid]) || []);
+    const joined = labels(c).flatMap((l) => join(l, e.uid) || []);
     if (joined.length) gains.push({ field: 'groups', values: joined });
 
-    if (gains.length) plan.updated.push({ id: e.id, name: fullName(e), patch, gains });
-    else plan.same++;
+    if (!gains.length) { plan.same++; continue; }
+    Object.assign(u.patch, patch);
+    for (const g of gains) {
+      const prev = u.gains.find((x) => x.field === g.field);
+      if (prev) prev.values.push(...g.values);
+      else u.gains.push(g);
+    }
+    updates.set(e.id, u);
   }
+  plan.updated = [...updates.values()];
   return plan;
 }
 
 // Appels : contacts à créer (nouveaux + nouveaux groupes avec leurs membres), patchs par id.
-// Les groupes existants reçoivent des chemins members/<uid> (memberPatch). Seuls les Update cochés (`chosen`) sont écrits.
+// `chosen` : ids des Update et uids des nouveaux cochés ; rien d'autre n'est écrit, appartenances comprises.
+// Les groupes existants reçoivent des chemins members/<uid> (memberPatch).
 export function importCalls(plan: ImportPlan, chosen: Set<string>, existing: Card[]): { create: NewCard[]; update: Record<string, Record<string, unknown>> } {
+  const added = plan.added.filter((c) => chosen.has(c.uid));
   const updates = plan.updated.filter((u) => chosen.has(u.id));
-  const ok = new Set([...plan.added.map((c) => c.uid), ...updates.flatMap((u) => existing.find((c) => c.id === u.id)?.uid ?? [])]);
-  const create: NewCard[] = [...plan.added];
-  const update: Record<string, Record<string, unknown>> = Object.fromEntries(updates.map((u) => [u.id, u.patch]));
+  const ok = new Set([...added.map((c) => c.uid), ...updates.flatMap((u) => existing.find((c) => c.id === u.id)?.uid ?? [])]);
+  const create: NewCard[] = [...added];
+  const update: Record<string, Record<string, unknown>> = Object.fromEntries(updates.filter((u) => Object.keys(u.patch).length).map((u) => [u.id, u.patch]));
   for (const [name, uids] of Object.entries(plan.groups.join)) {
     const members = uids.filter((u) => ok.has(u));
     if (!members.length) continue;
-    const g = existing.find((c) => isGroup(c) && key(fullName(c)) === key(name));
+    const g = findGroup(existing, name);
     if (g) update[g.id] = memberPatch(g, members, true);
     else create.push({ uid: newUid(), kind: 'group', name: { full: name }, members: Object.fromEntries(members.map((u) => [u, true])) });
   }
