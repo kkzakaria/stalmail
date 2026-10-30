@@ -80,7 +80,7 @@ export function CtColorPicker({ value, onChange }: { value: string; onChange: (h
 }
 
 // Palette de l'avatar (et de l'icône d'un groupe, avec image : portage d'IconCustomizer) : la couleur n'est enregistrée
-// qu'à la fermeture (pas une requête par mouvement du curseur). Échap ne ferme que la palette.
+// qu'à la fermeture (pas une requête par mouvement du curseur). Échap ne ferme que la palette et annule le choix.
 export function ColorPalette({ color, label, image, onImage, onClose }: {
   color: string;
   label: string;
@@ -90,7 +90,7 @@ export function ColorPalette({ color, label, image, onImage, onClose }: {
 }) {
   const [cur, setCur] = useState(color);
   const [custom, setCustom] = useState(!CT_COLORS.includes(color));
-  useEscape(() => onClose(cur));
+  useEscape(() => onClose(color));
   return (
     <>
       <div className="ct-menu-scrim" onClick={() => onClose(cur)} />

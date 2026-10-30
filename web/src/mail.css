@@ -861,7 +861,7 @@ button { font-family: inherit; cursor: pointer; }
 .chip.invalid { background: color-mix(in oklab, #d6493b 14%, transparent); color: #d6493b; padding-left: 9px; }
 .chip-x { display: grid; place-items: center; width: 18px; height: 18px; border: none; border-radius: 50%; background: none; color: var(--muted); padding: 0; flex: none; }
 .chip-x:hover { background: var(--hover); color: var(--ink); }
-.rcpt-list { position: absolute; left: 0; top: calc(100% - 2px); width: min(400px, 100%); z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-lg); padding: 6px; }
+.rcpt-list { position: absolute; left: 0; top: calc(100% - 2px); width: min(400px, 100%); z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-lg); padding: 6px; max-height: min(320px, 50vh); overflow-y: auto; }
 .rcpt-opt { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: var(--r-sm); cursor: pointer; }
 .rcpt-opt.on { background: var(--sel); }
 .rcpt-txt { display: flex; flex-direction: column; min-width: 0; }

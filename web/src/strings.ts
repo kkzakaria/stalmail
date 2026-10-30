@@ -120,13 +120,12 @@ export const t = {
       {
         title: 'Liste de suggestions (destinataires)',
         items: [
-          { keys: ['↑', '↓'], desc: 'Choisir une suggestion' },
-          { keys: ['Entrée'], desc: 'Valider la suggestion' },
-          { keys: ['Tab'], desc: 'Valider la suggestion' },
+          { keys: ['↑', '↓'], alt: true, desc: 'Choisir une suggestion' },
+          { keys: ['Entrée', 'Tab'], alt: true, desc: 'Valider la suggestion' },
           { keys: ['Échap'], desc: 'Fermer la liste' },
         ],
       },
-    ] as { title: string; combo?: boolean; items: { keys: string[]; desc: string }[] }[],
+    ] as { title: string; combo?: boolean; items: { keys: string[]; alt?: boolean; desc: string }[] }[],
     gestureList: [
       { icon: 'archive', bg: '#2f9e64', title: 'Glisser vers la droite', desc: 'Archive la conversation.' },
       { icon: 'trash2', bg: '#d6493b', title: 'Glisser vers la gauche', desc: 'Déplace la conversation vers la corbeille.' },

@@ -4,12 +4,13 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { t } from '../strings';
 import { Icon } from './icons';
 
-function Keys({ keys, combo }: { keys: string[]; combo?: boolean }) {
+// combo : touches l'une après l'autre ; alt : l'une ou l'autre ; sinon ensemble.
+function Keys({ keys, combo, alt }: { keys: string[]; combo?: boolean; alt?: boolean }) {
   return (
     <span className="kr-keys">
       {keys.map((k, i) => (
         <Fragment key={i}>
-          {i > 0 && (combo ? <span className="kr-then">{t.help.then}</span> : <span className="kr-plus">+</span>)}
+          {i > 0 && (combo ? <span className="kr-then">{t.help.then}</span> : <span className="kr-plus">{alt ? '/' : '+'}</span>)}
           <kbd className="kc">{k}</kbd>
         </Fragment>
       ))}
@@ -87,7 +88,7 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
                 {g.items.map((it) => (
                   <div className="kbd-row" key={it.desc}>
                     <span className="kr-desc">{it.desc}</span>
-                    <Keys keys={it.keys} combo={g.combo} />
+                    <Keys keys={it.keys} combo={g.combo} alt={it.alt} />
                   </div>
                 ))}
               </div>

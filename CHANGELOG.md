@@ -12,6 +12,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - Groupes de contacts.
 - Auto-complétion des destinataires (À, Cc, Cci) en pastilles : contacts, groupes et adresses déjà écrites.
 - Import Google Contacts (fichier vCard ou CSV) avec un écran de validation : l'import complète le carnet sans jamais effacer ce qui y est déjà.
+  Limites : les photos de Google Contacts ne sont pas importées ; les notes, favoris et couleurs du carnet ne sont jamais modifiés par l'import ; les libellés Gmail deviennent des groupes ; les fichiers vCard 2.1 encodés en quoted-printable ne sont pas pris en charge.
 - Export des contacts en vCard.
 
 ### Migration

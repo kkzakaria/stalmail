@@ -58,6 +58,25 @@ test('auto-complétion : contact créé par JMAP proposé, pastille, envoi', asy
   await expect(row(page, subject)).toBeVisible({ timeout: 20_000 });
 });
 
+test('auto-complétion : une adresse complète tapée n’est pas remplacée par une suggestion qui la contient', async ({ page }) => {
+  const stamp = Date.now();
+  await createCard(`Jo Ann ${stamp}`, `joann.${stamp}@ex.test`);
+  await start(page);
+  await page.getByRole('button', { name: 'Nouveau message' }).first().click();
+  const c = page.getByRole('dialog', { name: 'Rédaction' });
+  const to = c.getByLabel('À', { exact: true });
+  await to.pressSequentially(`ann.${stamp}@ex.test`);
+  await expect(c.getByRole('option', { name: new RegExp(`Jo Ann ${stamp}`) })).toBeVisible();
+  await to.press('Enter');
+  await expect(c.locator('.chip')).toHaveCount(1);
+  await expect(c.locator('.chip')).toHaveAttribute('title', `ann.${stamp}@ex.test`);
+  // ↓ puis Entrée : la suggestion choisie explicitement est prise.
+  await to.pressSequentially(`ann.${stamp}@ex.test`);
+  await to.press('ArrowDown');
+  await to.press('Enter');
+  await expect(c.locator('.chip').nth(1)).toHaveAttribute('title', `joann.${stamp}@ex.test`);
+});
+
 test('répondre dans l’éditeur : le destinataire est prérempli en pastille', async ({ page }) => {
   await start(page);
   const subject = `réponse pastille ${Date.now()}`;
@@ -133,6 +152,15 @@ test('carnet : favori, couleur, suppression', async ({ page }) => {
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Personnaliser l’avatar' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name })).toBeVisible();
+  // Échap annule : une couleur saisie puis abandonnée n'est pas enregistrée.
+  await page.getByRole('button', { name: 'Personnaliser l’avatar' }).click();
+  const pal = page.getByRole('dialog', { name: 'Personnaliser l’avatar' });
+  await pal.getByRole('button', { name: /Personnalisée/ }).click();
+  await pal.getByRole('textbox', { name: 'Personnalisée' }).fill('#123456');
+  await page.keyboard.press('Escape');
+  await expect(pal).toHaveCount(0);
+  await page.waitForTimeout(1000); // une écriture éventuelle aurait eu le temps de partir
+  expect(((await getCard(id))!.vCard?.properties ?? []).find((p: string[]) => p[0] === 'x-stalmail-color')).toBeUndefined();
   await page.getByRole('button', { name: 'Personnaliser l’avatar' }).click();
   const swatch = page.getByRole('dialog', { name: 'Personnaliser l’avatar' }).locator('.ct-sw:not(.on)').first();
   const color = (await swatch.getAttribute('title'))!;
