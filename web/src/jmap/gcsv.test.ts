@@ -112,3 +112,11 @@ describe('parseGoogleCsv : CSV Outlook, débordement dans les notes', () => {
     expect(c.phones).toBeUndefined();
   });
 });
+
+it('CSV Google : cellule à plusieurs valeurs vides (« ::: » seul) ne donne pas « ::: » comme valeur', () => {
+  const [c] = parseGoogleCsv('First Name,Address 1 - Street,Address 1 - City,Address 1 - Postal Code\nN,1 rue A ::: 2 rue B, ::: ,69001 ::: 75002');
+  expect(Object.values(c.addresses!).map((a) => a.components)).toEqual([
+    [{ kind: 'name', value: '1 rue A' }, { kind: 'postcode', value: '69001' }],
+    [{ kind: 'name', value: '2 rue B' }, { kind: 'postcode', value: '75002' }],
+  ]);
+});

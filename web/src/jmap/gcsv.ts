@@ -2,7 +2,8 @@
 // (« E-mail Address », « Mobile Phone », « Home Street »…, catégories séparées par « ; »).
 import { FAVORITE, newUid, type NewCard } from './contacts';
 
-const SEP = ' ::: ';
+// Plusieurs valeurs dans une cellule ; valeurs vides possibles (« ::: » seul) : découpe avant de retirer les espaces.
+const SEP = /\s*:::\s*/;
 
 // RFC 4180 : guillemets, "" et retours à la ligne entre guillemets.
 function rows(text: string): string[][] {
@@ -64,7 +65,7 @@ export function parseGoogleCsv(text: string): NewCard[] {
   const outlook = head.includes('E-mail Address');
   for (const r of body) {
     const get = (h: string) => (r[head.indexOf(h)] ?? '').trim();
-    const list = (h: string) => get(h).split(SEP).map((x) => x.trim());
+    const list = (h: string) => (r[head.indexOf(h)] ?? '').split(SEP).map((x) => x.trim());
     const lab = (p: string) => list(`${p} - Label`).map((x, i) => x || list(`${p} - Type`)[i] || '');
     const first = (...hs: string[]) => hs.map(get).find(Boolean) ?? '';
     const nums = (re: RegExp) => [...new Set(head.flatMap((h) => re.exec(h)?.[1] ?? []))];
