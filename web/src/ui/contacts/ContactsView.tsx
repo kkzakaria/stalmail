@@ -207,9 +207,12 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
   };
 
   // Ajout d'une suggestion : le sync met à jour le carnet, la suggestion disparaît (dérivée).
+  const adding = useRef(new Set<string>()); // double clic : une seule carte par adresse
   const addSuggestion = (s: Correspondent) => {
+    if (adding.current.has(s.email)) return;
+    adding.current.add(s.email);
     const name = s.name || s.email;
-    void run(() => store.create([{ uid: newUid(), kind: 'individual', name: { full: name }, emails: { e1: { address: s.email } } }]), t.contacts.created(name));
+    void run(() => store.create([{ uid: newUid(), kind: 'individual', name: { full: name }, emails: { e1: { address: s.email } } }]), t.contacts.created(name)).finally(() => adding.current.delete(s.email));
   };
 
   const favorite = (c: Card) => {

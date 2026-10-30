@@ -222,7 +222,7 @@ test('formulaire : groupe créé à la volée puis « Créer le contact » direc
 
 test('suggestions : un correspondant fréquent est proposé, ajouté au carnet, et sa fiche liste ses conversations', async ({ page }) => {
   const stamp = Date.now();
-  const bob = `bob.${stamp}@example.test`;
+  const bob = `totp+bob${stamp}@example.test`; // sous-adresse d'un compte local : livrée localement, aucun rebond externe
   await start(page);
   for (const n of [1, 2]) {
     await page.getByRole('button', { name: 'Nouveau message' }).first().click();
