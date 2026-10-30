@@ -3,7 +3,7 @@ import { filterHelp } from './Help';
 
 describe('filtre de l’aide', () => {
   it('sans requête : tout ; avec requête : descriptions, touches et gestes, sans accents ni casse', () => {
-    expect(filterHelp('').groups).toHaveLength(4);
+    expect(filterHelp('').groups).toHaveLength(5);
     expect(filterHelp('').gestures).toHaveLength(3);
     const r = filterHelp('CORBEILLE');
     expect(r.groups.flatMap((g) => g.items.map((i) => i.desc))).toEqual(['Corbeille']);

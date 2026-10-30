@@ -176,3 +176,35 @@ describe('upload et session', () => {
     expect((s.seen.at(-1)!.body as { using: string[] }).using).toContain('urn:ietf:params:jmap:submission');
   });
 });
+
+describe('contacts', () => {
+  const CT = 'urn:ietf:params:jmap:contacts';
+  const WITH = {
+    ...SESSION,
+    accounts: {
+      acc1: { name: 'alice@a.fr', isPersonal: true, accountCapabilities: { 'urn:ietf:params:jmap:mail': {}, [CT]: {} } },
+      grp: { name: 'equipe@a.fr', isPersonal: false, accountCapabilities: { 'urn:ietf:params:jmap:mail': {} } },
+    },
+  };
+  it('contacts: true vise le compte principal même si un compte partagé est actif, et annonce la capacité', async () => {
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(WITH) : json({ methodResponses: [] })));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T', 'T']), fetch: s.fetch });
+    await c.loadSession();
+    c.setAccount('grp');
+    await c.request([['ContactCard/get', { ids: null }, 'c']], { contacts: true });
+    const body = s.seen.at(-1)!.body as { using: string[]; methodCalls: Invocation[] };
+    expect(body.using).toContain(CT);
+    expect(body.methodCalls[0][1]).toMatchObject({ accountId: 'acc1' });
+    await c.request([['Mailbox/get', { ids: null }, 'm']]);
+    const mail = s.seen.at(-1)!.body as { using: string[]; methodCalls: Invocation[] };
+    expect(mail.using).not.toContain(CT);
+    expect(mail.methodCalls[0][1]).toMatchObject({ accountId: 'grp' });
+  });
+  it('session.contacts reflète la capacité du compte principal', async () => {
+    const a = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(WITH)).fetch });
+    expect((await a.loadSession()).contacts).toBe(true);
+    const none = { ...WITH, accounts: { acc1: { name: 'a', isPersonal: true, accountCapabilities: { 'urn:ietf:params:jmap:mail': {} } } } };
+    const b = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(none)).fetch });
+    expect((await b.loadSession()).contacts).toBe(false);
+  });
+});

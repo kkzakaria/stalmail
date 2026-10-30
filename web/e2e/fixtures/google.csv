@@ -1,0 +1,4 @@
+First Name,Middle Name,Last Name,Organization Name,Organization Title,Notes,Labels,E-mail 1 - Label,E-mail 1 - Value,Phone 1 - Label,Phone 1 - Value
+Bruno,,Test,,,,* myContacts,* Home,bruno.import@ex.test,Mobile,+33 6 55 44 33 22
+Denise,,Morel,,,,* myContacts ::: Amis,* Home,denise.import@ex.test,,
+Sans,,Courriel,,,,* myContacts,,,Mobile,+33 6 12 12 12 12

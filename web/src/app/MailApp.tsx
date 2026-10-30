@@ -1,14 +1,18 @@
 // Application de messagerie (spec §7) : route ↔ store, push, actions optimistes avec annulation, modales, toasts.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { JmapError, type Client, type JmapAccount } from '../jmap/client';
+import { JmapError, result, type Client, type JmapAccount } from '../jmap/client';
 import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
 import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
+import { useContacts, type ContactStore } from '../jmap/contactStore';
 import { startPush } from '../jmap/push';
+import { suggest } from '../jmap/suggest';
 import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
 import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
+import { exactRecent, recentCalls, type RecentMail } from '../jmap/contactMail';
+import { ContactsView } from '../ui/contacts/ContactsView';
 import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
 import { MailList } from '../ui/MailList';
@@ -38,9 +42,10 @@ const viewOf = (r: Route): View | null =>
   r.name === 'folder' ? { kind: 'folder', folder: r.folder } : r.name === 'label' ? { kind: 'label', id: r.id } : r.name === 'search' ? { kind: 'search', q: r.q } : null;
 const threadOf = (r: Route) => (r.name === 'folder' || r.name === 'label' || r.name === 'search' ? r.threadId : undefined);
 
-export function MailApp({ client, store, onLogout }: { client: Client; store: Store; onLogout: () => void }) {
+export function MailApp({ client, store, contacts, onLogout }: { client: Client; store: Store; contacts: ContactStore; onLogout: () => void }) {
   const route = useRoute();
   const s = useStore(store);
+  const cs = useContacts(contacts); // carnet indisponible : listes vides, la rédaction fonctionne quand même
   const touch = useMedia('(hover: none) and (pointer: coarse)');
   const [theme, setTheme] = useState<Theme>(getTheme);
   const [navOpen, setNavOpen] = useState(false);
@@ -72,7 +77,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const send = useSend(client, store, show, openCompose);
   // Un cache d'images intégrées par éditeur ouvert.
   const inline = useMemo(() => inliner(client.upload), [client, compose?.key]); // eslint-disable-line react-hooks/exhaustive-deps
-  const newMessage = useCallback(() => openCompose({ to: '', cc: '', bcc: '', subject: '', html: '', attachments: [], inline: [], inReplyTo: null, references: null }), [openCompose]);
+  const newMessage = useCallback((to = '') => openCompose({ to, cc: '', bcc: '', subject: '', html: '', attachments: [], inline: [], inReplyTo: null, references: null }), [openCompose]);
   const view = viewOf(route);
   const viewKey = view ? JSON.stringify(view) : '';
   const threadId = threadOf(route);
@@ -93,8 +98,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
   const email = shared && account ? account.name : username;
   const user = { email, name: (identity && fromOf(identity).name) || email.split('@')[0] };
 
-  // Réglages et Aide occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
-  const mode = route.name === 'settings' || route.name === 'help' ? route.name : null;
+  // Réglages, Aide et Contacts occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
+  const mode = route.name === 'settings' || route.name === 'help' || route.name === 'contacts' ? route.name : null;
   const leave = useCallback(() => navigate({ name: 'folder', folder: 'inbox' }), []);
   const prefs = usePrefs();
   useEffect(() => applyAppearance(prefs), [prefs]);
@@ -119,7 +124,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     let cancelled = false;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
-      push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
+      void contacts.load(); // un échec n'affecte pas le courrier (état 'error')
+      push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => { void store.sync(); void contacts.sync(); } });
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
       // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
       const s = client.session()!;
@@ -136,7 +142,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       clearInterval(poll);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [store, client, boot]);
+  }, [store, contacts, client, boot]);
 
   // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
   // Arrivées rapprochées (moins de 6 s) : le toast affiche leur total, pas seulement la dernière.
@@ -215,6 +221,18 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     if (s.status === 'ready') void ensureIdentity();
   }, [s.status, ensureIdentity]);
 
+  // Correspondants (suggestions) : lus au premier besoin (rédaction ou Contacts), pas au démarrage ; relus à chaque
+  // ouverture de Contacts pour ne pas rester figés.
+  const inContacts = route.name === 'contacts';
+  const composing = !!compose;
+  const corrBoot = useRef(-1);
+  useEffect(() => {
+    const session = client.session();
+    if (s.status !== 'ready' || !session || !(inContacts || (composing && corrBoot.current !== boot))) return;
+    corrBoot.current = boot;
+    void contacts.loadCorrespondents(rolesOf(store.getState().mailboxes), session.username);
+  }, [inContacts, composing, s.status, boot, client, contacts, store]);
+
   // Changer de compte (comptes de groupe, boîtes partagées) : tout est rechargé pour ce compte.
   const switchAccount = (a: JmapAccount) => {
     if (composeOpen.current) return show(t.compose.alreadyOpen);
@@ -223,6 +241,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     client.setAccount(a.id);
     rememberAccount(a.id);
     store.reset();
+    contacts.reset();
     identityLoad.current = null;
     setIdentity(null);
     setCanSend(true);
@@ -479,6 +498,8 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
           />
         ) : route.name === 'help' ? (
           <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
+        ) : route.name === 'contacts' ? (
+          <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => exactRecent(result<{ list: RecentMail[] }>(r, 'g').list, emails))} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
         ) : (
           <>
             <MailList
@@ -539,9 +560,10 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
               if (saved) show(t.compose.draftSaved);
             }}
             onError={(msg) => show(msg)}
+            suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)}
           />
         ) : (
-          <button type="button" className="fab" aria-label={t.compose.new} title={t.compose.new} onClick={newMessage}>
+          <button type="button" className="fab" aria-label={t.compose.new} title={t.compose.new} onClick={() => newMessage()}>
             <Icon name="compose" size={19} />
             <span className="fab-label">{t.compose.new}</span>
           </button>

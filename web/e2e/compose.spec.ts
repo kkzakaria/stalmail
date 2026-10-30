@@ -79,6 +79,7 @@ test('brouillon rouvert puis vidé : supprimé à la fermeture (issue #12)', asy
   await row(page, subject).click();
   const d = page.getByRole('dialog', { name: 'Rédaction' });
   await d.getByLabel('À', { exact: true }).fill('');
+  await d.getByLabel('À', { exact: true }).press('Backspace'); // retire la pastille du destinataire
   await d.getByLabel('Objet').fill('');
   await d.getByRole('textbox', { name: 'Corps du message' }).fill('');
   await d.getByRole('button', { name: 'Fermer' }).click();

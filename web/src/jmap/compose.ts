@@ -1,6 +1,7 @@
 // Rédaction (spec §7.3) : destinataires, réponses, citations, structure MIME, enveloppe. Fonctions pures.
 // htmlToText s'appuie sur DOMParser (document inerte : aucun script, aucune ressource chargée).
 import { t } from '../strings';
+import { splitRecipients } from './chips';
 import type { Address, FullEmail } from './mail';
 
 export interface Recipients { valid: Address[]; invalid: string[] }
@@ -41,19 +42,8 @@ const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:".]{2,}$/;
 
 // « Nom <adresse> » ou « adresse », séparés par virgule ou point-virgule (hors guillemets).
 export function parseRecipients(input: string): Recipients {
-  const parts: string[] = [];
-  let cur = '';
-  let quoted = false;
-  for (const ch of input) {
-    if (ch === '"') quoted = !quoted;
-    if ((ch === ',' || ch === ';') && !quoted) {
-      parts.push(cur);
-      cur = '';
-    } else cur += ch;
-  }
-  parts.push(cur);
   const out: Recipients = { valid: [], invalid: [] };
-  for (const raw of parts.map((p) => p.trim()).filter(Boolean)) {
+  for (const raw of splitRecipients(input).filter(Boolean)) {
     // « Nom <adresse> » découpé sans expression régulière : un nom choisi par l'expéditeur (longue suite d'espaces)
     // ne doit pas déclencher de retour arrière quadratique (audit F3, ReDoS).
     const lt = raw.lastIndexOf('<');

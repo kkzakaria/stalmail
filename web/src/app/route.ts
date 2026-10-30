@@ -8,7 +8,8 @@ export type Route =
   | { name: 'label'; id: string; threadId?: string }
   | { name: 'search'; q: string; threadId?: string }
   | { name: 'settings'; section: string }
-  | { name: 'help' };
+  | { name: 'help' }
+  | { name: 'contacts'; tab: 'contacts' | 'groups'; id?: string };
 
 const isFolder = (s: string): s is Folder => (FOLDERS as readonly string[]).includes(s);
 const safeDec = (s: string) => {
@@ -31,6 +32,7 @@ export function parseRoute(pathname: string, search = ''): Route {
   }
   if (a === 'settings') return { name: 'settings', section: dec(b) ?? 'profile' };
   if (a === 'help') return { name: 'help' };
+  if (a === 'contacts') return b === 'groups' ? clean({ name: 'contacts', tab: 'groups', id: dec(c) }) : clean({ name: 'contacts', tab: 'contacts', id: dec(b) });
   return { name: 'folder', folder: 'inbox' };
 }
 
@@ -51,6 +53,8 @@ export function formatRoute(r: Route): string {
       return `/settings/${enc(r.section)}`;
     case 'help':
       return '/help';
+    case 'contacts':
+      return `/contacts${r.tab === 'groups' ? '/groups' : ''}${thread(r.id)}`;
   }
 }
 

@@ -15,6 +15,10 @@ describe('routes (spec §7.1)', () => {
     ['/search', '?q=devis+projet&thread=T3', { name: 'search', q: 'devis projet', threadId: 'T3' }],
     ['/settings/appearance', '', { name: 'settings', section: 'appearance' }],
     ['/help', '', { name: 'help' }],
+    ['/contacts', '', { name: 'contacts', tab: 'contacts' }],
+    ['/contacts/c1', '', { name: 'contacts', tab: 'contacts', id: 'c1' }],
+    ['/contacts/groups', '', { name: 'contacts', tab: 'groups' }],
+    ['/contacts/groups/abc', '', { name: 'contacts', tab: 'groups', id: 'abc' }],
   ])('%s%s', (path, search, route) => {
     expect(parseRoute(path, search)).toEqual(route);
     expect(roundTrip(route)).toEqual(route);
