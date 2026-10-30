@@ -1,0 +1,195 @@
+// Import de contacts (spec §6, maquette import.html) : fichier vCard ou CSV Google déposé, plan affiché, rien n'est
+// écrit avant validation. Ordre : cartes et groupes créés (par lots), puis mises à jour (complément et membres).
+import { useRef, useState, type DragEvent } from 'react';
+import { useFocusTrap } from '../../app/useFocusTrap';
+import type { ContactStore } from '../../jmap/contactStore';
+import { addressText, emailsOf, fullName, isGroup, type Card } from '../../jmap/contacts';
+import { looksLikeCsv, parseGoogleCsv } from '../../jmap/gcsv';
+import { importCalls, planImport, type Gain, type ImportPlan } from '../../jmap/importPlan';
+import { parseVcf } from '../../jmap/vcard';
+import { t } from '../../strings';
+import { Icon } from '../icons';
+
+const SHOWN = 5; // nouveaux visibles avant « … N autres »
+const LABEL: Record<Gain['field'], string> = {
+  emails: t.contacts.email, phones: t.contacts.phone, addresses: t.contacts.address, organizations: t.contacts.company,
+  titles: t.contacts.role, name: t.contacts.fullName, groups: t.contacts.groupsCard,
+};
+
+// Valeurs actuelles du carnet pour un champ complété.
+function current(c: Card | undefined, field: Gain['field'], cards: Card[]): string[] {
+  if (!c) return [];
+  const v = <T,>(m: Record<string, T> | undefined, f: (x: T) => string | undefined) => Object.values(m ?? {}).map(f).filter((x): x is string => !!x?.trim());
+  switch (field) {
+    case 'emails': return v(c.emails, (x) => x.address);
+    case 'phones': return v(c.phones, (x) => x.number);
+    case 'addresses': return v(c.addresses, addressText);
+    case 'organizations': return v(c.organizations, (x) => x.name);
+    case 'titles': return v(c.titles, (x) => x.name);
+    case 'name': return c.name?.full?.trim() || c.name?.components?.length ? [fullName(c)] : [];
+    case 'groups': return cards.filter((g) => isGroup(g) && g.members?.[c.uid]).map(fullName);
+  }
+}
+
+export function ImportDialog({ store, target, onClose, onToast }: {
+  store: ContactStore;
+  target?: string; // nom du groupe : « Importer dans… »
+  onClose: () => void;
+  onToast: (msg: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const [plan, setPlan] = useState<{ p: ImportPlan; existing: Card[] } | null>(null);
+  const [chosen, setChosen] = useState<Set<string>>(() => new Set());
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [all, setAll] = useState(false);
+  const [over, setOver] = useState(false);
+  useFocusTrap(ref, () => !busy && onClose());
+
+  const read = async (file?: File) => {
+    if (!file) return;
+    setMsg(t.contacts.importReading);
+    try {
+      const text = await file.text();
+      const incoming = looksLikeCsv(file.name, text) ? parseGoogleCsv(text) : parseVcf(text);
+      if (!incoming.length) return setMsg(t.contacts.importUnreadable);
+      // P. ex. un CSV Outlook : des lignes lues, aucune colonne d'e-mail reconnue.
+      if (!incoming.some((c) => emailsOf(c).some((e) => e.trim()))) return setMsg(t.contacts.importNoEmail);
+      const existing = store.getState().cards;
+      const p = planImport(incoming, existing, target);
+      setPlan({ p, existing });
+      setChosen(new Set([...p.added.map((c) => c.uid), ...p.updated.map((u) => u.id)]));
+      setMsg(null);
+    } catch {
+      setMsg(t.contacts.importUnreadable);
+    }
+  };
+  const drop = (e: DragEvent) => {
+    e.preventDefault();
+    setOver(false);
+    void read(e.dataTransfer.files[0]);
+  };
+  const toggle = (k: string) => setChosen((s) => {
+    const n = new Set(s);
+    if (n.has(k)) n.delete(k);
+    else n.add(k);
+    return n;
+  });
+
+  const p = plan?.p;
+  const nNew = p ? p.added.filter((c) => chosen.has(c.uid)).length : 0;
+  const nUpd = p ? p.updated.filter((u) => chosen.has(u.id)).length : 0;
+
+  const apply = async () => {
+    if (!plan) return;
+    setBusy(true);
+    try {
+      const { create, update } = importCalls(plan.p, chosen, plan.existing);
+      if (create.length) await store.create(create);
+      for (const [id, patch] of Object.entries(update)) await store.update(id, patch);
+      onToast(t.contacts.imported(nNew, nUpd));
+      onClose();
+    } catch {
+      // Rien de masqué : le message reste ; un nouvel essai repasse par le plan (sans doublon).
+      setFailed(true);
+      setBusy(false);
+    }
+  };
+
+  const sum: [number, string, string][] = p ? [
+    [p.added.length, t.contacts.sumNew(p.added.length), 'new'],
+    [p.updated.length, t.contacts.sumUpd, 'upd'],
+    [p.same, t.contacts.sumSame(p.same), ''],
+    [p.noEmail, t.contacts.sumNoEmail(p.noEmail), ''],
+    [p.ambiguous.length, t.contacts.sumAmbiguous, 'amb'],
+    [p.groups.create.length, t.contacts.sumGroups(p.groups.create.length), ''],
+  ] : [];
+  const added = p ? (all ? p.added : p.added.slice(0, SHOWN)) : [];
+  const byId = (id: string) => plan?.existing.find((c) => c.id === id);
+
+  return (
+    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+      <div ref={ref} className="modal ct-imp" role="dialog" aria-modal="true" aria-labelledby="imp-t">
+        <div className="ct-imp-hd">
+          <div className="modal-t" id="imp-t">{target ? t.contacts.importTitleInto(target) : t.contacts.importTitle}</div>
+          <button type="button" className="icon-btn sm" onClick={onClose} disabled={busy} aria-label={t.contacts.close} title={t.contacts.close}><Icon name="x" size={15} /></button>
+        </div>
+
+        {!p ? (
+          <div className={'ct-imp-drop' + (over ? ' over' : '')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={drop}>
+            <Icon name="upload" size={22} />
+            <p>{t.contacts.importDrop}</p>
+            <button type="button" className="btn-soft" onClick={() => input.current?.click()}>{t.contacts.importPick}</button>
+            <input ref={input} type="file" hidden accept=".vcf,.csv,text/vcard,text/csv" aria-label={t.contacts.importInput}
+              onChange={(e) => { void read(e.target.files?.[0]); e.target.value = ''; }} />
+            {msg && <p className="ct-imp-msg" role="status">{msg}</p>}
+          </div>
+        ) : (
+          <>
+            <div className="ct-imp-sum" aria-label={t.contacts.importTitle}>
+              {sum.filter(([n], i) => n || i < 2).map(([n, label, cls]) => <span key={label} className={cls}><b>{n}</b> {label}</span>)}
+            </div>
+            <div className="ct-imp-body scroll">
+              {!p.added.length && !p.updated.length && <p className="ct-hint">{t.contacts.nothingNew}</p>}
+              {p.added.length > 0 && (
+                <section aria-label={t.contacts.secNew}>
+                  <div className="ct-imp-sec">{t.contacts.secNew}</div>
+                  {added.map((c) => (
+                    <label className="ct-imp-row" key={c.uid}>
+                      <input type="checkbox" checked={chosen.has(c.uid)} onChange={() => toggle(c.uid)} disabled={busy} />
+                      <b>{fullName(c)}</b><span>{Object.values(c.emails ?? {})[0]?.address}</span>
+                    </label>
+                  ))}
+                  {!all && p.added.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll(true)}>{t.contacts.more(p.added.length - SHOWN)}</button>}
+                </section>
+              )}
+              {p.updated.length > 0 && (
+                <section aria-label={t.contacts.secUpd}>
+                  <div className="ct-imp-sec">{t.contacts.secUpd}</div>
+                  <p className="ct-hint">{t.contacts.secUpdHint}</p>
+                  {p.updated.map((u) => (
+                    <div className="ct-imp-row upd" key={u.id}>
+                      <label><input type="checkbox" checked={chosen.has(u.id)} onChange={() => toggle(u.id)} disabled={busy} /><b>{u.name}</b></label>
+                      <div className="ct-imp-diff">
+                        <span /><span className="h">{t.contacts.inBook}</span><span className="h">{t.contacts.inFile}</span>
+                        {u.gains.map((g) => (
+                          <div className="ct-imp-g" key={g.field}>
+                            <span className="h">{LABEL[g.field]}</span>
+                            <span className="old">{current(byId(u.id), g.field, plan!.existing).join(', ') || '—'}</span>
+                            <span className="nw">{g.values.map((v) => `+ ${v}`).join(', ')}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              )}
+              {p.ambiguous.length > 0 && (
+                <section aria-label={t.contacts.secAmbiguous}>
+                  <div className="ct-imp-sec">{t.contacts.secAmbiguous}</div>
+                  {p.ambiguous.map((a, i) => (
+                    <div className="ct-imp-row amb" key={i}>
+                      <b>{a.name}</b><span>{a.emails.join(', ')}</span>
+                      <small>{a.reason === 'several' ? t.contacts.ambSeveral : t.contacts.ambShared}</small>
+                    </div>
+                  ))}
+                </section>
+              )}
+            </div>
+            {failed && <p className="ct-imp-msg err" role="alert">{t.contacts.importFailed}</p>}
+            <div className="modal-actions">
+              <button type="button" className="btn-soft" onClick={onClose} disabled={busy}>{failed ? t.contacts.close : t.contacts.cancel}</button>
+              {!failed && (
+                <button type="button" className="btn-primary" onClick={() => void apply()} disabled={busy || !(nNew + nUpd)}>
+                  {busy ? t.contacts.importing : t.contacts.importGo(nNew, nUpd)}
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { env, expectInbox, jmap, row, sendMail, signIn } from './helpers';
 
 const alice = () => env('E2E_ALICE_EMAIL');
@@ -249,4 +251,77 @@ test('suggestions : un correspondant fréquent est proposé, ajouté au carnet, 
   await expect(convs).toHaveCount(2, { timeout: 15_000 });
   await convs.first().click();
   await expect(page).toHaveURL(/\/search\?q=.*thread=/);
+});
+
+const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
+const allCards = async () => (await jmap([['ContactCard/get', { ids: null, properties: ['uid', 'name', 'kind', 'members', 'emails', 'phones', 'notes'] }, 'g']]))[0][1].list as Record<string, any>[];
+const byMail = (l: Record<string, any>[], email: string) => l.find((c) => Object.values<any>(c.emails ?? {}).some((e) => e.address === email));
+async function importFile(page: Page, file: string | { name: string; mimeType: string; buffer: Buffer }) {
+  await page.getByRole('button', { name: 'Importer / exporter' }).click();
+  await page.getByRole('menuitem', { name: 'Importer un fichier (.vcf, .csv)' }).click();
+  const d = page.getByRole('dialog', { name: 'Importer des contacts' });
+  await d.locator('input[type=file]').setInputFiles(file);
+  return d;
+}
+
+test('import Gmail (.vcf) : validation contact par contact, libellé → groupe, réimport sans doublon ; export de la sélection', async ({ page }) => {
+  const id = await createCard('Amélie Test', 'amelie.import@ex.test', { notes: { n: { note: 'note du carnet' } } });
+  await start(page);
+  await openContacts(page);
+
+  let d = await importFile(page, fixture('google.vcf'));
+  const sum = d.locator('.ct-imp-sum');
+  await expect(sum).toContainText('1 nouveau');
+  await expect(sum).toContainText('1 à valider');
+  await expect(sum).toContainText('1 sans e-mail');
+  await expect(d.getByText('+ +33 6 11 22 33 44')).toBeVisible();
+  await d.getByRole('checkbox', { name: 'Amélie Test' }).uncheck();
+  await d.getByRole('button', { name: 'Importer 1 · mettre à jour 0' }).click();
+  await expect(d).toHaveCount(0);
+  await expect.poll(async () => {
+    const l = await allCards();
+    const chloe = byMail(l, 'chloe.import@ex.test');
+    return !!chloe && !!l.find((c) => c.kind === 'group' && c.name?.full === 'Famille')?.members?.[chloe.uid];
+  }).toBe(true);
+  expect((await getCard(id))!.phones).toBeFalsy();
+
+  d = await importFile(page, fixture('google.vcf'));
+  await expect(sum).toContainText('0 nouveau');
+  await expect(sum).toContainText('1 à valider');
+  await expect(d.getByRole('checkbox', { name: 'Amélie Test' })).toBeChecked();
+  await d.getByRole('button', { name: 'Importer 0 · mettre à jour 1' }).click();
+  await expect(d).toHaveCount(0);
+  await expect.poll(async () => Object.values<any>((await getCard(id))!.phones ?? {}).map((p) => p.number)).toEqual(['+33 6 11 22 33 44']);
+  expect((await getCard(id))!.notes).toEqual({ n: { note: 'note du carnet' } });
+  expect((await allCards()).filter((c) => byMail([c], 'chloe.import@ex.test'))).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Sélectionner Chloé Martin' }).click();
+  const dl = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Exporter la sélection (.vcf)' }).click();
+  const file = await dl;
+  expect(file.suggestedFilename()).toBe('contacts.vcf');
+  const text = readFileSync((await file.path())!, 'utf8');
+  expect(text).toContain('BEGIN:VCARD');
+  expect(text).toContain('chloe.import@ex.test');
+});
+
+test('import Gmail (.csv) : nouveau et complément ; CSV non Google signalé', async ({ page }) => {
+  const id = await createCard('Bruno Test', 'bruno.import@ex.test');
+  await start(page);
+  await openContacts(page);
+
+  let d = await importFile(page, { name: 'outlook.csv', mimeType: 'text/csv', buffer: Buffer.from('First Name,Last Name,E-mail Address\nJean,Dupont,jean@ex.test\n') });
+  await expect(d.getByText('Aucune adresse e-mail reconnue dans ce fichier', { exact: false })).toBeVisible();
+  await d.getByRole('button', { name: 'Fermer' }).click();
+
+  d = await importFile(page, fixture('google.csv'));
+  const sum = d.locator('.ct-imp-sum');
+  await expect(sum).toContainText('1 nouveau');
+  await expect(sum).toContainText('1 à valider');
+  await expect(sum).toContainText('1 sans e-mail');
+  await d.getByRole('button', { name: 'Importer 1 · mettre à jour 1' }).click();
+  await expect(d).toHaveCount(0);
+  await expect.poll(async () => Object.values<any>((await getCard(id))!.phones ?? {}).map((p) => p.number)).toEqual(['+33 6 55 44 33 22']);
+  const l = await allCards();
+  expect(l.find((c) => c.kind === 'group' && c.name?.full === 'Amis')?.members?.[byMail(l, 'denise.import@ex.test')!.uid]).toBe(true);
 });

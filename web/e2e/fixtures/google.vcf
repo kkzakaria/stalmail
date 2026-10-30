@@ -1,0 +1,23 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Amélie Test
+N:Test;Amélie;;;
+EMAIL;TYPE=INTERNET;TYPE=HOME:amelie.import@ex.test
+TEL;TYPE=CELL:+33 6 11 22 33 44
+CATEGORIES:myContacts
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Chloé Martin
+N:Martin;Chloé;;;
+EMAIL;TYPE=INTERNET;TYPE=HOME:chloe.import@ex.test
+PHOTO:https://lh3.googleusercontent.com/contacts/exemple
+CATEGORIES:myContacts,Famille
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Sans Adresse
+N:Adresse;Sans;;;
+TEL;TYPE=CELL:+33 6 99 88 77 66
+CATEGORIES:myContacts
+END:VCARD

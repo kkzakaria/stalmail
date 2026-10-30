@@ -71,6 +71,18 @@ describe('planImport', () => {
     expect(p).toMatchObject({ same: 1, noEmail: 1, added: [] });
   });
 
+  it('adresses enregistrées sans espaces (nouveau et complément), vides retirées', () => {
+    const p = planImport([inc({ emails: mail('anne@x.fr', ' a2@x.fr ') }), inc({ name: { full: 'Bob' }, emails: mail(' bob@x.fr ', ' ') })], [anne]);
+    expect(Object.values(p.updated[0].patch.emails!).map((x) => x.address)).toEqual(['anne@x.fr', 'a2@x.fr']);
+    expect(p.updated[0].gains).toEqual([{ field: 'emails', values: ['a2@x.fr'] }]);
+    expect(Object.values(p.added[0].emails!).map((x) => x.address)).toEqual(['bob@x.fr']);
+  });
+
+  it('nom vide rempli par une entrée → nom à jour dans le récapitulatif', () => {
+    const p = planImport([inc({ name: { full: 'Carl' }, emails: mail('c@x.fr') })], [ex('2', { emails: mail('c@x.fr') })]);
+    expect(p.updated[0].name).toBe('Carl');
+  });
+
   it('téléphone +33 (0)6 … = 06 …', () => {
     const e = ex('3', { emails: mail('d@x.fr'), phones: { p: { number: '06 12 34 56 78' } } });
     expect(planImport([inc({ emails: mail('d@x.fr'), phones: { p: { number: '+33 (0)6 12 34 56 78' } } })], [e]).same).toBe(1);

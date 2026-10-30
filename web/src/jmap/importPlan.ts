@@ -42,7 +42,9 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
   const owners = new Map<string, Card[]>();
   for (const c of existing) if (!isGroup(c)) for (const e of mails(c)) owners.set(e, [...(owners.get(e) ?? []), c]);
 
-  const withMail = incoming.filter((c) => mails(c).length || (plan.noEmail++, false));
+  // Adresses écrites sans espaces ; une adresse vide n'est pas reprise.
+  const trimmed = incoming.map((c) => (c.emails ? { ...c, emails: Object.fromEntries(Object.entries(c.emails).flatMap(([k, e]) => (e.address.trim() ? [[k, { ...e, address: e.address.trim() }]] : []))) } : c));
+  const withMail = trimmed.filter((c) => mails(c).length || (plan.noEmail++, false));
   const count = new Map<string, number>();
   for (const c of withMail) for (const e of mails(c)) count.set(e, (count.get(e) ?? 0) + 1);
 
@@ -99,6 +101,7 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
 
     if (!gains.length) { plan.same++; continue; }
     Object.assign(u.patch, patch);
+    if (patch.name) u.name = name;
     for (const g of gains) {
       const prev = u.gains.find((x) => x.field === g.field);
       if (prev) prev.values.push(...g.values);

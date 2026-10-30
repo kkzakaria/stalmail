@@ -7,6 +7,7 @@ import { colorOf, colorPatch } from '../../jmap/cardColor';
 import { formatAddress } from '../../jmap/compose';
 import type { ContactState, ContactStore, Correspondent } from '../../jmap/contactStore';
 import { byId, byName, FAVORITE, fullName, isFavorite, isGroup, memberPatch, newUid, norm, type Card, type NewCard } from '../../jmap/contacts';
+import { toVcf } from '../../jmap/vcard';
 import { t } from '../../strings';
 import { Avatar, colorFor } from '../bits';
 import { Icon } from '../icons';
@@ -14,6 +15,7 @@ import { ConfirmModal } from '../Modal';
 import { ContactForm, type ContactFields, type FormResult } from './ContactForm';
 import { ContactSheet } from './ContactSheet';
 import { GroupsTab, newGroupName } from './GroupsTab';
+import { ImportDialog } from './ImportDialog';
 import { CtMenu, CtOpt } from './menu';
 
 type Sort = 'name' | 'nameDesc' | 'recent' | 'oldest';
@@ -39,12 +41,13 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
   const [q, setQ] = useState('');
   const [grp, setGrp] = useState<Filter>('all');
   const [sort, setSort] = useState<Sort>('name');
-  const [menu, setMenu] = useState<'filter' | 'bulkGroup' | null>(null);
+  const [menu, setMenu] = useState<'filter' | 'bulkGroup' | 'io' | null>(null);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const lastPick = useRef<string | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [confirm, setConfirm] = useState<Card[] | null>(null);
   const [fresh, setFresh] = useState<string | null>(null); // groupe juste créé : son nom prend le focus
+  const [importing, setImporting] = useState<{ target?: string } | null>(null);
 
   const contacts = useMemo(() => state.cards.filter((c) => !isGroup(c)), [state.cards]);
   const groups = useMemo(() => state.cards.filter(isGroup).sort(byName), [state.cards]);
@@ -62,12 +65,12 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
   }, [grp, groups]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || menu || form || confirm || /INPUT|TEXTAREA/.test(document.activeElement?.tagName ?? '')) return;
+      if (e.key !== 'Escape' || menu || form || confirm || importing || /INPUT|TEXTAREA/.test(document.activeElement?.tagName ?? '')) return;
       if (id) navigate({ name: 'contacts', tab }, { replace: true });
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [id, tab, menu, form, confirm]);
+  }, [id, tab, menu, form, confirm, importing]);
 
   const list = useMemo(() => {
     let l = contacts;
@@ -222,6 +225,20 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
     void run(() => store.update(c.id, { keywords }));
   };
 
+  const download = (cards: Card[]) => {
+    setMenu(null);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([toVcf(cards, state.cards)], { type: 'text/vcard' }));
+    a.download = 'contacts.vcf';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    onToast(t.contacts.exported(cards.length));
+  };
+  const startImport = (target?: string) => {
+    setMenu(null);
+    setImporting({ target });
+  };
+
   const groupName = grp === 'all' ? null : grp === 'sugg' ? t.contacts.suggestions : grp === 'fav' ? t.contacts.favorites : fullName(groups.find((g) => g.id === grp) ?? ({} as Card));
   const status = state.status === 'off' ? t.contacts.unavailable : state.status === 'error' ? t.contacts.loadFailed : state.status !== 'ready' ? t.contacts.loading : null;
 
@@ -259,6 +276,9 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
                 <b className="ct-bulk-n">{t.contacts.selected(picked.size)}</b>
                 <button type="button" className="icon-btn ghost-line" onClick={() => onCompose(toLine(pickedCards))} aria-label={t.contacts.writeSelection} title={t.contacts.writeSelection}>
                   <Icon name="compose" size={17} />
+                </button>
+                <button type="button" className="icon-btn ghost-line" onClick={() => download(pickedCards)} aria-label={t.contacts.exportSel} title={t.contacts.exportSel}>
+                  <Icon name="download" size={17} />
                 </button>
                 <div className="ct-tool">
                   <button type="button" className={'icon-btn ghost-line' + (menu === 'bulkGroup' ? ' open' : '')} aria-expanded={menu === 'bulkGroup'} onClick={() => setMenu(menu === 'bulkGroup' ? null : 'bulkGroup')} aria-label={t.contacts.addToGroup} title={t.contacts.addToGroup}>
@@ -314,6 +334,33 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
                       <CtOpt icon="sortDesc" label={t.contacts.sortNameDesc} on={sort === 'nameDesc'} onClick={() => setSort('nameDesc')} />
                       <CtOpt icon="clock" label={t.contacts.sortRecent} on={sort === 'recent'} onClick={() => setSort('recent')} />
                       <CtOpt icon="history" label={t.contacts.sortOldest} on={sort === 'oldest'} onClick={() => setSort('oldest')} />
+                    </CtMenu>
+                  )}
+                </div>
+                <div className="ct-tool">
+                  <button type="button" className={'icon-btn ghost-line' + (menu === 'io' ? ' open' : '')} aria-expanded={menu === 'io'} onClick={() => setMenu(menu === 'io' ? null : 'io')} aria-label={t.contacts.io} title={t.contacts.io}>
+                    <Icon name="importExport" size={17} />
+                  </button>
+                  {menu === 'io' && (
+                    <CtMenu onClose={() => setMenu(null)} width={260}>
+                      <button type="button" role="menuitem" className="pop-item" disabled={state.status !== 'ready'} onClick={() => startImport()}>
+                        <Icon name="upload" size={16} className="ico" /> {t.contacts.importFile}
+                      </button>
+                      {groups.length > 0 && state.status === 'ready' && (
+                        <>
+                          <div className="ph">{t.contacts.importInto}</div>
+                          {groups.map((g) => <CtOpt key={g.id} dot={colorOf(g)} label={fullName(g)} onClick={() => startImport(fullName(g))} />)}
+                        </>
+                      )}
+                      <div className="um-sep" />
+                      <button type="button" role="menuitem" className="pop-item" disabled={!contacts.length} onClick={() => download(contacts)}>
+                        <Icon name="download" size={16} className="ico" /> {t.contacts.exportAll}<span className="when">{contacts.length}</span>
+                      </button>
+                      {groupName && grp !== 'sugg' && (
+                        <button type="button" role="menuitem" className="pop-item" disabled={!list.length} onClick={() => download(list)}>
+                          <Icon name="filter" size={16} className="ico" /> {t.contacts.exportFilter(groupName)}<span className="when">{list.length}</span>
+                        </button>
+                      )}
                     </CtMenu>
                   )}
                 </div>
@@ -416,6 +463,7 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
         </div>
       )}
 
+      {importing && <ImportDialog store={store} target={importing.target} onClose={() => setImporting(null)} onToast={onToast} />}
       {form && <ContactForm card={form.card} seed={form.seed} cards={state.cards} onCancel={() => setForm(null)} onSave={save} onCreateGroup={(n) => createGroup(n)} />}
       {confirm && (
         <ConfirmModal
