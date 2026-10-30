@@ -24,8 +24,9 @@ function rows(text: string): string[][] {
 
 const ctx = (label: string): Record<string, boolean> | undefined => {
   const l = label.replace(/^\*\s*/, '').trim().toLowerCase();
-  return l === 'work' || l === 'travail' ? { work: true } : l === 'home' || l === 'domicile' ? { private: true } : undefined;
+  return /^(work|travail|bureau|professionnel)$/.test(l) ? { work: true } : /^(home|domicile|maison)$/.test(l) ? { private: true } : undefined;
 };
+const isMobile = (label: string) => /^(mobile|portable|cell)$/i.test(label.replace(/^\*\s*/, '').trim());
 
 // Outlook : téléphones par colonne, contexte et nature déduits du nom de colonne.
 const OUTLOOK_PHONE = /^(Primary|Home|Mobile|Company Main|Business|Assistant's|Other|Car|Radio|TTY\/TDD) (Phone|Fax)( 2)?$|^(ISDN|Telex|Callback|Pager)$/;
@@ -33,28 +34,33 @@ const place = (h: string): Record<string, boolean> | undefined => (/^Home/.test(
 
 // Outlook : ce qui ne tient pas dans les colonnes est écrit par Google dans les notes (« Téléphone (Mobile): … »,
 // « Adresse (Domicile): … » sur plusieurs lignes). Repris en téléphones et adresses ; le reste reste en note.
-const OVERFLOW = /^(Téléphone|Phone|Adresse|Address)(?: \(([^)]*)\))?\s*:\s*(.*)$/i;
+// Une vraie note n'est pas touchée : deux-points collés (forme de Google), numéro qui ressemble à un numéro, adresse
+// seulement en fin de note (suivie de lignes vides ou d'autres débordements).
+// ponytail: « Adresse (…): … » suivie d'une ligne de texte en toute fin de note est prise pour une adresse sur deux lignes.
+const OVERFLOW = /^(Téléphone|Phone|Adresse|Address)(?: \(([^)]*)\))?:(.*)$/i;
+const NUMBER = /^\+?[\d\s().\/-]+$/;
+type Piece = { text: string[]; phone?: { number: string; label: string }; adr?: { lines: string[]; label: string } };
 function overflow(note: string, card: NewCard): string {
-  const rest: string[] = [];
-  let adr: { lines: string[]; label: string } | null = null, k = 0;
-  const flush = () => {
-    const full = adr?.lines.join('\n').trim(), cx = ctx(adr?.label ?? '');
-    if (full) (card.addresses ??= {})[`n${k++}`] = { full, ...(cx && { contexts: cx }) };
-    adr = null;
-  };
-  for (const line of note.split('\n')) {
-    const m = OVERFLOW.exec(line.trim());
-    if (adr && !m && line.trim()) { adr.lines.push(line.trim()); continue; }
-    flush();
-    if (!m) { rest.push(line); continue; }
-    const [, kind, label = '', value] = m;
-    if (/^ad/i.test(kind)) adr = { lines: [value], label };
-    else if (value.trim()) {
-      const cx = ctx(label);
-      (card.phones ??= {})[`n${k++}`] = { number: value.trim(), ...(cx && { contexts: cx }), ...(/^mobile$/i.test(label.trim()) && { features: { mobile: true } }) };
-    }
+  const pieces: Piece[] = [];
+  for (const line of note.split(/\r?\n/)) {
+    const t = line.trim(), m = OVERFLOW.exec(t), last = pieces[pieces.length - 1];
+    const value = m?.[3].trim() ?? '';
+    if (last?.adr && t && !m) { last.text.push(line); last.adr.lines.push(t); continue; }
+    if (m && value && /^ad/i.test(m[1])) pieces.push({ text: [line], adr: { lines: [value], label: m[2] ?? '' } });
+    else if (m && NUMBER.test(value) && value.replace(/\D/g, '').length >= 4) pieces.push({ text: [line], phone: { number: value, label: m[2] ?? '' } });
+    else pieces.push({ text: [line] });
   }
-  flush();
+  // Fin de note : uniquement des débordements ou des lignes vides.
+  let tail = pieces.length;
+  while (tail > 0 && (pieces[tail - 1].phone || pieces[tail - 1].adr || !pieces[tail - 1].text[0].trim())) tail--;
+  const rest: string[] = [];
+  let k = 0;
+  pieces.forEach((p, i) => {
+    const label = (p.phone ?? p.adr)?.label ?? '', cx = ctx(label);
+    if (p.phone) (card.phones ??= {})[`n${k++}`] = { number: p.phone.number, ...(cx && { contexts: cx }), ...(isMobile(label) && { features: { mobile: true } }) };
+    else if (p.adr && i >= tail) (card.addresses ??= {})[`n${k++}`] = { full: p.adr.lines.join('\n'), ...(cx && { contexts: cx }) };
+    else rest.push(...p.text);
+  });
   return rest.join('\n').trim();
 }
 
@@ -87,9 +93,8 @@ export function parseGoogleCsv(text: string): NewCard[] {
     for (const n of nums(/^Phone (\d+) - Value$/)) {
       const labels = lab(`Phone ${n}`);
       list(`Phone ${n} - Value`).forEach((number, i) => {
-        const l = (labels[i] ?? '').replace(/^\*\s*/, '').toLowerCase();
-        const cx = ctx(l);
-        if (number) (card.phones ??= {})[`p${n}_${i}`] = { number, ...(cx && { contexts: cx }), ...(l === 'mobile' && { features: { mobile: true } }) };
+        const cx = ctx(labels[i] ?? '');
+        if (number) (card.phones ??= {})[`p${n}_${i}`] = { number, ...(cx && { contexts: cx }), ...(isMobile(labels[i] ?? '') && { features: { mobile: true } }) };
       });
     }
     ['E-mail Address', 'E-mail 2 Address', 'E-mail 3 Address'].forEach((h, i) => {
@@ -124,7 +129,7 @@ export function parseGoogleCsv(text: string): NewCard[] {
     const org = first('Organization Name', 'Organization 1 - Name', 'Company'), title = first('Organization Title', 'Organization 1 - Title', 'Job Title');
     if (org) card.organizations = { o1: { name: org } };
     if (title) card.titles = { t1: { name: title } };
-    const note = outlook ? overflow(get('Notes'), card) : get('Notes');
+    const note = outlook ? overflow(r[head.indexOf('Notes')] ?? '', card) : get('Notes');
     if (note) card.notes = { n1: { note } };
     const kw = list('Labels').concat(list('Group Membership'), get('Categories').split(';').map((x) => x.trim())).filter((x) => x && x !== FAVORITE);
     if (kw.length) card.keywords = Object.fromEntries(kw.map((k) => [k, true as const]));

@@ -60,7 +60,7 @@ describe('parseGoogleCsv : CSV Outlook', () => {
       'Primary Phone': '01 00', 'Home Phone': '02 00', 'Mobile Phone': '+33 6 00', 'Business Phone': '03 00', 'Business Fax': '04 00', 'Other Phone': '05 00', 'Car Phone': '06 00',
       'Home Street': '1 rue A', 'Home Street 2': 'Bât. B', 'Home City': 'Lyon', 'Home Postal Code': '69001', 'Home Country': 'France',
       'Business Street': '2 av. C', 'Business City': 'Paris', 'Other Address': '3 place D, Nantes',
-      Company: 'Acme', 'Job Title': 'CTO', Categories: "Importés le 21/07/2021;Famille;Copiés depuis l'appareil X;myContacts" }),
+      Company: 'Acme', 'Job Title': 'CTO', Categories: "Importés le 01/01/2020;Famille;Copiés depuis l'appareil TEST-0000;myContacts" }),
     outlookRow({ 'First Name': 'Tel', 'Mobile Phone': '07 00', Categories: 'myContacts' }),
     outlookRow({ 'Mobile Phone': '08 00' }),
     outlookRow({ Categories: 'myContacts' }),
@@ -73,7 +73,7 @@ describe('parseGoogleCsv : CSV Outlook', () => {
     expect(Object.values(a.emails!).map((e) => e.address)).toEqual(['lea@x.fr', 'lea2@x.fr']);
     expect(a.organizations).toEqual({ o1: { name: 'Acme' } });
     expect(a.titles).toEqual({ t1: { name: 'CTO' } });
-    expect(Object.keys(a.keywords!)).toEqual(['Importés le 21/07/2021', 'Famille', "Copiés depuis l'appareil X", 'myContacts']);
+    expect(Object.keys(a.keywords!)).toEqual(['Importés le 01/01/2020', 'Famille', "Copiés depuis l'appareil TEST-0000", 'myContacts']);
   });
   it('téléphones avec leurs contextes', () => {
     expect(Object.values(a.phones!)).toEqual([
@@ -98,13 +98,41 @@ describe('parseGoogleCsv : CSV Outlook', () => {
 
 describe('parseGoogleCsv : CSV Outlook, débordement dans les notes', () => {
   it('« Téléphone (…) » et « Adresse (…) » repris ; le reste reste en note', () => {
-    const note = 'Téléphone (Mobile): 06 11\nTéléphone: 01 22\nPhone (Work): 03 33\nAdresse (Domicile): 1 rue A\n69001 Lyon\n\nvraie note';
+    const note = 'vraie note\n\nTéléphone (Mobile): 06 11\nTéléphone: 01 22\nPhone (Work): 03 33\nAdresse (Domicile): 1 rue A\n69001 Lyon\n';
     const [c] = parseGoogleCsv([OUTLOOK_HEAD, outlookRow({ 'First Name': 'N', Notes: note })].join('\n'));
     expect(Object.values(c.phones!)).toEqual([{ number: '06 11', features: { mobile: true } }, { number: '01 22' }, { number: '03 33', contexts: { work: true } }]);
     expect(Object.values(c.addresses!)).toEqual([{ full: '1 rue A\n69001 Lyon', contexts: { private: true } }]);
     expect(c.notes).toEqual({ n1: { note: 'vraie note' } });
     const [d] = parseGoogleCsv([OUTLOOK_HEAD, outlookRow({ 'First Name': 'N', Notes: 'Téléphone (Mobile): 06 11\n' })].join('\n'));
     expect(d.notes).toBeUndefined();
+  });
+  const notes = (note: string) => parseGoogleCsv([OUTLOOK_HEAD, outlookRow({ 'First Name': 'N', Notes: note })].join('\n'))[0];
+  it('vraie note : « Téléphone : » suivi de texte, valeur vide, espace avant les deux-points → gardés', () => {
+    const note = 'Téléphone : ne répond pas le matin\nTéléphone: le soir seulement\nPhone:\nTéléphone (Mobile): 06 12 34 56 78';
+    const c = notes(note);
+    expect(Object.values(c.phones!).map((p) => p.number)).toEqual(['06 12 34 56 78']);
+    expect(c.notes!.n1.note).toBe('Téléphone : ne répond pas le matin\nTéléphone: le soir seulement\nPhone:');
+  });
+  it('« Adresse » suivie d’une vraie note : rien n’est avalé', () => {
+    const note = 'Adresse (Domicile): 3 rue B\nCode porte 1234\n\nAppeler avant de passer';
+    const c = notes(note);
+    expect(c.addresses).toBeUndefined();
+    expect(c.notes!.n1.note).toBe(note);
+  });
+  it('« Adresse: » à valeur vide : ligne gardée, ligne suivante non avalée', () => {
+    const c = notes('Adresse:\nchez Paul');
+    expect(c.addresses).toBeUndefined();
+    expect(c.notes!.n1.note).toBe('Adresse:\nchez Paul');
+  });
+  it('débordement en fin de note après une vraie note', () => {
+    const c = notes('Vraie note\n\nTéléphone (Portable): 06 12 34 56 78\nAdresse (Maison): 1 rue A\n69001 Lyon\n');
+    expect(Object.values(c.phones!)).toEqual([{ number: '06 12 34 56 78', features: { mobile: true } }]);
+    expect(Object.values(c.addresses!)).toEqual([{ full: '1 rue A\n69001 Lyon', contexts: { private: true } }]);
+    expect(c.notes!.n1.note).toBe('Vraie note');
+  });
+  it('libellés français : Portable, Bureau, Professionnel, Maison, Domicile', () => {
+    const c = notes('Téléphone (Bureau): 01 00 00 00 01\nTéléphone (Professionnel): 01 00 00 00 02\nTéléphone (Maison): 01 00 00 00 03\n');
+    expect(Object.values(c.phones!).map((p) => p.contexts)).toEqual([{ work: true }, { work: true }, { private: true }]);
   });
   it('CSV Google : les notes restent des notes', () => {
     const [c] = parseGoogleCsv('First Name,Notes\nN,Téléphone: 01');
