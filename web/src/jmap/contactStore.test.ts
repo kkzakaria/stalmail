@@ -15,6 +15,8 @@ function fake(opts: { books?: { id: string; isDefault: boolean }[]; contacts?: b
   let version = 1;
   let changes: { created: string[]; updated: string[]; destroyed: string[] } = { created: [], updated: [], destroyed: [] };
   let cannot = false;
+  let failSetAt = 0; // n° (1..) du ContactCard/set à faire échouer
+  let sets = 0;
   let n = 0;
   const sent: Args[] = [];
   const received: Args[] = [];
@@ -30,6 +32,7 @@ function fake(opts: { books?: { id: string; isDefault: boolean }[]; contacts?: b
         if (cannot) return ['error', { type: 'cannotCalculateChanges' }, id];
         return [method, { newState: `S${version}`, hasMoreChanges: false, ...changes }, id];
       case 'ContactCard/set': {
+        if (++sets === failSetAt) return ['error', { type: 'serverFail' }, id];
         const created: Record<string, { id: string }> = {};
         for (const [k, v] of Object.entries<Args>(a.create ?? {})) { const cid = `n${++n}`; db.set(cid, { ...v, id: cid } as Card); created[k] = { id: cid }; changes.created.push(cid); }
         for (const d of a.destroy ?? []) db.delete(d);
@@ -52,6 +55,7 @@ function fake(opts: { books?: { id: string; isDefault: boolean }[]; contacts?: b
     client, log, db, sent, received,
     setChanges: (c: Partial<typeof changes>) => { version++; changes = { created: [], updated: [], destroyed: [], ...c }; },
     cannot: () => { cannot = true; },
+    failSet: (n: number) => { failSetAt = n; },
   };
 }
 
@@ -138,5 +142,63 @@ describe('contactStore', () => {
     await s.loadCorrespondents({ sent: 's', junk: 'j', trash: 't', drafts: 'd' }, 'me@x.fr');
     expect(s.getState().correspondents).toEqual([{ email: 'b@x.fr', name: 'Bob', sent: 2, received: 1 }]);
     expect(f.log.every((l) => !l.using)).toBe(true);
+  });
+
+  it('load et sync concurrents sans carnet : un seul AddressBook/set', async () => {
+    const f = fake({ books: [] });
+    const s = createContactStore(f.client);
+    await Promise.all([s.load(), s.sync()]);
+    expect(f.log.filter((l) => l.method === 'AddressBook/set')).toHaveLength(1);
+  });
+
+  it('reset pendant une synchronisation ne casse pas la sérialisation de la suivante', async () => {
+    const f = fake();
+    const s = createContactStore(f.client);
+    await s.load();
+    let active = 0;
+    let max = 0;
+    let counting = false;
+    const base = f.client.request;
+    f.client.request = async (c, o) => {
+      if (c[0][0] !== 'ContactCard/changes') return base(c, o);
+      const mine = counting; // les requêtes de la session d'avant le reset ne comptent pas
+      if (mine) max = Math.max(max, ++active);
+      await new Promise((r) => setTimeout(r, 5));
+      if (mine) active--;
+      return base(c, o);
+    };
+    const old = s.sync();
+    s.reset();
+    await s.load();
+    counting = true;
+    const next = s.sync();
+    await old; // son finally ne doit pas effacer `next`
+    const third = s.sync();
+    await Promise.all([next, third]);
+    expect(max).toBe(1);
+  });
+
+  it('create : lot en échec, les lots déjà créés sont synchronisés', async () => {
+    const f = fake();
+    const s = createContactStore(f.client);
+    await s.load();
+    f.failSet(2);
+    await expect(s.create(Array.from({ length: 150 }, (_, i) => nc(i)))).rejects.toThrow('serverFail');
+    expect(s.getState().cards).toHaveLength(100);
+  });
+
+  it('create sans carnet connu : refuse', async () => {
+    const f = fake();
+    const s = createContactStore(f.client);
+    await expect(s.create([nc(1)])).rejects.toThrow('noAddressBook');
+    expect(f.log).toHaveLength(0);
+  });
+
+  it('sync en état off : aucun appel', async () => {
+    const f = fake({ contacts: false });
+    const s = createContactStore(f.client);
+    await s.load();
+    await s.sync();
+    expect(f.log).toHaveLength(0);
   });
 });

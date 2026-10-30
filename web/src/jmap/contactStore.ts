@@ -21,6 +21,7 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
   let cardState = '';
   let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
   let syncing: Promise<void> | null = null;
+  let loading: Promise<void> | null = null;
 
   const set = (patch: Partial<ContactState>) => {
     state = { ...state, ...patch };
@@ -32,7 +33,16 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     if (bad) throw new JmapError(bad.type);
   };
 
-  async function load() {
+  // Un seul chargement à la fois : les appels concurrents partagent la promesse (sinon carnets en double).
+  function load(): Promise<void> {
+    if (loading) return loading;
+    const p: Promise<void> = loadOnce().finally(() => {
+      if (loading === p) loading = null;
+    });
+    return (loading = p);
+  }
+
+  async function loadOnce() {
     if (!client.session()?.contacts) return set({ status: 'off' });
     const g = gen;
     set({ status: 'loading' });
@@ -56,6 +66,8 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
   }
 
   async function syncOnce() {
+    if (state.status === 'off') return;
+    if (loading) await loading;
     if (!cardState) return load();
     const g = gen;
     try {
@@ -82,8 +94,10 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
   // Une seule synchronisation à la fois ; un appel pendant l'une d'elles en provoque une nouvelle ensuite.
   function sync(): Promise<void> {
     if (syncing) return syncing.then(() => sync());
-    syncing = syncOnce().finally(() => (syncing = null));
-    return syncing;
+    const p: Promise<void> = syncOnce().finally(() => {
+      if (syncing === p) syncing = null;
+    });
+    return (syncing = p);
   }
 
   // Adresses vues dans les envoyés (destinataires) et le reste du courrier (expéditeurs), sur le compte actif.
@@ -94,11 +108,11 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
       ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: props }, 'e'],
     ];
     try {
-      const out = !!roles.sent && roles.sent;
+      const out = roles.sent;
       const skip = [roles.junk, roles.trash, roles.sent, roles.drafts].filter((x): x is string => !!x);
       const [s, rc] = await Promise.all([
         out ? client.request(query({ inMailbox: out }, ['to', 'cc', 'bcc'])) : Promise.resolve([]),
-        client.request(query({ inMailboxOtherThan: skip }, ['from'])),
+        client.request(query(skip.length ? { inMailboxOtherThan: skip } : {}, ['from'])),
       ]);
       if (g !== gen) return;
       const found = new Map<string, Correspondent>();
@@ -123,14 +137,19 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
   }
 
   async function create(cards: NewCard[]) {
+    const book = state.addressBookId;
+    if (!book) throw new JmapError('noAddressBook');
     const ids: string[] = [];
-    for (let i = 0; i < cards.length; i += BATCH) {
-      const create = Object.fromEntries(cards.slice(i, i + BATCH).map((c, j) => [`c${j}`, { ...c, addressBookIds: { [state.addressBookId]: true } }]));
-      const r = result<SetResult>(await call([['ContactCard/set', { create }, 's']]), 's');
-      ensureOk(r);
-      ids.push(...Object.values(r.created ?? {}).map((c) => c.id));
+    try {
+      for (let i = 0; i < cards.length; i += BATCH) {
+        const create = Object.fromEntries(cards.slice(i, i + BATCH).map((c, j) => [`c${j}`, { ...c, addressBookIds: { [book]: true } }]));
+        const r = result<SetResult>(await call([['ContactCard/set', { create }, 's']]), 's');
+        ensureOk(r);
+        ids.push(...Object.values(r.created ?? {}).map((c) => c.id));
+      }
+    } finally {
+      await sync(); // les lots déjà créés apparaissent même si un lot suivant échoue
     }
-    await sync();
     return ids;
   }
 
@@ -148,6 +167,7 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     gen++;
     cardState = '';
     syncing = null;
+    loading = null;
     state = initial();
     listeners.forEach((l) => l());
   }
