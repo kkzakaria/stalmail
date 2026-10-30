@@ -125,7 +125,11 @@ Repris de `design/mail-contacts.jsx` :
   « Copied from device … »).
 - **Cas ambigus**, à part sous « À traiter à la main » et non importés : un contact Gmail dont les adresses
   correspondent à plusieurs contacts du carnet, ou plusieurs contacts Gmail qui partagent une adresse (même règle
-  pour les numéros de téléphone quand le rapprochement se fait par téléphone).
+  pour les numéros de téléphone quand le rapprochement se fait par téléphone). Exception (décision du 2026-10-30) :
+  des entrées qui partagent un numéro mais portent des **noms différents** (foyer, standard) sont importées
+  séparément ; seules celles de **même nom** (doublons restés dans Google) sont mises à part. Au réimport,
+  plusieurs contacts candidats par téléphone sont départagés par le nom ; sans départage possible, l'entrée
+  est mise à part. Un numéro de moins de 6 chiffres ne sert jamais au rapprochement.
 - L'import **n'efface jamais** : un contact supprimé dans Gmail reste dans le carnet.
 - Contacts Gmail **sans adresse e-mail : importés** (décision du 2026-10-30, remplace « ignorés ») ; ils
   n'apparaissent pas dans l'auto-complétion. Un contact sans e-mail ni téléphone est ignoré (compté).
