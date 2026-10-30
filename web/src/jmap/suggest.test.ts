@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Card } from './contacts';
 import type { Correspondent } from './contactStore';
-import { suggest } from './suggest';
+import { pick, suggest } from './suggest';
 
 const card = (id: string, name: string, emails: string[], extra: Partial<Card> = {}): Card =>
   ({ id, uid: `u-${id}`, addressBookIds: { b: true }, name: { full: name }, emails: Object.fromEntries(emails.map((a, i) => [`e${i}`, { address: a }])), ...extra });
@@ -56,5 +56,15 @@ describe('suggest', () => {
   it('exclude et limit', () => {
     expect(suggest('am', cards, [], ['amelie@x.fr']).map((s) => s.email)).toEqual(['thomas@y.fr']);
     expect(suggest('am', cards, [], [], 1)).toHaveLength(1);
+  });
+
+  it('pick : une adresse complète tapée n’est pas remplacée par une suggestion qui la contient', () => {
+    const list = suggest('ann@ex.fr', [card('9', 'Jo Ann', ['joann@ex.fr'])], [], []);
+    expect(list.map((s) => s.email)).toEqual(['joann@ex.fr']);
+    expect(pick('ann@ex.fr', list, 0, false)).toBeNull();
+    expect(pick('ann@ex.fr', list, 0, true)).toBe(list[0]); // choisie avec ↑/↓
+    expect(pick('ann', list, 0, false)).toBe(list[0]);
+    const both = suggest('ann@ex.fr', [card('9', 'Jo Ann', ['joann@ex.fr']), card('10', 'Ann', ['Ann@ex.fr'])], [], []);
+    expect(pick('ANN@ex.fr', both, 0, false)?.email).toBe('ann@ex.fr');
   });
 });

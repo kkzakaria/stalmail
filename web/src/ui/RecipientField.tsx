@@ -4,7 +4,7 @@ import { useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardE
 import { joinChips, splitRecipients } from '../jmap/chips';
 import { formatAddress, parseRecipients } from '../jmap/compose';
 import type { Address } from '../jmap/mail';
-import type { Suggestion } from '../jmap/suggest';
+import { pick, type Suggestion } from '../jmap/suggest';
 import { t } from '../strings';
 import { Avatar, colorFor } from './bits';
 import { Icon } from './icons';
@@ -25,6 +25,7 @@ const emailsOf = (chips: string[]) => chips.flatMap((c) => parseRecipients(c).va
 export function RecipientField({ id, label, value, onChange, suggest, autoFocus }: RecipientFieldProps) {
   const [state, setState] = useState(() => fromValue(value));
   const [active, setActive] = useState(0);
+  const [moved, setMoved] = useState(false); // suggestion choisie avec ↑/↓
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -44,6 +45,7 @@ export function RecipientField({ id, label, value, onChange, suggest, autoFocus 
     cur.current = next;
     setState(next);
     setActive(0);
+    setMoved(false);
     setDismissed(false);
     if (changed) onChange(next.value);
   };
@@ -71,11 +73,14 @@ export function RecipientField({ id, label, value, onChange, suggest, autoFocus 
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         setActive((act + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length);
+        setMoved(true);
         return;
       }
       if (plainEnter || (e.key === 'Tab' && !e.shiftKey)) {
-        if (plainEnter) e.preventDefault(); // Tab : la suggestion est prise et le focus avance
-        choose(list[act]);
+        if (plainEnter) e.preventDefault(); // Tab : la suggestion (ou le texte) est prise et le focus avance
+        const s = pick(text, list, act, moved);
+        if (s) choose(s);
+        else commitText();
         return;
       }
       if (e.key === 'Escape') {

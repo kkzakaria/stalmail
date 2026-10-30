@@ -3,6 +3,7 @@ import type { Address } from './mail';
 import type { Card } from './contacts';
 import type { Correspondent } from './contactStore';
 import { emailsOf, fullName, isFavorite, isGroup, membersOf, norm } from './contacts';
+import { parseRecipients } from './compose';
 
 export interface Suggestion { kind: 'contact' | 'group' | 'recent'; key: string; name: string; email: string; favorite: boolean; members?: Address[] }
 
@@ -27,4 +28,12 @@ export function suggest(q: string, cards: Card[], correspondents: Correspondent[
     .sort((a, b) => b.sent - a.sent)
     .map((c): Suggestion => ({ kind: 'recent', key: `recent:${c.email}`, name: c.name, email: c.email, favorite: false }));
   return [...out(true), ...out(false), ...groups, ...recent].slice(0, limit);
+}
+
+// Entrée/Tab : suggestion retenue, ou null pour garder le texte tapé. Une adresse complète tapée n'est jamais remplacée
+// par une suggestion qui ne fait que la contenir (ann@ → joann@), sauf choix explicite avec ↑/↓.
+export function pick(text: string, list: Suggestion[], active: number, moved: boolean): Suggestion | null {
+  const typed = parseRecipients(text).valid;
+  if (moved || typed.length !== 1) return list[active];
+  return list.find((s) => s.email.toLowerCase() === typed[0].email.toLowerCase()) ?? null;
 }
