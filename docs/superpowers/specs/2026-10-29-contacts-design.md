@@ -85,7 +85,7 @@ Repris de `design/mail-contacts.jsx` :
   téléphone, entreprise, fonction, adresse), groupes, **notes**, **conversations récentes** avec ce contact.
 - **Plusieurs e-mails, téléphones et adresses par contact** (décidé ; écart volontaire avec le prototype,
   qui n'en a qu'un de chaque) : la fiche et le formulaire les listent tous, avec ajout et retrait d'une ligne.
-- Formulaire : nom complet (requis), e-mails (au moins un ; chacun validé, doublon signalé « Déjà enregistrée
+- Formulaire : nom complet (requis), e-mails (facultatifs ; chacun validé, doublon signalé « Déjà enregistrée
   pour … »), téléphones, entreprise, fonction, adresses, groupes (création à la volée), couleur, notes.
   Enregistrer ne perd jamais une valeur existante non affichée.
 - **Groupes** : onglet dédié, nom, couleur ou image, membres, tris et filtres du prototype (avec membres,
@@ -100,7 +100,7 @@ Repris de `design/mail-contacts.jsx` :
 ## 6. Import depuis Gmail (décidé)
 
 - L'utilisateur exporte depuis Google Contacts et dépose le fichier dans le webmail. Formats acceptés :
-  **vCard (.vcf) et CSV Google**.
+  **vCard (.vcf), CSV Google et CSV Outlook** (les trois exports proposés par Google Contacts).
 - Rien n'est écrit avant un **écran de validation** en trois groupes :
   1. **Nouveaux** : ajoutés (cochés par défaut).
   2. **Déjà présents avec des informations différentes** : chaque champ modifié montre ancienne → nouvelle
@@ -108,7 +108,9 @@ Repris de `design/mail-contacts.jsx` :
      version du carnet.
   3. **Identiques** : ignorés, seul leur nombre est affiché.
 - Le bouton dit ce qui va se passer (« Importer 12 · mettre à jour 1 »).
-- Un contact est reconnu comme déjà présent par son **adresse e-mail** (n'importe laquelle des siennes).
+- Un contact est reconnu comme déjà présent par son **adresse e-mail** (n'importe laquelle des siennes) ;
+  sans adresse commune, par son **numéro de téléphone** (n'importe lequel, comparé chiffres seuls, `+33`/`0`).
+  Révision du 2026-10-30, après lecture d'un vrai export : 5 contacts sur 1 263 avaient un e-mail.
 - Une mise à jour validée **complète** le contact, sans rien remplacer : les valeurs nouvelles de Gmail
   s'ajoutent (e-mails, téléphones et adresses en plus ; champ vide du carnet rempli). Une valeur du carnet
   n'est jamais effacée ni écrasée. Un champ à valeur unique déjà rempli et différent dans Gmail (nom,
@@ -118,11 +120,15 @@ Repris de `design/mail-contacts.jsx` :
 - **Libellés Gmail → groupes** (décidé) : chaque libellé (`CATEGORIES` en vCard, colonne « Labels » en CSV)
   devient un groupe du carnet, créé s'il n'existe pas. Les contacts y sont ajoutés, jamais retirés.
   Le récapitulatif indique les groupes créés et les appartenances ajoutées. Le libellé système de Google
-  « * myContacts » (et tout libellé commençant par « * ») est ignoré.
+  « * myContacts » (et tout libellé commençant par « * ») est ignoré, ainsi que les libellés automatiques
+  « Importés le … » et « Copiés depuis l'appareil … » (et leurs équivalents anglais « Imported on … »,
+  « Copied from device … »).
 - **Cas ambigus**, à part sous « À traiter à la main » et non importés : un contact Gmail dont les adresses
-  correspondent à plusieurs contacts du carnet, ou plusieurs contacts Gmail qui partagent une adresse.
+  correspondent à plusieurs contacts du carnet, ou plusieurs contacts Gmail qui partagent une adresse (même règle
+  pour les numéros de téléphone quand le rapprochement se fait par téléphone).
 - L'import **n'efface jamais** : un contact supprimé dans Gmail reste dans le carnet.
-- Contacts Gmail **sans adresse e-mail : ignorés** (comptés dans le récapitulatif).
+- Contacts Gmail **sans adresse e-mail : importés** (décision du 2026-10-30, remplace « ignorés ») ; ils
+  n'apparaissent pas dans l'auto-complétion. Un contact sans e-mail ni téléphone est ignoré (compté).
 - **Photos Gmail non importées** : l'export ne contient que des liens vers les serveurs de Google, que le
   navigateur ne peut pas télécharger.
 - « Importer un .vcf dans… [groupe] » du prototype passe par le même écran de validation.
