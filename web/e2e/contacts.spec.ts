@@ -335,13 +335,13 @@ test('import Gmail (.vcf) : validation contact par contact, libellé → groupe,
   expect(text).toContain('chloe.import@ex.test');
 });
 
-test('import Gmail (.csv) : nouveau et complément ; CSV non Google signalé', async ({ page }) => {
+test('import Gmail (.csv Google et Outlook) : nouveau et complément ; CSV inconnu signalé', async ({ page }) => {
   const id = await createCard('Bruno Test', 'bruno.import@ex.test');
   await start(page);
   await openContacts(page);
 
-  let d = await importFile(page, { name: 'outlook.csv', mimeType: 'text/csv', buffer: Buffer.from('First Name,Last Name,E-mail Address\nJean,Dupont,jean@ex.test\n') });
-  await expect(d.getByText('Aucune adresse e-mail reconnue dans ce fichier', { exact: false })).toBeVisible();
+  let d = await importFile(page, { name: 'autre.csv', mimeType: 'text/csv', buffer: Buffer.from('First Name,Last Name,Courriel\nJean,Dupont,jean@ex.test\n') });
+  await expect(d.getByText('Ni adresse e-mail ni téléphone reconnus dans ce fichier', { exact: false })).toBeVisible();
   await d.getByRole('button', { name: 'Fermer' }).click();
 
   d = await importFile(page, fixture('google.csv'));
@@ -353,6 +353,19 @@ test('import Gmail (.csv) : nouveau et complément ; CSV non Google signalé', a
   await expect.poll(async () => Object.values<any>((await getCard(id))!.phones ?? {}).map((p) => p.number)).toEqual(['+33 6 55 44 33 22']);
   const l = await allCards();
   expect(l.find((c) => c.kind === 'group' && c.name?.full === 'Amis')?.members?.[byMail(l, 'denise.import@ex.test')!.uid]).toBe(true);
+
+  // CSV Outlook de Google : contact sans e-mail (numéro en colonne et en débordement dans les notes), libellés automatiques ignorés.
+  const outlook = 'First Name,Last Name,Notes,E-mail Address,Mobile Phone,Categories\r\nOlga,Outlook,"Téléphone (Mobile): 06 70 70 70 71\n",,06 70 70 70 70,Importés le 21/07/2021;Collègues;myContacts\r\n';
+  d = await importFile(page, { name: 'contacts.csv', mimeType: 'text/csv', buffer: Buffer.from(outlook) });
+  await expect(sum).toContainText('1 nouveau');
+  await d.getByRole('button', { name: 'Importer 1 · mettre à jour 0' }).click();
+  await expect(d).toHaveCount(0);
+  await expect.poll(async () => {
+    const all = await allCards();
+    const olga = all.find((c) => c.name?.full === 'Olga Outlook');
+    return [Object.values<any>(olga?.phones ?? {}).map((p) => p.number), !!all.find((c) => c.kind === 'group' && c.name?.full === 'Collègues')?.members?.[olga?.uid]];
+  }).toEqual([['06 70 70 70 70', '06 70 70 70 71'], true]);
+  expect((await allCards()).filter((c) => c.kind === 'group' && /^Importés le/.test(c.name?.full ?? ''))).toEqual([]);
 });
 
 test('« Importer dans… » un groupe : contact existant et nouveau y entrent, rien d’autre n’est touché', async ({ page }) => {

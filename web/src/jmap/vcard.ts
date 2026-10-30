@@ -63,7 +63,7 @@ function fromBlock(lines: string[]): NewCard | null {
   }
   const kv = (k: string) => card.name?.components?.find((c) => c.kind === k)?.value;
   const given = [kv('given'), kv('surname')].filter(Boolean).join(' ');
-  if (!fn && !card.name && !Object.keys(emails).length) return null;
+  if (!fn && !card.name && !Object.keys(emails).length && !Object.keys(phones).length) return null;
   if (fn || given) card.name = { ...card.name, full: fn || given };
   if (Object.keys(emails).length) card.emails = emails;
   if (Object.keys(phones).length) card.phones = phones;

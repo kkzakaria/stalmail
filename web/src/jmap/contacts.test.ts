@@ -5,10 +5,11 @@ const card = (uid: string, extra: Partial<Card> = {}): Card => ({ id: uid, uid, 
 
 describe('contacts', () => {
   it('norm : sans diacritiques, minuscules', () => expect(norm('Amélie')).toBe('amelie'));
-  it('fullName : composants, repli sur le premier e-mail', () => {
+  it('fullName : composants, repli sur le premier e-mail puis le premier téléphone', () => {
     expect(fullName({ uid: 'u', name: { components: [{ kind: 'given', value: 'Amélie' }, { kind: 'surname', value: 'Roux' }] } })).toBe('Amélie Roux');
     expect(fullName({ uid: 'u', name: { full: 'A B' } })).toBe('A B');
     expect(fullName({ uid: 'u', emails: { e: { address: 'x@a.fr' } } })).toBe('x@a.fr');
+    expect(fullName({ uid: 'u', phones: { p: { number: '06 01' } } })).toBe('06 01');
   });
   it('emailsOf met en minuscules', () => expect(emailsOf({ uid: 'u', emails: { a: { address: 'A@B.fr' }, b: { address: 'c@d.fr' } } })).toEqual(['a@b.fr', 'c@d.fr']));
   it('groupes et favoris', () => {

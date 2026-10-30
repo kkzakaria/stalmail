@@ -31,7 +31,7 @@ export function emailsOf(c: NewCard): string[] {
 
 export function fullName(c: NewCard): string {
   const parts = (kinds: string[]) => kinds.flatMap((k) => (c.name?.components ?? []).filter((x) => x.kind === k).map((x) => x.value));
-  return c.name?.full || parts(['given', 'surname']).join(' ') || Object.values(c.emails ?? {})[0]?.address || '';
+  return c.name?.full || parts(['given', 'surname']).join(' ') || Object.values(c.emails ?? {})[0]?.address || Object.values(c.phones ?? {})[0]?.number || '';
 }
 
 export const isGroup = (c: NewCard) => c.kind === 'group';

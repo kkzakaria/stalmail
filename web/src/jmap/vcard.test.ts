@@ -8,12 +8,14 @@ const vcf = [
   'NOTE:a\\, b\\nc', 'CATEGORIES:Famille,myContacts', 'PHOTO;ENCODING=b;TYPE=JPEG:AAAA', 'END:VCARD',
   'BEGIN:VCARD', 'VERSION:3.0', 'FN:Bob', 'EMAIL:bob@x.fr', 'END:VCARD',
   'BEGIN:VCARD', 'VERSION:3.0', 'NOTE:orpheline', 'END:VCARD',
+  'BEGIN:VCARD', 'VERSION:3.0', 'item1.TEL:06 01', 'item1.X-ABLabel:Maison', 'CATEGORIES:myContacts', 'END:VCARD',
 ].join('\r\n');
 
 describe('parseVcf', () => {
-  const [a, b, ...rest] = parseVcf('\uFEFF' + vcf);
+  const [a, b, tel, ...rest] = parseVcf('\uFEFF' + vcf);
   it('cartes valides seulement, lignes dépliées, item1. ignoré', () => {
     expect(rest).toEqual([]);
+    expect(Object.values(tel.phones!)).toEqual([{ number: '06 01' }]); // sans nom ni e-mail : gardée pour son numéro
     expect(a.name?.full).toBe('Amélie Roux');
     expect(Object.values(a.emails!)).toEqual([{ address: 'amelie@x.fr', contexts: { work: true } }]);
     expect(b.name?.full).toBe('Bob');

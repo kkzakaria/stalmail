@@ -49,3 +49,66 @@ describe('parseGoogleCsv', () => {
     expect(looksLikeCsv('export', 'Name,Given Name')).toBe(true);
   });
 });
+
+// Export « CSV Outlook » de Google Contacts : en-têtes réels, données fictives.
+const OUTLOOK_HEAD = "First Name,Middle Name,Last Name,Title,Suffix,Web Page,Birthday,Anniversary,Notes,E-mail Address,E-mail 2 Address,E-mail 3 Address,Primary Phone,Home Phone,Home Phone 2,Mobile Phone,Pager,Home Fax,Home Address,Home Street,Home Street 2,Home Street 3,Home Address PO Box,Home City,Home State,Home Postal Code,Home Country,Spouse,Children,Manager's Name,Assistant's Name,Referred By,Company Main Phone,Business Phone,Business Phone 2,Business Fax,Assistant's Phone,Company,Job Title,Department,Business Address,Business Street,Business Street 2,Business Street 3,Business Address PO Box,Business City,Business State,Business Postal Code,Business Country,Other Phone,Other Fax,Other Address,Other Street,Other Street 2,Other Street 3,Other Address PO Box,Other City,Other State,Other Postal Code,Other Country,Callback,Car Phone,ISDN,Radio Phone,TTY/TDD Phone,Telex,Categories";
+const outlookRow = (v: Record<string, string>) => OUTLOOK_HEAD.split(',').map((h) => (v[h] ?? '').includes(',') || (v[h] ?? '').includes('\n') ? `"${v[h]}"` : v[h] ?? '').join(',');
+
+describe('parseGoogleCsv : CSV Outlook', () => {
+  const text = [OUTLOOK_HEAD,
+    outlookRow({ 'First Name': 'Léa', 'Middle Name': 'M', 'Last Name': 'Durand', Title: 'Dr', Suffix: 'Jr', Notes: 'ligne 1\nligne 2', 'E-mail Address': 'lea@x.fr', 'E-mail 2 Address': 'lea2@x.fr',
+      'Primary Phone': '01 00', 'Home Phone': '02 00', 'Mobile Phone': '+33 6 00', 'Business Phone': '03 00', 'Business Fax': '04 00', 'Other Phone': '05 00', 'Car Phone': '06 00',
+      'Home Street': '1 rue A', 'Home Street 2': 'Bât. B', 'Home City': 'Lyon', 'Home Postal Code': '69001', 'Home Country': 'France',
+      'Business Street': '2 av. C', 'Business City': 'Paris', 'Other Address': '3 place D, Nantes',
+      Company: 'Acme', 'Job Title': 'CTO', Categories: "Importés le 21/07/2021;Famille;Copiés depuis l'appareil X;myContacts" }),
+    outlookRow({ 'First Name': 'Tel', 'Mobile Phone': '07 00', Categories: 'myContacts' }),
+    outlookRow({ 'Mobile Phone': '08 00' }),
+    outlookRow({ Categories: 'myContacts' }),
+  ].join('\r\n');
+  const [a, b, c, ...rest] = parseGoogleCsv(text);
+  it('nom, notes, e-mails, entreprise, fonction, catégories', () => {
+    expect(rest).toEqual([]); // ligne sans nom, e-mail ni téléphone
+    expect(a.name).toEqual({ full: 'Léa M Durand', components: [{ kind: 'title', value: 'Dr' }, { kind: 'given', value: 'Léa' }, { kind: 'given2', value: 'M' }, { kind: 'surname', value: 'Durand' }, { kind: 'generation', value: 'Jr' }] });
+    expect(a.notes!.n1.note).toBe('ligne 1\nligne 2');
+    expect(Object.values(a.emails!).map((e) => e.address)).toEqual(['lea@x.fr', 'lea2@x.fr']);
+    expect(a.organizations).toEqual({ o1: { name: 'Acme' } });
+    expect(a.titles).toEqual({ t1: { name: 'CTO' } });
+    expect(Object.keys(a.keywords!)).toEqual(['Importés le 21/07/2021', 'Famille', "Copiés depuis l'appareil X", 'myContacts']);
+  });
+  it('téléphones avec leurs contextes', () => {
+    expect(Object.values(a.phones!)).toEqual([
+      { number: '01 00' }, { number: '02 00', contexts: { private: true } }, { number: '+33 6 00', features: { mobile: true } },
+      { number: '03 00', contexts: { work: true } }, { number: '04 00', contexts: { work: true }, features: { fax: true } }, { number: '05 00' }, { number: '06 00' },
+    ]);
+  });
+  it('adresses domicile, travail, autre', () => {
+    expect(Object.values(a.addresses!)).toEqual([
+      { contexts: { private: true }, components: [{ kind: 'name', value: '1 rue A, Bât. B' }, { kind: 'locality', value: 'Lyon' }, { kind: 'postcode', value: '69001' }, { kind: 'country', value: 'France' }] },
+      { contexts: { work: true }, components: [{ kind: 'name', value: '2 av. C' }, { kind: 'locality', value: 'Paris' }] },
+      { full: '3 place D, Nantes' },
+    ]);
+  });
+  it('contact sans e-mail gardé ; sans nom mais avec numéro gardé', () => {
+    expect(b).toMatchObject({ name: { full: 'Tel' }, phones: { [Object.keys(b.phones!)[0]]: { number: '07 00', features: { mobile: true } } } });
+    expect(b.emails).toBeUndefined();
+    expect(c.name).toBeUndefined();
+    expect(Object.values(c.phones!)[0].number).toBe('08 00');
+  });
+});
+
+describe('parseGoogleCsv : CSV Outlook, débordement dans les notes', () => {
+  it('« Téléphone (…) » et « Adresse (…) » repris ; le reste reste en note', () => {
+    const note = 'Téléphone (Mobile): 06 11\nTéléphone: 01 22\nPhone (Work): 03 33\nAdresse (Domicile): 1 rue A\n69001 Lyon\n\nvraie note';
+    const [c] = parseGoogleCsv([OUTLOOK_HEAD, outlookRow({ 'First Name': 'N', Notes: note })].join('\n'));
+    expect(Object.values(c.phones!)).toEqual([{ number: '06 11', features: { mobile: true } }, { number: '01 22' }, { number: '03 33', contexts: { work: true } }]);
+    expect(Object.values(c.addresses!)).toEqual([{ full: '1 rue A\n69001 Lyon', contexts: { private: true } }]);
+    expect(c.notes).toEqual({ n1: { note: 'vraie note' } });
+    const [d] = parseGoogleCsv([OUTLOOK_HEAD, outlookRow({ 'First Name': 'N', Notes: 'Téléphone (Mobile): 06 11\n' })].join('\n'));
+    expect(d.notes).toBeUndefined();
+  });
+  it('CSV Google : les notes restent des notes', () => {
+    const [c] = parseGoogleCsv('First Name,Notes\nN,Téléphone: 01');
+    expect(c.notes).toEqual({ n1: { note: 'Téléphone: 01' } });
+    expect(c.phones).toBeUndefined();
+  });
+});
