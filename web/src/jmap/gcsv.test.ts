@@ -12,8 +12,16 @@ const old = [
   'Amélie Roux,Amélie,,Roux,* myContacts ::: Famille,* Work,a@x.fr,Mobile,+33 6 00,Acme,CTO',
 ].join('\n');
 
+describe('parseGoogleCsv : robustesse', () => {
+  it('guillemet isolé ne mange pas la suite ; favori ignoré', () => {
+    const r = parseGoogleCsv('First Name,Notes,Labels,E-mail 1 - Value\nA,bad "quote,favorite ::: Famille,a@x.fr\nB,,,b@x.fr\nC,,,c@x.fr');
+    expect(r.map((c) => Object.values(c.emails!)[0].address)).toEqual(['a@x.fr', 'b@x.fr', 'c@x.fr']);
+    expect(r[0].keywords).toEqual({ Famille: true });
+  });
+});
+
 describe('parseGoogleCsv', () => {
-  const [a, b, ...rest] = parseGoogleCsv('﻿' + cur);
+  const [a, b, ...rest] = parseGoogleCsv('\uFEFF' + cur);
   it('format actuel', () => {
     expect(rest).toEqual([]);
     expect(a.name).toEqual({ full: 'Amélie Roux', components: [{ kind: 'given', value: 'Amélie' }, { kind: 'surname', value: 'Roux' }] });
@@ -37,7 +45,7 @@ describe('parseGoogleCsv', () => {
   it('looksLikeCsv', () => {
     expect(looksLikeCsv('x.csv', '')).toBe(true);
     expect(looksLikeCsv('x.vcf', 'BEGIN:VCARD')).toBe(false);
-    expect(looksLikeCsv('export', '﻿BEGIN:VCARD\n')).toBe(false);
+    expect(looksLikeCsv('export', '\uFEFFBEGIN:VCARD\n')).toBe(false);
     expect(looksLikeCsv('export', 'Name,Given Name')).toBe(true);
   });
 });

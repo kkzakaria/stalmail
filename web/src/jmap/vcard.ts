@@ -3,7 +3,8 @@ import { fullName, isGroup, newUid, FAVORITE, type Card, type NewCard } from './
 
 type Ctx = Record<string, boolean>;
 const unesc = (s: string) => s.replace(/\\([\s\S])/g, (_, c) => (c === 'n' || c === 'N' ? '\n' : c));
-const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
+// Tout saut de ligne devient \n, autres caractères de contrôle retirés (sinon injection de propriété à l'export).
+const esc = (s: string) => s.replace(/\r\n|\r|\n/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/([,;])/g, '\\$1');
 // Découpe sur un séparateur non échappé ; les valeurs restent échappées.
 function splitEsc(s: string, sep: string): string[] {
   const out: string[] = [];
@@ -29,6 +30,7 @@ function fromBlock(lines: string[]): NewCard | null {
   let fn = '';
   const emails: NonNullable<NewCard['emails']> = {}, phones: NonNullable<NewCard['phones']> = {}, addresses: NonNullable<NewCard['addresses']> = {};
   const keywords: Record<string, true> = {};
+  let k = 0;
   for (const line of lines) {
     const i = line.indexOf(':');
     if (i < 1) continue;
@@ -37,26 +39,27 @@ function fromBlock(lines: string[]): NewCard | null {
     const raw = line.slice(i + 1);
     const types = params.flatMap((p) => (/^TYPE=/i.test(p) ? p.slice(5) : /=/.test(p) ? '' : p).replace(/"/g, '').split(',')).map((x) => x.toUpperCase()).filter(Boolean);
     const text = unesc(raw).trim();
-    const n = Object.keys(card).length + Object.keys(emails).length + Object.keys(phones).length + Object.keys(addresses).length;
+    const n = k++;
+    const cx = ctx(types);
     if (prop === 'FN') fn = text;
     else if (prop === 'N') {
       const [surname, given, given2] = splitEsc(raw, ';').map((x) => unesc(x).trim());
       const components = [['surname', surname], ['given', given], ['given2', given2]].flatMap(([kind, value]) => (value ? [{ kind, value }] : []));
       if (components.length) card.name = { components };
-    } else if (prop === 'EMAIL' && text) emails[`e${n}`] = { address: text, ...(ctx(types) && { contexts: ctx(types) }) };
+    } else if (prop === 'EMAIL' && text) emails[`e${n}`] = { address: text, ...(cx && { contexts: cx }) };
     else if (prop === 'TEL' && text) {
       const features: Ctx = {};
       if (types.includes('CELL')) features.mobile = true;
       if (types.includes('FAX')) features.fax = true;
-      phones[`p${n}`] = { number: text.replace(/^tel:/i, ''), ...(ctx(types) && { contexts: ctx(types) }), ...(Object.keys(features).length && { features }) };
+      phones[`p${n}`] = { number: text.replace(/^tel:/i, ''), ...(cx && { contexts: cx }), ...(Object.keys(features).length && { features }) };
     } else if (prop === 'ADR') {
       const p = splitEsc(raw, ';').map((x) => unesc(x).trim());
       const components = [p[2], p[3], p[4], p[5], p[6]].flatMap((value, k) => (value ? [{ kind: KINDS[k], value }] : []));
-      if (components.length) addresses[`a${n}`] = { components, ...(ctx(types) && { contexts: ctx(types) }) };
+      if (components.length) addresses[`a${n}`] = { components, ...(cx && { contexts: cx }) };
     } else if (prop === 'ORG') { const name = unesc(splitEsc(raw, ';')[0]).trim(); if (name) card.organizations = { o1: { name } }; }
     else if (prop === 'TITLE' && text) card.titles = { t1: { name: text } };
-    else if (prop === 'NOTE' && text) card.notes = { n1: { note: unesc(raw) } };
-    else if (prop === 'CATEGORIES') splitEsc(raw, ',').map((x) => unesc(x).trim()).filter(Boolean).forEach((k) => { keywords[k] = true; });
+    else if (prop === 'NOTE' && text) card.notes = { n1: { note: card.notes ? `${card.notes.n1.note}\n${unesc(raw)}` : unesc(raw) } };
+    else if (prop === 'CATEGORIES') splitEsc(raw, ',').map((x) => unesc(x).trim()).filter((x) => x && x !== FAVORITE).forEach((x) => { keywords[x] = true; });
   }
   const kv = (k: string) => card.name?.components?.find((c) => c.kind === k)?.value;
   const given = [kv('given'), kv('surname')].filter(Boolean).join(' ');
@@ -73,10 +76,13 @@ export function parseVcf(text: string): NewCard[] {
   const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?|\n/g, '\n').replace(/\n[ \t]/g, '').split('\n');
   const out: NewCard[] = [];
   let block: string[] | null = null;
+  // Carte tronquée (BEGIN sans END) : on garde ce qui a été lu.
+  const flush = () => { const c = block && fromBlock(block); if (c) out.push(c); block = null; };
   for (const l of lines) {
-    if (/^BEGIN:VCARD$/i.test(l.trim())) block = [];
-    else if (/^END:VCARD$/i.test(l.trim())) { const c = block && fromBlock(block); if (c) out.push(c); block = null; } else block?.push(l);
+    if (/^BEGIN:VCARD$/i.test(l.trim())) { flush(); block = []; }
+    else if (/^END:VCARD$/i.test(l.trim())) flush(); else block?.push(l);
   }
+  flush();
   return out;
 }
 

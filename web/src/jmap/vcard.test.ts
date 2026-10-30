@@ -11,7 +11,7 @@ const vcf = [
 ].join('\r\n');
 
 describe('parseVcf', () => {
-  const [a, b, ...rest] = parseVcf('﻿' + vcf);
+  const [a, b, ...rest] = parseVcf('\uFEFF' + vcf);
   it('cartes valides seulement, lignes dépliées, item1. ignoré', () => {
     expect(rest).toEqual([]);
     expect(a.name?.full).toBe('Amélie Roux');
@@ -49,5 +49,27 @@ describe('toVcf', () => {
     expect(r.notes!.n1.note).toBe('a, b\nc');
     expect(r.keywords).toEqual({ Famille: true, myContacts: true, 'Collègues, proches': true });
     expect(parseVcf(out)).toHaveLength(1);
+  });
+});
+
+describe('parseVcf : robustesse', () => {
+  it('échappements \\n \\; et N', () => {
+    const [c] = parseVcf('BEGIN:VCARD\nFN:X\nN:Ro\\;ux;Al;;;\nNOTE:x\\ny\\;z\nNOTE:suite\nEND:VCARD');
+    expect(c.notes!.n1.note).toBe('x\ny;z\nsuite');
+    expect(c.name!.components![0].value).toBe('Ro;ux');
+  });
+  it('favori jamais importé', () => expect(parseVcf('BEGIN:VCARD\nFN:X\nCATEGORIES:favorite,Famille\nEND:VCARD')[0].keywords).toEqual({ Famille: true }));
+  it('carte tronquée ou BEGIN sans END conservées', () => {
+    const r = parseVcf('BEGIN:VCARD\nFN:A\nEMAIL:a@x.fr\nBEGIN:VCARD\nFN:B\nEMAIL:b@x.fr');
+    expect(r.map((c) => c.name?.full)).toEqual(['A', 'B']);
+    expect(Object.values(r[1].emails!)[0].address).toBe('b@x.fr');
+  });
+  it('export : \\r isolé et contrôles neutralisés (pas d\'injection)', () => {
+    const c: Card = { id: '1', uid: 'u', addressBookIds: {}, name: { full: 'X' }, notes: { n: { note: 'a\rEMAIL:evil@x.fr\u0001' } } };
+    const out = toVcf([c], [c]);
+    expect(out).not.toMatch(/^EMAIL/m);
+    const [r] = parseVcf(out);
+    expect(r.emails).toBeUndefined();
+    expect(r.notes!.n1.note).toBe('a\nEMAIL:evil@x.fr');
   });
 });
