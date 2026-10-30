@@ -4,7 +4,7 @@ import type { Correspondent } from './contactStore';
 import { emailsOf, type Card } from './contacts';
 import { LIST_PROPS, type ListItem } from './mail';
 
-export type RecentMail = Pick<ListItem, 'id' | 'threadId' | 'subject' | 'preview' | 'receivedAt' | 'keywords'>;
+export type RecentMail = Pick<ListItem, 'id' | 'threadId' | 'subject' | 'preview' | 'receivedAt' | 'keywords' | 'from' | 'to'> & { cc?: ListItem['to'] };
 
 const AUTO = /noreply|no-reply|mailer-daemon|postmaster|notifications?@|newsletter/i;
 
@@ -16,10 +16,17 @@ export function suggestedContacts(correspondents: Correspondent[], cards: Card[]
     .sort((a, b) => b.sent + b.received - (a.sent + a.received));
 }
 
-// Cinq derniers fils échangés avec l'une des adresses (expéditeur ou destinataire), compte actif.
+// Derniers fils échangés avec l'une des adresses (expéditeur ou destinataire), compte actif. Les filtres from/to
+// de JMAP cherchent une sous-chaîne (« ann@x.fr » trouve « joann@x.fr ») : marge de 20, tri exact par exactRecent.
 export function recentCalls(emails: string[]): Invocation[] {
   return [
-    ['Email/query', { filter: { operator: 'OR', conditions: emails.flatMap((e) => [{ from: e }, { to: e }]) }, sort: [{ property: 'receivedAt', isAscending: false }], collapseThreads: true, limit: 5 }, 'q'],
-    ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: LIST_PROPS }, 'g'],
+    ['Email/query', { filter: { operator: 'OR', conditions: emails.flatMap((e) => [{ from: e }, { to: e }]) }, sort: [{ property: 'receivedAt', isAscending: false }], collapseThreads: true, limit: 20 }, 'q'],
+    ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: [...LIST_PROPS, 'cc'] }, 'g'],
   ];
+}
+
+// Garde les messages où l'une des adresses figure exactement (expéditeur, destinataire ou copie), cinq au plus.
+export function exactRecent(list: RecentMail[], emails: string[]): RecentMail[] {
+  const want = new Set(emails.map((e) => e.toLowerCase()));
+  return list.filter((m) => [...(m.from ?? []), ...(m.to ?? []), ...(m.cc ?? [])].some((a) => want.has(a.email.toLowerCase()))).slice(0, 5);
 }

@@ -234,6 +234,11 @@ describe('planImport', () => {
     expect(p.added).toHaveLength(1);
   });
 
+  it('libellés « constructor », « __proto__ », « toString » : groupes ordinaires, pas de plantage', () => {
+    const p = planImport([inc({ emails: mail('n@x.fr'), keywords: { constructor: true, ['__proto__']: true, toString: true } as Record<string, true> })], []);
+    expect([...p.groups.create].sort()).toEqual(['__proto__', 'constructor', 'toString']);
+    expect(Object.keys(p.groups.join).sort()).toEqual(['__proto__', 'constructor', 'toString']);
+  });
   it('libellé Famille → groups.create + join', () => {
     const p = planImport([inc({ emails: mail('n@x.fr'), keywords: { Famille: true } }), inc({ emails: mail('anne@x.fr'), keywords: { famille: true } })], [anne]);
     expect(p.groups.create).toEqual(['Famille']);

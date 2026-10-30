@@ -11,7 +11,7 @@ import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
 import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
-import { recentCalls, type RecentMail } from '../jmap/contactMail';
+import { exactRecent, recentCalls, type RecentMail } from '../jmap/contactMail';
 import { ContactsView } from '../ui/contacts/ContactsView';
 import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
@@ -499,7 +499,7 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
         ) : route.name === 'help' ? (
           <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
         ) : route.name === 'contacts' ? (
-          <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => result<{ list: RecentMail[] }>(r, 'g').list)} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
+          <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => exactRecent(result<{ list: RecentMail[] }>(r, 'g').list, emails))} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
         ) : (
           <>
             <MailList

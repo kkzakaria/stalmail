@@ -44,7 +44,7 @@ function complete<T>(base: Record<string, T> | undefined, extra: Record<string, 
 }
 
 export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: string): ImportPlan {
-  const plan: ImportPlan = { added: [], updated: [], same: 0, noEmailNoPhone: 0, ambiguous: [], groups: { create: [], join: {} } };
+  const plan: ImportPlan = { added: [], updated: [], same: 0, noEmailNoPhone: 0, ambiguous: [], groups: { create: [], join: Object.create(null) as Record<string, string[]> } }; // libellés quelconques (« constructor »…)
   const owners = new Map<string, Card[]>(), phoneOwners = new Map<string, Card[]>();
   const own = (m: Map<string, Card[]>, k: string, c: Card) => m.set(k, [...(m.get(k) ?? []), c]);
   for (const c of existing) if (!isGroup(c)) { for (const e of mails(c)) own(owners, e, c); for (const p of tels(c)) own(phoneOwners, p, c); }
