@@ -178,11 +178,18 @@ describe('planImport', () => {
     expect(p.added.map((c) => c.name?.full)).toEqual(['Yao K']);
   });
 
-  it('numéro de moins de 6 chiffres : jamais rapproché, mais importé', () => {
+  it('numéro de moins de 6 chiffres : rapproché seulement si le nom est identique', () => {
     const e = ex('7', { name: { full: 'Eve' }, phones: { p: { number: '3 6 3 1' } } });
-    const p = planImport([tel('Eve', '3631'), tel('Eve', '36 31')], [e]);
-    expect(p).toMatchObject({ updated: [], ambiguous: [] });
-    expect(p.added).toHaveLength(2);
+    const same = planImport([tel('eve', '36 31', { emails: mail('eve@x.fr') })], [e]);
+    expect(same.updated.map((u) => u.id)).toEqual(['7']);
+    const other = planImport([tel('Ève B', '3631')], [e]);
+    expect(other).toMatchObject({ updated: [], ambiguous: [], same: 0 });
+    expect(other.added).toHaveLength(1);
+    // Réimport : rien de recréé.
+    const file = [tel('Taxi', '3631'), tel('Mairie', '36 31')];
+    const book = planImport(file, []).added.map((c, i) => ({ ...c, id: `s${i}`, addressBookIds: { b: true as const } }));
+    expect(book).toHaveLength(2);
+    expect(planImport(file, book)).toMatchObject({ added: [], ambiguous: [], same: 2 });
   });
 
   it('phoneKey : +33 avec espaces, +33 0, (0), 0033', () => {

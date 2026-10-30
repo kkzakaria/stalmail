@@ -20,8 +20,8 @@ const hasName = (c: NewCard) => !!(c.name?.full?.trim() || c.name?.components?.s
 // Adresses rapprochées : sans espaces ni casse ; une adresse vide n'en est pas une.
 const mails = (c: NewCard) => [...new Set(emailsOf(c).map((e) => e.trim()).filter(Boolean))];
 export const tels = (c: NewCard) => [...new Set(Object.values(c.phones ?? {}).map((p) => phoneKey(p.number)).filter(Boolean))];
-// Rapprochement : un numéro court (moins de 6 chiffres : services, extensions) ne désigne personne.
-const matchTels = (c: NewCard) => tels(c).filter((p) => p.length >= 6);
+// Rapprochement : un numéro court (moins de 6 chiffres : services, extensions) ne vaut qu'avec le même nom.
+const short = (p: string) => p.length < 6;
 const shown = (c: NewCard) => Object.values(c.phones ?? {}).map((p) => p.number).filter((n) => phoneKey(n));
 // Premier groupe du nom (norm) : même règle pour le plan et les appels.
 const findGroup = (cards: Card[], name: string) => cards.find((g) => isGroup(g) && key(fullName(g)) === key(name));
@@ -47,7 +47,7 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
   const plan: ImportPlan = { added: [], updated: [], same: 0, noEmailNoPhone: 0, ambiguous: [], groups: { create: [], join: {} } };
   const owners = new Map<string, Card[]>(), phoneOwners = new Map<string, Card[]>();
   const own = (m: Map<string, Card[]>, k: string, c: Card) => m.set(k, [...(m.get(k) ?? []), c]);
-  for (const c of existing) if (!isGroup(c)) { for (const e of mails(c)) own(owners, e, c); for (const p of matchTels(c)) own(phoneOwners, p, c); }
+  for (const c of existing) if (!isGroup(c)) { for (const e of mails(c)) own(owners, e, c); for (const p of tels(c)) own(phoneOwners, p, c); }
 
   // Adresses écrites sans espaces ; une adresse vide n'est pas reprise.
   const trimmed = incoming.map((c) => (c.emails ? { ...c, emails: Object.fromEntries(Object.entries(c.emails).flatMap(([k, e]) => (e.address.trim() ? [[k, { ...e, address: e.address.trim() }]] : []))) } : c));
@@ -59,7 +59,7 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
   const count = new Map<string, number>(), phoneNames = new Map<string, string[]>();
   for (const c of usable) {
     for (const e of mails(c)) count.set(e, (count.get(e) ?? 0) + 1);
-    if (byPhone(c)) for (const p of matchTels(c)) phoneNames.set(p, [...(phoneNames.get(p) ?? []), nameKey(c)]);
+    if (byPhone(c)) for (const p of tels(c)) phoneNames.set(p, [...(phoneNames.get(p) ?? []), nameKey(c)]);
   }
 
   // Libellé → groupe existant, sinon groupe à créer (première graphie rencontrée). Renvoie le nom si l'uid y entre.
@@ -84,9 +84,9 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
     let match = [...new Set(emails.flatMap((e) => owners.get(e) ?? []))];
     if (match.length > 1) { plan.ambiguous.push({ name, emails, reason: 'several' }); continue; }
     if (!match.length) {
-      const ps = matchTels(c), n = nameKey(c);
+      const ps = tels(c), n = nameKey(c);
       if (ps.some((p) => phoneNames.get(p)!.filter((x) => x === n).length > 1)) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'shared' }); continue; }
-      match = [...new Set(ps.flatMap((p) => phoneOwners.get(p) ?? []))];
+      match = [...new Set(ps.flatMap((p) => (phoneOwners.get(p) ?? []).filter((e) => !short(p) || nameKey(e) === n)))];
       // Plusieurs candidats, ou numéro de foyer dans le fichier : départagés par le nom.
       const household = ps.some((p) => new Set(phoneNames.get(p)).size > 1);
       if (match.length > 1 || household) {

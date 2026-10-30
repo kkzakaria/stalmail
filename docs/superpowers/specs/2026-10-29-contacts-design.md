@@ -129,7 +129,7 @@ Repris de `design/mail-contacts.jsx` :
   des entrées qui partagent un numéro mais portent des **noms différents** (foyer, standard) sont importées
   séparément ; seules celles de **même nom** (doublons restés dans Google) sont mises à part. Au réimport,
   plusieurs contacts candidats par téléphone sont départagés par le nom ; sans départage possible, l'entrée
-  est mise à part. Un numéro de moins de 6 chiffres ne sert jamais au rapprochement.
+  est mise à part. Un numéro de moins de 6 chiffres ne sert au rapprochement que si le nom est identique.
 - L'import **n'efface jamais** : un contact supprimé dans Gmail reste dans le carnet.
 - Contacts Gmail **sans adresse e-mail : importés** (décision du 2026-10-30, remplace « ignorés ») ; ils
   n'apparaissent pas dans l'auto-complétion. Un contact sans e-mail ni téléphone est ignoré (compté).
