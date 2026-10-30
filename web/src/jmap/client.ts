@@ -17,9 +17,11 @@ export interface JmapSession {
   primaryAccountId: string;
   accounts: JmapAccount[];
   username: string;
+  contacts: boolean; // capacité Contacts sur le compte principal
 }
 
 const MAIL = 'urn:ietf:params:jmap:mail';
+const CONTACTS = 'urn:ietf:params:jmap:contacts';
 type RawAccount = { name?: string; isPersonal?: boolean; accountCapabilities?: Record<string, unknown> };
 
 export class JmapError extends Error {
@@ -82,19 +84,22 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       primaryAccountId: primary,
       accounts,
       username: s.username,
+      contacts: !!(s.accounts as Record<string, RawAccount> | undefined)?.[primary]?.accountCapabilities?.[CONTACTS],
     };
     if (g === gen) session = loaded;
     return loaded;
   }
 
-  async function request(calls: Invocation[]): Promise<Invocation[]> {
+  // contacts: true → compte principal (les contacts ne suivent pas les boîtes partagées) et capacité Contacts.
+  async function request(calls: Invocation[], opts: { contacts?: boolean } = {}): Promise<Invocation[]> {
     const s = session ?? (await loadSession());
+    const accountId = opts.contacts ? s.primaryAccountId : s.accountId;
     const res = await authed(s.apiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission'],
-        methodCalls: calls.map(([m, args, id]) => [m, { accountId: s.accountId, ...args }, id]),
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', ...(opts.contacts ? [CONTACTS] : [])],
+        methodCalls: calls.map(([m, args, id]) => [m, { accountId, ...args }, id]),
       }),
     });
     if (!res.ok) throw new JmapError('http', `HTTP ${res.status}`);
