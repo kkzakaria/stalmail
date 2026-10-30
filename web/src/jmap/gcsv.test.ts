@@ -130,6 +130,16 @@ describe('parseGoogleCsv : CSV Outlook, débordement dans les notes', () => {
     expect(Object.values(c.addresses!)).toEqual([{ full: '1 rue A\n69001 Lyon', contexts: { private: true } }]);
     expect(c.notes!.n1.note).toBe('Vraie note');
   });
+  it('« Téléphone: » au milieu d’une note (date) : reste dans la note', () => {
+    const c = notes('Téléphone: 01/02/2023\nRappeler ensuite');
+    expect(c.phones).toBeUndefined();
+    expect(c.notes!.n1.note).toBe('Téléphone: 01/02/2023\nRappeler ensuite');
+  });
+  it('ligne « Téléphone » non numérique en fin de note : gardée, le débordement avant elle repris', () => {
+    const c = notes('Vraie note\n\nTéléphone (Mobile): 06 12 34 56 78\nTéléphone (Mobile): *\n');
+    expect(Object.values(c.phones!).map((p) => p.number)).toEqual(['06 12 34 56 78']);
+    expect(c.notes!.n1.note).toBe('Vraie note\n\nTéléphone (Mobile): *');
+  });
   it('libellés français : Portable, Bureau, Professionnel, Maison, Domicile', () => {
     const c = notes('Téléphone (Bureau): 01 00 00 00 01\nTéléphone (Professionnel): 01 00 00 00 02\nTéléphone (Maison): 01 00 00 00 03\n');
     expect(Object.values(c.phones!).map((p) => p.contexts)).toEqual([{ work: true }, { work: true }, { private: true }]);

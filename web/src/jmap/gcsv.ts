@@ -34,12 +34,12 @@ const place = (h: string): Record<string, boolean> | undefined => (/^Home/.test(
 
 // Outlook : ce qui ne tient pas dans les colonnes est écrit par Google dans les notes (« Téléphone (Mobile): … »,
 // « Adresse (Domicile): … » sur plusieurs lignes). Repris en téléphones et adresses ; le reste reste en note.
-// Une vraie note n'est pas touchée : deux-points collés (forme de Google), numéro qui ressemble à un numéro, adresse
-// seulement en fin de note (suivie de lignes vides ou d'autres débordements).
+// Une vraie note n'est pas touchée : deux-points collés (forme de Google), numéro qui ressemble à un numéro, et
+// seulement en fin de note (suivis de lignes vides ou d'autres lignes de cette forme, gardées si leur valeur ne convient pas).
 // ponytail: « Adresse (…): … » suivie d'une ligne de texte en toute fin de note est prise pour une adresse sur deux lignes.
 const OVERFLOW = /^(Téléphone|Phone|Adresse|Address)(?: \(([^)]*)\))?:(.*)$/i;
 const NUMBER = /^\+?[\d\s().\/-]+$/;
-type Piece = { text: string[]; phone?: { number: string; label: string }; adr?: { lines: string[]; label: string } };
+type Piece = { text: string[]; form?: boolean; phone?: { number: string; label: string }; adr?: { lines: string[]; label: string } };
 function overflow(note: string, card: NewCard): string {
   const pieces: Piece[] = [];
   for (const line of note.split(/\r?\n/)) {
@@ -48,16 +48,16 @@ function overflow(note: string, card: NewCard): string {
     if (last?.adr && t && !m) { last.text.push(line); last.adr.lines.push(t); continue; }
     if (m && value && /^ad/i.test(m[1])) pieces.push({ text: [line], adr: { lines: [value], label: m[2] ?? '' } });
     else if (m && NUMBER.test(value) && value.replace(/\D/g, '').length >= 4) pieces.push({ text: [line], phone: { number: value, label: m[2] ?? '' } });
-    else pieces.push({ text: [line] });
+    else pieces.push({ text: [line], form: !!m });
   }
   // Fin de note : uniquement des débordements ou des lignes vides.
   let tail = pieces.length;
-  while (tail > 0 && (pieces[tail - 1].phone || pieces[tail - 1].adr || !pieces[tail - 1].text[0].trim())) tail--;
+  while (tail > 0 && (pieces[tail - 1].phone || pieces[tail - 1].adr || pieces[tail - 1].form || !pieces[tail - 1].text[0].trim())) tail--;
   const rest: string[] = [];
   let k = 0;
   pieces.forEach((p, i) => {
     const label = (p.phone ?? p.adr)?.label ?? '', cx = ctx(label);
-    if (p.phone) (card.phones ??= {})[`n${k++}`] = { number: p.phone.number, ...(cx && { contexts: cx }), ...(isMobile(label) && { features: { mobile: true } }) };
+    if (p.phone && i >= tail) (card.phones ??= {})[`n${k++}`] = { number: p.phone.number, ...(cx && { contexts: cx }), ...(isMobile(label) && { features: { mobile: true } }) };
     else if (p.adr && i >= tail) (card.addresses ??= {})[`n${k++}`] = { full: p.adr.lines.join('\n'), ...(cx && { contexts: cx }) };
     else rest.push(...p.text);
   });

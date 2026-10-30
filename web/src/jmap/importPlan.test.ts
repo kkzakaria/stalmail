@@ -192,6 +192,25 @@ describe('planImport', () => {
     expect(planImport(file, book)).toMatchObject({ added: [], ambiguous: [], same: 2 });
   });
 
+  it('contact renommé avec un numéro de foyer : rapproché par son autre numéro (pas de doublon)', () => {
+    const e = ex('e', { name: { full: 'Eve Martin' }, phones: { m: { number: '06 11 11 11 11' }, h: { number: '01 40 00 00 00' } } });
+    const p = planImport([tel('Eve', '06 11 11 11 11', { phones: { m: { number: '06 11 11 11 11' }, h: { number: '01 40 00 00 00' } } }), tel('Paul', '01 40 00 00 00')], [e]);
+    expect(p).toMatchObject({ same: 1, updated: [], ambiguous: [] });
+    expect(p.added.map((c) => c.name?.full)).toEqual(['Paul']);
+  });
+
+  it('contact renommé avec un numéro court partagé : rapproché par son autre numéro', () => {
+    const e = ex('e', { name: { full: 'Eve Martin' }, phones: { m: { number: '06 11 11 11 11' }, s: { number: '3631' } } });
+    const p = planImport([tel('Eve', '', { phones: { m: { number: '06 11 11 11 11' }, s: { number: '36 31' } } }), tel('Taxi', '3631')], [e]);
+    expect(p).toMatchObject({ same: 1, updated: [], ambiguous: [] });
+    expect(p.added.map((c) => c.name?.full)).toEqual(['Taxi']);
+  });
+
+  it('sans nom : même numéro écrit autrement = même entrée (doublon mis à part)', () => {
+    const q = planImport([inc({ phones: { p: { number: '06 12 34 56 78' } } }), inc({ phones: { p: { number: '0612345678' } } })], []);
+    expect(q.ambiguous.map((a) => a.reason)).toEqual(['shared', 'shared']);
+  });
+
   it('phoneKey : +33 avec espaces, +33 0, (0), 0033', () => {
     const e = ex('7', { name: { full: 'Eve' }, phones: { p: { number: '06 12 34 56 78' } } });
     for (const n of ['+ 33 6 12 34 56 78', '+33 0 6 12 34 56 78', '+33 (0)6 12 34 56 78', '0033 6 12 34 56 78'])

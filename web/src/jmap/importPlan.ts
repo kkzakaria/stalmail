@@ -55,7 +55,8 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
   // Rapprochement par téléphone : entrées dont aucune adresse n'est dans le carnet ; noms portés par chaque numéro
   // parmi elles seules (même nom deux fois : doublon ; noms différents : foyer, importés séparément).
   const byPhone = (c: NewCard) => !mails(c).some((e) => owners.has(e));
-  const nameKey = (c: NewCard) => key(fullName(c));
+  // Sans nom : premier e-mail, sinon premier numéro normalisé (« 06 12… » = « 0612… »).
+  const nameKey = (c: NewCard) => (hasName(c) ? key(fullName(c)) : mails(c)[0] ?? tels(c)[0] ?? '');
   const count = new Map<string, number>(), phoneNames = new Map<string, string[]>();
   for (const c of usable) {
     for (const e of mails(c)) count.set(e, (count.get(e) ?? 0) + 1);
@@ -86,12 +87,13 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
     if (!match.length) {
       const ps = tels(c), n = nameKey(c);
       if (ps.some((p) => phoneNames.get(p)!.filter((x) => x === n).length > 1)) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'shared' }); continue; }
-      match = [...new Set(ps.flatMap((p) => (phoneOwners.get(p) ?? []).filter((e) => !short(p) || nameKey(e) === n)))];
-      // Plusieurs candidats, ou numéro de foyer dans le fichier : départagés par le nom.
-      const household = ps.some((p) => new Set(phoneNames.get(p)).size > 1);
-      if (match.length > 1 || household) {
+      // Numéro faible (court, ou de foyer dans le fichier) : ne désigne que le contact de même nom ; un autre numéro
+      // suffit seul (contact renommé). Plusieurs candidats : départagés par le nom.
+      const weak = (p: string) => short(p) || new Set(phoneNames.get(p)).size > 1;
+      match = [...new Set(ps.flatMap((p) => (phoneOwners.get(p) ?? []).filter((e) => !weak(p) || nameKey(e) === n)))];
+      if (match.length > 1) {
         const same = match.filter((e) => nameKey(e) === n);
-        if (match.length > 1 && same.length !== 1) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'several' }); continue; }
+        if (same.length !== 1) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'several' }); continue; }
         match = same;
       }
     }
