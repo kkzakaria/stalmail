@@ -11,6 +11,7 @@ import { t } from '../../strings';
 import { Icon } from '../icons';
 
 const SHOWN = 5; // lignes visibles par liste avant « … N autres »
+const STEP = 200; // « … N autres » : lignes ajoutées par clic (plusieurs milliers d'entrées possibles)
 const LABEL: Record<Gain['field'], string> = {
   emails: t.contacts.email, phones: t.contacts.phone, addresses: t.contacts.address, organizations: t.contacts.company,
   titles: t.contacts.role, name: t.contacts.fullName, groups: t.contacts.groupsCard,
@@ -44,7 +45,8 @@ export function ImportDialog({ store, target, onClose, onToast }: {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [all, setAll] = useState({ added: false, updated: false, ambiguous: false });
+  const [shown, setShown] = useState({ added: SHOWN, updated: SHOWN, ambiguous: SHOWN });
+  const more = (k: keyof typeof shown) => setShown((s) => ({ ...s, [k]: s[k] + STEP }));
   const [over, setOver] = useState(false);
   useFocusTrap(ref, () => !busy && onClose());
 
@@ -113,9 +115,9 @@ export function ImportDialog({ store, target, onClose, onToast }: {
     [p.groups.create.length, t.contacts.sumGroups(p.groups.create.length), ''],
     [joins, t.contacts.sumJoins(joins), ''],
   ] : [];
-  const added = p ? (all.added ? p.added : p.added.slice(0, SHOWN)) : [];
-  const updated = p ? (all.updated ? p.updated : p.updated.slice(0, SHOWN)) : [];
-  const ambiguous = p ? (all.ambiguous ? p.ambiguous : p.ambiguous.slice(0, SHOWN)) : [];
+  const added = p ? p.added.slice(0, shown.added) : [];
+  const updated = p ? p.updated.slice(0, shown.updated) : [];
+  const ambiguous = p ? p.ambiguous.slice(0, shown.ambiguous) : [];
 
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => e.preventDefault()}>
@@ -150,7 +152,7 @@ export function ImportDialog({ store, target, onClose, onToast }: {
                       <b>{fullName(c)}</b><span>{Object.values(c.emails ?? {})[0]?.address ?? Object.values(c.phones ?? {})[0]?.number}</span>
                     </label>
                   ))}
-                  {!all.added && p.added.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll((a) => ({ ...a, added: true }))}>{t.contacts.more(p.added.length - SHOWN)}</button>}
+                  {p.added.length > shown.added && <button type="button" className="ct-imp-more" onClick={() => more('added')}>{t.contacts.more(p.added.length - shown.added)}</button>}
                 </section>
               )}
               {p.updated.length > 0 && (
@@ -172,7 +174,7 @@ export function ImportDialog({ store, target, onClose, onToast }: {
                       </div>
                     </div>
                   ))}
-                  {!all.updated && p.updated.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll((a) => ({ ...a, updated: true }))}>{t.contacts.more(p.updated.length - SHOWN)}</button>}
+                  {p.updated.length > shown.updated && <button type="button" className="ct-imp-more" onClick={() => more('updated')}>{t.contacts.more(p.updated.length - shown.updated)}</button>}
                 </section>
               )}
               {p.ambiguous.length > 0 && (
@@ -184,7 +186,7 @@ export function ImportDialog({ store, target, onClose, onToast }: {
                       <small>{a.phones ? (a.reason === 'several' ? t.contacts.ambSeveralPhone : t.contacts.ambSharedPhone) : a.reason === 'several' ? t.contacts.ambSeveral : t.contacts.ambShared}</small>
                     </div>
                   ))}
-                  {!all.ambiguous && p.ambiguous.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll((a) => ({ ...a, ambiguous: true }))}>{t.contacts.more(p.ambiguous.length - SHOWN)}</button>}
+                  {p.ambiguous.length > shown.ambiguous && <button type="button" className="ct-imp-more" onClick={() => more('ambiguous')}>{t.contacts.more(p.ambiguous.length - shown.ambiguous)}</button>}
                 </section>
               )}
             </div>

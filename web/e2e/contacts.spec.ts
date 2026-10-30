@@ -368,7 +368,7 @@ test('import Gmail (.csv Google et Outlook) : nouveau et complément ; CSV incon
   expect((await allCards()).filter((c) => c.kind === 'group' && /^Importés le/.test(c.name?.full ?? ''))).toEqual([]);
   // Liste : un contact sans e-mail montre son numéro ; sa fiche n'offre pas « Écrire ».
   await contactList(page).getByText('Olga Outlook', { exact: true }).click();
-  await expect(contactList(page).getByRole('button', { name: /Olga Outlook/ })).toContainText('06 70 70 70 70');
+  await expect(contactList(page).locator('.ct-row-tx', { hasText: 'Olga Outlook' })).toContainText('06 70 70 70 70');
   await expect(page.getByRole('button', { name: 'Écrire', exact: true })).toBeDisabled();
 });
 

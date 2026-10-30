@@ -1,6 +1,7 @@
 // Carnet d'adresses (portage de ContactsView, design/mail-contacts.jsx) : onglet Contacts — liste, filtres, tris,
 // sélection multiple, fiche, formulaire ; onglet Groupes dans GroupsTab. Données du magasin JMAP ; chaque écriture est suivie d'un sync.
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { GroupedVirtuoso } from 'react-virtuoso';
 import { navigate } from '../../app/route';
 import { suggestedContacts, type RecentMail } from '../../jmap/contactMail';
 import { colorOf, colorPatch } from '../../jmap/cardColor';
@@ -44,6 +45,7 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
   const [menu, setMenu] = useState<'filter' | 'bulkGroup' | 'io' | null>(null);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const lastPick = useRef<string | null>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [confirm, setConfirm] = useState<Card[] | null>(null);
   const [fresh, setFresh] = useState<string | null>(null); // groupe juste créé : son nom prend le focus
@@ -380,7 +382,7 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
               </div>
             )}
 
-            <div className="ct-rows scroll" role="list" aria-label={t.contacts.title}>
+            <div className="ct-rows scroll" role="list" aria-label={t.contacts.title} ref={setScroller}>
               {status ? <div className="ct-empty">{status}</div> : grp === 'sugg' ? (
                 suggestions.length ? (
                   <>
@@ -394,13 +396,18 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
                     ))}
                   </>
                 ) : <div className="ct-empty">{t.contacts.suggestionsEmpty}</div>
-              ) : sections.length ? sections.map((s) => (
-                <div key={s.L || sort}>
-                  <div className="ct-letter">{s.L || (sort === 'recent' ? t.contacts.recentFirst : t.contacts.oldestFirst)}</div>
-                  {s.items.map((c) => {
+              ) : sections.length ? scroller && (
+                // Carnet de plusieurs milliers de contacts : seules les lignes proches de l'écran sont rendues.
+                <GroupedVirtuoso
+                  customScrollParent={scroller}
+                  increaseViewportBy={600}
+                  groupCounts={sections.map((s) => s.items.length)}
+                  groupContent={(g) => <div className="ct-letter">{sections[g].L || (sort === 'recent' ? t.contacts.recentFirst : t.contacts.oldestFirst)}</div>}
+                  itemContent={(i) => {
+                    const c = list[i];
                     const name = fullName(c);
                     const company = Object.values(c.organizations ?? {})[0]?.name;
-                    const email = Object.values(c.emails ?? {})[0]?.address ?? Object.values(c.phones ?? {})[0]?.number ?? ''; // sinon le numéro
+                    const sub = Object.values(c.emails ?? {})[0]?.address ?? Object.values(c.phones ?? {})[0]?.number ?? ''; // e-mail, sinon numéro
                     return (
                       <div role="listitem" key={c.id} className={'ct-row' + (c.id === id ? ' active' : '') + (picked.has(c.id) ? ' picked' : '') + (picked.size ? ' picking' : '')}
                         onClick={(e) => (picked.size || e.metaKey || e.ctrlKey || e.shiftKey ? togglePick(c.id, e) : open(c.id === id ? undefined : c.id))}>
@@ -410,14 +417,14 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
                         </button>
                         <button type="button" className="ct-row-tx" aria-current={c.id === id ? 'true' : undefined}>
                           <b>{name}</b>
-                          <span>{company ? company + ' · ' : ''}{email}</span>
+                          <span>{company ? company + ' · ' : ''}{sub}</span>
                         </button>
                         {isFavorite(c) && <span className="ct-fav"><Icon name="star-fill" size={14} /></span>}
                       </div>
                     );
-                  })}
-                </div>
-              )) : (
+                  }}
+                />
+              ) : (
                 <div className="ct-empty">
                   {q ? (
                     <>
