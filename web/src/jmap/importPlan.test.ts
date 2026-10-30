@@ -136,22 +136,63 @@ describe('planImport', () => {
   });
 
   it('e-mail commun prioritaire sur le téléphone', () => {
-    const e = ex('7', { name: { full: 'Eve' }, phones: { p: { number: '06 00' } } });
-    const p = planImport([inc({ emails: mail('anne@x.fr'), phones: { p: { number: '06 00' } } })], [anne, e]);
-    expect(p).toMatchObject({ same: 1, ambiguous: [], updated: [] });
+    const e = ex('7', { name: { full: 'Eve' }, phones: { p: { number: '06 00 00 00 01' } } });
+    const p = planImport([inc({ emails: mail('anne@x.fr'), phones: { p: { number: '06 00 00 00 01' } } })], [anne, e]);
+    expect(p.ambiguous).toEqual([]);
+    expect(p.updated.map((u) => u.id)).toEqual(['1']);
   });
 
-  it('téléphone sur 2 contacts → several ; téléphone partagé par 2 entrées → shared', () => {
-    const e = ex('7', { name: { full: 'Eve' }, phones: { p: { number: '06 00' } } });
-    const p = planImport([inc({ name: { full: 'X' }, phones: { p: { number: '0600' } } })], [anne, e]);
-    expect(p.ambiguous).toEqual([{ name: 'X', emails: [], phones: ['0600'], reason: 'several' }]);
-    const q = planImport([inc({ name: { full: 'A' }, phones: { p: { number: '01 02' } } }), inc({ name: { full: 'B' }, emails: mail('b@x.fr'), phones: { p: { number: '0102' } } })], []);
-    expect(q.ambiguous).toEqual([{ name: 'A', emails: [], phones: ['01 02'], reason: 'shared' }, { name: 'B', emails: ['b@x.fr'], phones: ['0102'], reason: 'shared' }]);
-    expect(q.added).toEqual([]);
+  const tel = (name: string, number: string, p: Partial<NewCard> = {}) => inc({ name: { full: name }, phones: { p: { number } }, ...p });
+  it('numéro partagé, noms différents (foyer) : importés séparément', () => {
+    const q = planImport([tel('Awa K', '01 02 03 04 05'), tel('Yao K', '0102030405', { emails: mail('y@x.fr') })], []);
+    expect(q.ambiguous).toEqual([]);
+    expect(q.added.map((c) => c.name?.full)).toEqual(['Awa K', 'Yao K']);
+  });
+
+  it('numéro partagé, même nom (doublon Google) : mis à part', () => {
+    const q = planImport([tel('Awa K', '01 02 03 04 05'), tel('awa  k', '+33 1 02 03 04 05'), tel('Yao K', '01 02 03 04 05')], []);
+    expect(q.ambiguous).toEqual([
+      { name: 'Awa K', emails: [], phones: ['01 02 03 04 05'], reason: 'shared' },
+      { name: 'awa  k', emails: [], phones: ['+33 1 02 03 04 05'], reason: 'shared' },
+    ]);
+    expect(q.added.map((c) => c.name?.full)).toEqual(['Yao K']);
+  });
+
+  it('réimport du foyer : départagé par le nom, 0 nouveau, 0 ambigu', () => {
+    const file = [tel('Awa K', '01 02 03 04 05'), tel('Yao K', '01 02 03 04 05', { phones: { p: { number: '01 02 03 04 05' }, q: { number: '07 07 07 07 07' } } })];
+    const book = planImport(file, []).added.map((c, i) => ({ ...c, id: `h${i}`, addressBookIds: { b: true as const } }));
+    expect(planImport(file, book)).toMatchObject({ added: [], updated: [], ambiguous: [], same: 2 });
+  });
+
+  it('plusieurs contacts par téléphone : nom unique → rapproché ; sinon mis à part', () => {
+    const a = ex('a', { name: { full: 'Awa K' }, phones: { p: { number: '01 02 03 04 05' } } });
+    const b = ex('b', { name: { full: 'Yao K' }, phones: { p: { number: '01 02 03 04 05' } } });
+    expect(planImport([tel('Awa K', '0102030405', { emails: mail('awa@x.fr') })], [a, b]).updated.map((u) => u.id)).toEqual(['a']);
+    expect(planImport([tel('Ama K', '0102030405')], [a, b]).ambiguous).toEqual([{ name: 'Ama K', emails: [], phones: ['0102030405'], reason: 'several' }]);
+  });
+
+  it('nouveau membre du foyer, un seul contact connu sur le numéro : pas fusionné avec lui', () => {
+    const a = ex('a', { name: { full: 'Awa K' }, phones: { p: { number: '01 02 03 04 05' } } });
+    const p = planImport([tel('Awa K', '01 02 03 04 05'), tel('Yao K', '01 02 03 04 05')], [a]);
+    expect(p).toMatchObject({ same: 1, updated: [], ambiguous: [] });
+    expect(p.added.map((c) => c.name?.full)).toEqual(['Yao K']);
+  });
+
+  it('numéro de moins de 6 chiffres : jamais rapproché, mais importé', () => {
+    const e = ex('7', { name: { full: 'Eve' }, phones: { p: { number: '3 6 3 1' } } });
+    const p = planImport([tel('Eve', '3631'), tel('Eve', '36 31')], [e]);
+    expect(p).toMatchObject({ updated: [], ambiguous: [] });
+    expect(p.added).toHaveLength(2);
+  });
+
+  it('phoneKey : +33 avec espaces, +33 0, (0), 0033', () => {
+    const e = ex('7', { name: { full: 'Eve' }, phones: { p: { number: '06 12 34 56 78' } } });
+    for (const n of ['+ 33 6 12 34 56 78', '+33 0 6 12 34 56 78', '+33 (0)6 12 34 56 78', '0033 6 12 34 56 78'])
+      expect(planImport([tel('Eve', n)], [e]).same).toBe(1);
   });
 
   it('téléphone partagé mais entrées rapprochées par e-mail : pas d’ambiguïté', () => {
-    const p = planImport([inc({ emails: mail('anne@x.fr'), phones: { p: { number: '01 02' } } }), inc({ name: { full: 'B' }, phones: { p: { number: '0102' } } })], [anne]);
+    const p = planImport([inc({ emails: mail('anne@x.fr'), phones: { p: { number: '01 02 03 04 05' } } }), tel('B', '0102030405')], [anne]);
     expect(p.ambiguous).toEqual([]);
     expect(p.added).toHaveLength(1);
   });
@@ -164,7 +205,7 @@ describe('planImport', () => {
   });
 
   it('* myContacts, myContacts, starred et libellés automatiques ignorés', () => {
-    const auto = ['Importés le 21/07/2021', "Copiés depuis l'appareil 2203121C", 'Copiés depuis l’appareil X', 'Imported on 7/21/21', 'Copied from device SM-A1'];
+    const auto = ['Importés le 01/01/2020', "Copiés depuis l'appareil TEST-0000", 'Copiés depuis l’appareil TEST-0001', 'Imported on 1/1/20', 'Copied from device TEST-0002'];
     const p = planImport([inc({ emails: mail('n@x.fr'), keywords: Object.fromEntries(['* myContacts', 'myContacts', 'Starred', ...auto].map((k) => [k, true as const])) })], []);
     expect(p.groups).toEqual({ create: [], join: {} });
   });

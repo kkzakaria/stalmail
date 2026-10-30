@@ -9,16 +9,19 @@ export interface ImportPlan {
   ambiguous: { name: string; emails: string[]; phones?: string[]; reason: 'several' | 'shared' }[]; // phones : rapprochement par téléphone
   groups: { create: string[]; join: Record<string, string[]> }; // nom du groupe → uids (nouveaux ou existants)
 }
-// Libellés système et automatiques de Google (« Importés le 21/07/2021 », « Copiés depuis l'appareil … »).
+// Libellés système et automatiques de Google (« Importés le 01/01/2020 », « Copiés depuis l'appareil … »).
 export const SYSTEM_LABEL = /^\*|^(mycontacts|starred)$|^(importés le|imported on|copiés depuis l['’]appareil|copied from device) /i;
 
 const key = (s: string) => norm(s).replace(/\s+/g, ' ').trim();
-const phoneKey = (n: string) => n.replace(/\(0\)/g, '').trim().replace(/^(\+|00)33/, '0').replace(/\D/g, '');
+// Numéro comparé chiffres seuls : « +33 (0)6 », « + 33 6 », « +33 0 6 », « 0033 6 » = « 06 ».
+export const phoneKey = (n: string) => n.replace(/\(0\)/g, '').replace(/[^\d+]/g, '').replace(/^(\+|00)330?/, '0').replace(/\D/g, '');
 const named = <T extends { name?: string }>(m?: Record<string, T>) => Object.values(m ?? {}).map((x) => x.name?.trim() ?? '').filter(Boolean);
 const hasName = (c: NewCard) => !!(c.name?.full?.trim() || c.name?.components?.some((x) => x.value.trim()));
 // Adresses rapprochées : sans espaces ni casse ; une adresse vide n'en est pas une.
 const mails = (c: NewCard) => [...new Set(emailsOf(c).map((e) => e.trim()).filter(Boolean))];
-const tels = (c: NewCard) => [...new Set(Object.values(c.phones ?? {}).map((p) => phoneKey(p.number)).filter(Boolean))];
+export const tels = (c: NewCard) => [...new Set(Object.values(c.phones ?? {}).map((p) => phoneKey(p.number)).filter(Boolean))];
+// Rapprochement : un numéro court (moins de 6 chiffres : services, extensions) ne désigne personne.
+const matchTels = (c: NewCard) => tels(c).filter((p) => p.length >= 6);
 const shown = (c: NewCard) => Object.values(c.phones ?? {}).map((p) => p.number).filter((n) => phoneKey(n));
 // Premier groupe du nom (norm) : même règle pour le plan et les appels.
 const findGroup = (cards: Card[], name: string) => cards.find((g) => isGroup(g) && key(fullName(g)) === key(name));
@@ -44,17 +47,19 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
   const plan: ImportPlan = { added: [], updated: [], same: 0, noEmailNoPhone: 0, ambiguous: [], groups: { create: [], join: {} } };
   const owners = new Map<string, Card[]>(), phoneOwners = new Map<string, Card[]>();
   const own = (m: Map<string, Card[]>, k: string, c: Card) => m.set(k, [...(m.get(k) ?? []), c]);
-  for (const c of existing) if (!isGroup(c)) { for (const e of mails(c)) own(owners, e, c); for (const p of tels(c)) own(phoneOwners, p, c); }
+  for (const c of existing) if (!isGroup(c)) { for (const e of mails(c)) own(owners, e, c); for (const p of matchTels(c)) own(phoneOwners, p, c); }
 
   // Adresses écrites sans espaces ; une adresse vide n'est pas reprise.
   const trimmed = incoming.map((c) => (c.emails ? { ...c, emails: Object.fromEntries(Object.entries(c.emails).flatMap(([k, e]) => (e.address.trim() ? [[k, { ...e, address: e.address.trim() }]] : []))) } : c));
   const usable = trimmed.filter((c) => mails(c).length || tels(c).length || (plan.noEmailNoPhone++, false));
-  // Rapprochement par téléphone : entrées dont aucune adresse n'est dans le carnet ; partage compté entre elles seules.
+  // Rapprochement par téléphone : entrées dont aucune adresse n'est dans le carnet ; noms portés par chaque numéro
+  // parmi elles seules (même nom deux fois : doublon ; noms différents : foyer, importés séparément).
   const byPhone = (c: NewCard) => !mails(c).some((e) => owners.has(e));
-  const count = new Map<string, number>(), phoneCount = new Map<string, number>();
+  const nameKey = (c: NewCard) => key(fullName(c));
+  const count = new Map<string, number>(), phoneNames = new Map<string, string[]>();
   for (const c of usable) {
     for (const e of mails(c)) count.set(e, (count.get(e) ?? 0) + 1);
-    if (byPhone(c)) for (const p of tels(c)) phoneCount.set(p, (phoneCount.get(p) ?? 0) + 1);
+    if (byPhone(c)) for (const p of matchTels(c)) phoneNames.set(p, [...(phoneNames.get(p) ?? []), nameKey(c)]);
   }
 
   // Libellé → groupe existant, sinon groupe à créer (première graphie rencontrée). Renvoie le nom si l'uid y entre.
@@ -79,10 +84,16 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
     let match = [...new Set(emails.flatMap((e) => owners.get(e) ?? []))];
     if (match.length > 1) { plan.ambiguous.push({ name, emails, reason: 'several' }); continue; }
     if (!match.length) {
-      const ps = tels(c);
-      if (ps.some((p) => phoneCount.get(p)! > 1)) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'shared' }); continue; }
+      const ps = matchTels(c), n = nameKey(c);
+      if (ps.some((p) => phoneNames.get(p)!.filter((x) => x === n).length > 1)) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'shared' }); continue; }
       match = [...new Set(ps.flatMap((p) => phoneOwners.get(p) ?? []))];
-      if (match.length > 1) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'several' }); continue; }
+      // Plusieurs candidats, ou numéro de foyer dans le fichier : départagés par le nom.
+      const household = ps.some((p) => new Set(phoneNames.get(p)).size > 1);
+      if (match.length > 1 || household) {
+        const same = match.filter((e) => nameKey(e) === n);
+        if (match.length > 1 && same.length !== 1) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'several' }); continue; }
+        match = same;
+      }
     }
 
     if (!match.length) {

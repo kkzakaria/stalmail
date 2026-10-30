@@ -5,7 +5,7 @@ import { useFocusTrap } from '../../app/useFocusTrap';
 import type { ContactStore } from '../../jmap/contactStore';
 import { addressText, emailsOf, fullName, isGroup, type Card, type NewCard } from '../../jmap/contacts';
 import { looksLikeCsv, parseGoogleCsv } from '../../jmap/gcsv';
-import { carryChoice, importCalls, planImport, type Gain, type ImportPlan } from '../../jmap/importPlan';
+import { carryChoice, importCalls, planImport, tels, type Gain, type ImportPlan } from '../../jmap/importPlan';
 import { parseVcf } from '../../jmap/vcard';
 import { t } from '../../strings';
 import { Icon } from '../icons';
@@ -58,7 +58,7 @@ export function ImportDialog({ store, target, onClose, onToast }: {
       const incoming = looksLikeCsv(file.name, text) ? parseGoogleCsv(text) : parseVcf(text);
       if (!incoming.length) return setMsg(t.contacts.importUnreadable);
       // P. ex. un CSV d'une autre source : des lignes lues, aucune colonne d'e-mail ni de téléphone reconnue.
-      if (!incoming.some((c) => emailsOf(c).some((e) => e.trim()) || Object.values(c.phones ?? {}).some((p) => p.number.trim()))) return setMsg(t.contacts.importNoCoords);
+      if (!incoming.some((c) => emailsOf(c).some((e) => e.trim()) || tels(c).length)) return setMsg(t.contacts.importNoCoords);
       const existing = store.getState().cards;
       const p = planImport(incoming, existing, target);
       setPlan({ p, existing, incoming });
