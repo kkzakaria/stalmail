@@ -11,8 +11,9 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - Carnet d'adresses dans le webmail : les contacts sont stockés dans Stalwart (donc sauvegardés avec le reste), avec plusieurs adresses et téléphones par contact, favoris, couleurs, notes, conversations récentes et suggestions.
 - Groupes de contacts.
 - Auto-complétion des destinataires (À, Cc, Cci) en pastilles : contacts, groupes et adresses déjà écrites.
-- Import Google Contacts (fichier vCard ou CSV) avec un écran de validation : l'import complète le carnet sans jamais effacer ce qui y est déjà.
-  Limites : les photos de Google Contacts ne sont pas importées ; les notes, favoris et couleurs du carnet ne sont jamais modifiés par l'import ; les libellés Gmail deviennent des groupes ; les fichiers vCard 2.1 encodés en quoted-printable ne sont pas pris en charge.
+- Import Google Contacts (fichier vCard, CSV Google ou CSV Outlook) avec un écran de validation : l'import complète le carnet sans jamais effacer ce qui y est déjà.
+  Les contacts sans adresse e-mail sont importés (ils n'apparaissent pas dans l'auto-complétion) ; un contact déjà présent est reconnu par son adresse e-mail, sinon par son numéro de téléphone.
+  Limites : les photos de Google Contacts ne sont pas importées ; les notes, favoris et couleurs du carnet ne sont jamais modifiés par l'import ; les libellés Gmail deviennent des groupes, sauf les libellés automatiques de Google (« myContacts », « Importés le … », « Copiés depuis l'appareil … ») ; un contact sans e-mail ni téléphone est ignoré ; les fichiers vCard 2.1 encodés en quoted-printable ne sont pas pris en charge.
 - Export des contacts en vCard.
 
 ### Migration
