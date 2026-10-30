@@ -1,5 +1,7 @@
 // Fiche d'un contact (portage de la colonne de détail de ContactsView et de CtColorPicker, design/mail-contacts.jsx).
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { listDate } from '../../app/format';
+import type { RecentMail } from '../../jmap/contactMail';
 import { colorOf, CT_COLORS } from '../../jmap/cardColor';
 import { addressText, byName, fullName, isFavorite, type Card } from '../../jmap/contacts';
 import { t } from '../../strings';
@@ -149,7 +151,7 @@ function Field({ icon, label, value, onCopy }: { icon: string; label: string; va
   );
 }
 
-export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEdit, onDelete, onColor, onMember, onOpenGroup, onToast }: {
+export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEdit, onDelete, onColor, onMember, onOpenGroup, onToast, fetchRecent, onOpenThread }: {
   card: Card;
   groups: Card[];
   onBack: () => void;
@@ -161,6 +163,8 @@ export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEd
   onMember: (group: Card, on: boolean) => void;
   onOpenGroup: (group: Card) => void;
   onToast: (msg: string) => void;
+  fetchRecent: (emails: string[]) => Promise<RecentMail[]>;
+  onOpenThread: (m: RecentMail) => void;
 }) {
   const [palette, setPalette] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -175,6 +179,15 @@ export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEd
   const note = Object.values(card.notes ?? {})[0]?.note ?? '';
   const mine = groups.filter((g) => g.members?.[card.uid]).sort(byName);
   const others = groups.filter((g) => !g.members?.[card.uid]).sort(byName);
+  const [convs, setConvs] = useState<RecentMail[] | null>(null);
+  const addrs = emails.map((e) => e.address).join('\n');
+  useEffect(() => {
+    let live = true;
+    setConvs(null);
+    if (addrs) fetchRecent(addrs.split('\n')).then((l) => live && setConvs(l), () => live && setConvs([]));
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addrs]);
   const copy = (txt: string, what: string) => {
     void navigator.clipboard?.writeText(txt).catch(() => {});
     onToast(t.contacts.copied(what));
@@ -266,6 +279,20 @@ export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEd
           )) : <div className="ct-empty sm">{t.contacts.noGroup}</div>}
         </div>
       </div>
+      {addrs && convs && (
+        <div className="set-card">
+          <div className="set-card-h">{t.contacts.recentConvs} {convs.length > 0 && <span className="ct-h-n">{convs.length}</span>}</div>
+          <div className="set-card-body">
+            {convs.length ? convs.map((m) => (
+              <button type="button" className="ct-conv" key={m.id} onClick={() => onOpenThread(m)}>
+                <span className={'ct-conv-dot' + (m.keywords.$seen ? '' : ' on')} />
+                <span className="ct-conv-tx"><b>{m.subject || t.list.noSubject}</b><span>{m.preview}</span></span>
+                <span className="ct-conv-time">{listDate(m.receivedAt)}</span>
+              </button>
+            )) : <div className="ct-empty sm">{t.contacts.noConv}</div>}
+          </div>
+        </div>
+      )}
       {note && (
         <div className="set-card">
           <div className="set-card-h">{t.contacts.notes}</div>

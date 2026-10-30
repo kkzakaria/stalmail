@@ -2,12 +2,13 @@
 // sélection multiple, fiche, formulaire ; onglet Groupes dans GroupsTab. Données du magasin JMAP ; chaque écriture est suivie d'un sync.
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { navigate } from '../../app/route';
+import { suggestedContacts, type RecentMail } from '../../jmap/contactMail';
 import { colorOf, colorPatch } from '../../jmap/cardColor';
 import { formatAddress } from '../../jmap/compose';
-import type { ContactState, ContactStore } from '../../jmap/contactStore';
+import type { ContactState, ContactStore, Correspondent } from '../../jmap/contactStore';
 import { byId, byName, FAVORITE, fullName, isFavorite, isGroup, memberPatch, newUid, norm, type Card, type NewCard } from '../../jmap/contacts';
 import { t } from '../../strings';
-import { Avatar } from '../bits';
+import { Avatar, colorFor } from '../bits';
 import { Icon } from '../icons';
 import { ConfirmModal } from '../Modal';
 import { ContactForm, type ContactFields, type FormResult } from './ContactForm';
@@ -16,7 +17,7 @@ import { GroupsTab, newGroupName } from './GroupsTab';
 import { CtMenu, CtOpt } from './menu';
 
 type Sort = 'name' | 'nameDesc' | 'recent' | 'oldest';
-type Filter = 'all' | 'fav' | string; // string : id d'une carte de groupe
+type Filter = 'all' | 'fav' | 'sugg' | string; // string : id d'une carte de groupe
 type FormState = { card: NewCard & { id?: string }; seed?: Partial<ContactFields> };
 
 const toLine = (cards: Card[]) => cards.flatMap((c) => {
@@ -24,9 +25,11 @@ const toLine = (cards: Card[]) => cards.flatMap((c) => {
   return e ? [formatAddress({ name: fullName(c), email: e.address })] : [];
 }).join(', ');
 
-export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpenNav }: {
+export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose, onToast, onOpenNav }: {
   store: ContactStore;
   state: ContactState;
+  me: string;
+  fetchRecent: (emails: string[]) => Promise<RecentMail[]>;
   tab: 'contacts' | 'groups';
   id?: string;
   onCompose: (to: string) => void;
@@ -45,6 +48,7 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
 
   const contacts = useMemo(() => state.cards.filter((c) => !isGroup(c)), [state.cards]);
   const groups = useMemo(() => state.cards.filter(isGroup).sort(byName), [state.cards]);
+  const suggestions = useMemo(() => suggestedContacts(state.correspondents, state.cards, me), [state.correspondents, state.cards, me]);
   const sel = tab === 'contacts' && id ? contacts.find((c) => c.id === id) : undefined;
   const open = (cid?: string) => navigate({ name: 'contacts', tab: 'contacts', id: cid }, { replace: !!id });
 
@@ -54,7 +58,7 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
   }, [tab, grp]);
   // Filtre sur un groupe supprimé entre-temps : retour à « Tous ».
   useEffect(() => {
-    if (grp !== 'all' && grp !== 'fav' && !groups.some((g) => g.id === grp)) setGrp('all');
+    if (grp !== 'all' && grp !== 'fav' && grp !== 'sugg' && !groups.some((g) => g.id === grp)) setGrp('all');
   }, [grp, groups]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -67,7 +71,8 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
 
   const list = useMemo(() => {
     let l = contacts;
-    if (grp === 'fav') l = l.filter(isFavorite);
+    if (grp === 'sugg') l = [];
+    else if (grp === 'fav') l = l.filter(isFavorite);
     else if (grp !== 'all') {
       const g = groups.find((x) => x.id === grp);
       l = l.filter((c) => !!g?.members?.[c.uid]);
@@ -201,6 +206,12 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
     navigate({ name: 'contacts', tab: 'groups', id: gid });
   };
 
+  // Ajout d'une suggestion : le sync met à jour le carnet, la suggestion disparaît (dérivée).
+  const addSuggestion = (s: Correspondent) => {
+    const name = s.name || s.email;
+    void run(() => store.create([{ uid: newUid(), kind: 'individual', name: { full: name }, emails: { e1: { address: s.email } } }]), t.contacts.created(name));
+  };
+
   const favorite = (c: Card) => {
     const keywords = { ...c.keywords };
     if (isFavorite(c)) delete keywords[FAVORITE];
@@ -208,7 +219,7 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
     void run(() => store.update(c.id, { keywords }));
   };
 
-  const groupName = grp === 'all' ? null : grp === 'fav' ? t.contacts.favorites : fullName(groups.find((g) => g.id === grp) ?? ({} as Card));
+  const groupName = grp === 'all' ? null : grp === 'sugg' ? t.contacts.suggestions : grp === 'fav' ? t.contacts.favorites : fullName(groups.find((g) => g.id === grp) ?? ({} as Card));
   const status = state.status === 'off' ? t.contacts.unavailable : state.status === 'error' ? t.contacts.loadFailed : state.status !== 'ready' ? t.contacts.loading : null;
 
   const head = (
@@ -288,6 +299,7 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
                       <div className="ph">{t.contacts.show}</div>
                       <CtOpt icon="users" label={t.contacts.all} n={contacts.length} on={grp === 'all'} onClick={() => { setGrp('all'); setMenu(null); }} />
                       <CtOpt icon="star" label={t.contacts.favorites} n={contacts.filter(isFavorite).length} on={grp === 'fav'} onClick={() => { setGrp('fav'); setMenu(null); }} />
+                      <CtOpt icon="sparkle" label={t.contacts.suggestions} n={suggestions.length} on={grp === 'sugg'} onClick={() => { setGrp('sugg'); setMenu(null); }} />
                       {groups.length > 0 && <div className="um-sep" />}
                       {groups.length > 0 && <div className="ph">{t.contacts.groups}</div>}
                       {groups.map((g) => (
@@ -319,7 +331,20 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
             )}
 
             <div className="ct-rows scroll" role="list" aria-label={t.contacts.title}>
-              {status ? <div className="ct-empty">{status}</div> : sections.length ? sections.map((s) => (
+              {status ? <div className="ct-empty">{status}</div> : grp === 'sugg' ? (
+                suggestions.length ? (
+                  <>
+                    <p className="ct-hint">{t.contacts.suggestionsHint}</p>
+                    {suggestions.map((s) => (
+                      <div role="listitem" className="ct-row sugg" key={s.email}>
+                        <span className="ct-pick"><Avatar name={s.name || s.email} color={colorFor(s.email)} /></span>
+                        <div className="ct-row-tx"><b>{s.name || s.email}</b><span>{s.email} · {t.contacts.suggestionCount(s.sent + s.received)}</span></div>
+                        <button type="button" className="icon-btn sm ghost-line" onClick={() => addSuggestion(s)} aria-label={`${t.contacts.addSuggestion} ${s.email}`} title={t.contacts.addSuggestion}><Icon name="plus" size={15} /></button>
+                      </div>
+                    ))}
+                  </>
+                ) : <div className="ct-empty">{t.contacts.suggestionsEmpty}</div>
+              ) : sections.length ? sections.map((s) => (
                 <div key={s.L || sort}>
                   <div className="ct-letter">{s.L || (sort === 'recent' ? t.contacts.recentFirst : t.contacts.oldestFirst)}</div>
                   {s.items.map((c) => {
@@ -372,6 +397,8 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
                 onMember={(g, on) => void run(() => setMembers(g, [sel.uid], on))}
                 onOpenGroup={(g) => navigate({ name: 'contacts', tab: 'groups', id: g.id })}
                 onToast={onToast}
+                fetchRecent={fetchRecent}
+                onOpenThread={(m) => navigate({ name: 'search', q: Object.values(sel.emails ?? {})[0]?.address ?? '', threadId: m.threadId })}
               />
             ) : (
               <div className="empty">

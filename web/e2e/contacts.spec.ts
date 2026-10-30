@@ -219,3 +219,34 @@ test('formulaire : groupe créé à la volée puis « Créer le contact » direc
     return !!uid && !!l.find((c) => c.kind === 'group' && c.name?.full === group)?.members?.[uid];
   }).toBe(true);
 });
+
+test('suggestions : un correspondant fréquent est proposé, ajouté au carnet, et sa fiche liste ses conversations', async ({ page }) => {
+  const stamp = Date.now();
+  const bob = `bob.${stamp}@example.test`;
+  await start(page);
+  for (const n of [1, 2]) {
+    await page.getByRole('button', { name: 'Nouveau message' }).first().click();
+    const c = page.getByRole('dialog', { name: 'Rédaction' });
+    await c.getByLabel('À', { exact: true }).fill(bob + ',');
+    await c.getByLabel('Objet').fill(`sugg ${n} ${stamp}`);
+    await c.getByRole('button', { name: 'Envoyer' }).click();
+    await expect(c).toHaveCount(0);
+  }
+  await page.reload(); // les correspondants sont chargés au démarrage
+  await expectInbox(page);
+  await openContacts(page);
+  await page.getByRole('button', { name: 'Filtres' }).click();
+  await page.getByRole('menuitemradio', { name: /Suggestions/ }).click();
+  const add = page.getByRole('button', { name: `Ajouter aux contacts ${bob}` });
+  await expect(add).toBeVisible({ timeout: 15_000 });
+  await add.click();
+  await expect(add).toHaveCount(0);
+  const cards = (await jmap([['ContactCard/get', { ids: null, properties: ['emails'] }, 'g']]))[0][1].list as Record<string, any>[];
+  expect(cards.some((c) => Object.values<any>(c.emails ?? {}).some((e) => e.address === bob))).toBe(true);
+  await page.getByRole('button', { name: 'Retirer le filtre' }).click();
+  await contactList(page).getByText(bob, { exact: true }).first().click();
+  const convs = page.locator('.ct-conv');
+  await expect(convs).toHaveCount(2, { timeout: 15_000 });
+  await convs.first().click();
+  await expect(page).toHaveURL(/\/search\?q=.*thread=/);
+});
