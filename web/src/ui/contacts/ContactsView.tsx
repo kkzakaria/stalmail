@@ -1,17 +1,18 @@
 // Carnet d'adresses (portage de ContactsView, design/mail-contacts.jsx) : onglet Contacts — liste, filtres, tris,
-// sélection multiple, fiche, formulaire. Données du magasin JMAP ; chaque écriture est suivie d'un sync.
+// sélection multiple, fiche, formulaire ; onglet Groupes dans GroupsTab. Données du magasin JMAP ; chaque écriture est suivie d'un sync.
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { navigate } from '../../app/route';
 import { colorOf, colorPatch } from '../../jmap/cardColor';
 import { formatAddress } from '../../jmap/compose';
 import type { ContactState, ContactStore } from '../../jmap/contactStore';
-import { FAVORITE, fullName, isFavorite, isGroup, newUid, norm, type Card, type NewCard } from '../../jmap/contacts';
+import { FAVORITE, fullName, isFavorite, isGroup, memberPatch, newUid, norm, type Card, type NewCard } from '../../jmap/contacts';
 import { t } from '../../strings';
 import { Avatar } from '../bits';
 import { Icon } from '../icons';
 import { ConfirmModal } from '../Modal';
 import { ContactForm, type ContactFields, type FormResult } from './ContactForm';
 import { ContactSheet } from './ContactSheet';
+import { GroupsTab, newGroupName } from './GroupsTab';
 import { CtMenu, CtOpt } from './menu';
 
 type Sort = 'name' | 'nameDesc' | 'recent' | 'oldest';
@@ -43,6 +44,7 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
   const lastPick = useRef<string | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [confirm, setConfirm] = useState<Card[] | null>(null);
+  const [fresh, setFresh] = useState<string | null>(null); // groupe juste créé : son nom prend le focus
 
   const contacts = useMemo(() => state.cards.filter((c) => !isGroup(c)), [state.cards]);
   const groups = useMemo(() => state.cards.filter(isGroup).sort(byName), [state.cards]);
@@ -131,35 +133,47 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
       return false;
     }
   };
-  const setMembers = (g: Card, uids: string[], on: boolean) => {
-    const members = { ...g.members };
-    for (const u of uids) {
-      if (on) members[u] = true;
-      else delete members[u];
+  const setMembers = async (g: Card, uids: string[], on: boolean) => {
+    const p = memberPatch(g, uids, on);
+    if (Object.keys(p).length) await store.update(g.id, p);
+  };
+  // members: {} dès la création : les ajouts suivants passent par chemins (members/<uid>).
+  const createGroup = async (name: string, uids: string[] = []) => {
+    try {
+      const [gid] = await store.create([{ uid: newUid(), kind: 'group', name: { full: name }, members: Object.fromEntries(uids.map((u) => [u, true as const])) }]);
+      onToast(t.contacts.groupCreated(name));
+      return gid ?? null;
+    } catch {
+      onToast(t.contacts.failed);
+      return null;
     }
-    return store.update(g.id, { members });
   };
 
   const save = async (r: FormResult) => {
     const editing = form!.card;
-    return run(async () => {
-      let uid = editing.uid;
+    const ok = await run(async () => {
       if (editing.id) {
-        if (Object.keys(r.patch).length) await store.update(editing.id, r.patch as Partial<NewCard>);
+        if (Object.keys(r.patch).length) await store.update(editing.id, r.patch);
       } else {
-        const fresh = Object.fromEntries(Object.entries({ ...editing, ...r.patch }).filter(([, v]) => v != null)) as NewCard;
-        uid = fresh.uid;
-        const [cid] = await store.create([fresh]);
+        const card = Object.fromEntries(Object.entries({ ...editing, ...r.patch }).filter(([, v]) => v != null)) as NewCard;
+        const [cid] = await store.create([card]);
         setGrp('all');
         setQ('');
         navigate({ name: 'contacts', tab: 'contacts', id: cid }, { replace: !!id });
       }
-      for (const g of groups) {
-        if (r.groups.add.includes(g.id)) await setMembers(g, [uid], true);
-        if (r.groups.remove.includes(g.id)) await setMembers(g, [uid], false);
-      }
-      setForm(null);
     }, editing.id ? t.contacts.updated : t.contacts.created(String(r.patch.name?.full ?? fullName(editing))));
+    if (!ok) return false;
+    // Contact enregistré : le formulaire se ferme ; un échec sur les groupes est signalé à part (pas de faux doublon au réessai).
+    setForm(null);
+    try {
+      for (const g of groups) {
+        if (r.groups.add.includes(g.id)) await setMembers(g, [editing.uid], true);
+        if (r.groups.remove.includes(g.id)) await setMembers(g, [editing.uid], false);
+      }
+    } catch {
+      onToast(t.contacts.groupsFailed);
+    }
+    return true;
   };
 
   const remove = async (cards: Card[]) => {
@@ -180,6 +194,14 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
     const n = pickedCards.length;
     void run(() => setMembers(g, pickedCards.map((c) => c.uid), !allIn), allIn ? t.contacts.groupRemoved(n, fullName(g)) : t.contacts.groupAdded(n, fullName(g)));
   };
+  const groupFromPick = async () => {
+    const uids = pickedCards.map((c) => c.uid);
+    clearPick();
+    const gid = await createGroup(newGroupName(groups), uids);
+    if (!gid) return;
+    setFresh(gid);
+    navigate({ name: 'contacts', tab: 'groups', id: gid });
+  };
 
   const favorite = (c: Card) => {
     const keywords = { ...c.keywords };
@@ -191,35 +213,41 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
   const groupName = grp === 'all' ? null : grp === 'fav' ? t.contacts.favorites : fullName(groups.find((g) => g.id === grp) ?? ({} as Card));
   const status = state.status === 'off' ? t.contacts.unavailable : state.status === 'error' ? t.contacts.loadFailed : state.status !== 'ready' ? t.contacts.loading : null;
 
+  const head = (
+    <div className="ct-head">
+      <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} title={t.nav.menu} onClick={onOpenNav}>
+        <Icon name="menu" size={20} />
+      </button>
+      <div className="ct-tabs" role="tablist" aria-label={t.contacts.tabs}>
+        {(['contacts', 'groups'] as const).map((k) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} className={'ct-tab' + (tab === k ? ' on' : '')} onClick={() => navigate({ name: 'contacts', tab: k })}>
+            <Icon name={k === 'contacts' ? 'user' : 'users'} size={15} />
+            {t.contacts[k]}
+            <small>{k === 'contacts' ? contacts.length : groups.length}</small>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   return (
     <section className="ct" aria-label={t.contacts.title}>
-      <div className={'ct-body' + (sel ? ' has-sel' : '')}>
-        <div className="ct-list">
-          <div className="ct-head">
-            <button type="button" className="icon-btn nav-toggle" aria-label={t.nav.menu} title={t.nav.menu} onClick={onOpenNav}>
-              <Icon name="menu" size={20} />
-            </button>
-            <div className="ct-tabs" role="tablist" aria-label={t.contacts.tabs}>
-              {(['contacts', 'groups'] as const).map((k) => (
-                <button key={k} type="button" role="tab" aria-selected={tab === k} className={'ct-tab' + (tab === k ? ' on' : '')} onClick={() => navigate({ name: 'contacts', tab: k })}>
-                  <Icon name={k === 'contacts' ? 'user' : 'users'} size={15} />
-                  {t.contacts[k]}
-                  <small>{k === 'contacts' ? contacts.length : groups.length}</small>
+      {tab === 'groups' ? (
+        <GroupsTab store={store} head={head} status={status} groups={groups} contacts={contacts} id={id} fresh={fresh} onFresh={setFresh} createGroup={createGroup}
+          setMembers={setMembers} run={run} onCompose={(cards) => onCompose(toLine(cards))} onToast={onToast} />
+      ) : (
+        <div className={'ct-body' + (sel ? ' has-sel' : '')}>
+          <div className="ct-list">
+            {head}
+            {picked.size > 0 ? (
+              <div className="ct-tools ct-bulk">
+                <button type="button" className={'ct-cb' + (allPicked ? ' on' : ' part')} onClick={() => setPicked(allPicked ? new Set() : new Set(keys))} aria-label={allPicked ? t.contacts.unselectAll : t.contacts.selectAll} title={allPicked ? t.contacts.unselectAll : t.contacts.selectAll}>
+                  {allPicked ? <Icon name="check" size={13} /> : <span className="ct-cb-dash" />}
                 </button>
-              ))}
-            </div>
-          </div>
-
-          {tab === 'contacts' && (picked.size > 0 ? (
-            <div className="ct-tools ct-bulk">
-              <button type="button" className={'ct-cb' + (allPicked ? ' on' : ' part')} onClick={() => setPicked(allPicked ? new Set() : new Set(keys))} aria-label={allPicked ? t.contacts.unselectAll : t.contacts.selectAll} title={allPicked ? t.contacts.unselectAll : t.contacts.selectAll}>
-                {allPicked ? <Icon name="check" size={13} /> : <span className="ct-cb-dash" />}
-              </button>
-              <b className="ct-bulk-n">{t.contacts.selected(picked.size)}</b>
-              <button type="button" className="icon-btn ghost-line" onClick={() => onCompose(toLine(pickedCards))} aria-label={t.contacts.writeSelection} title={t.contacts.writeSelection}>
-                <Icon name="compose" size={17} />
-              </button>
-              {groups.length > 0 && (
+                <b className="ct-bulk-n">{t.contacts.selected(picked.size)}</b>
+                <button type="button" className="icon-btn ghost-line" onClick={() => onCompose(toLine(pickedCards))} aria-label={t.contacts.writeSelection} title={t.contacts.writeSelection}>
+                  <Icon name="compose" size={17} />
+                </button>
                 <div className="ct-tool">
                   <button type="button" className={'icon-btn ghost-line' + (menu === 'bulkGroup' ? ' open' : '')} aria-expanded={menu === 'bulkGroup'} onClick={() => setMenu(menu === 'bulkGroup' ? null : 'bulkGroup')} aria-label={t.contacts.addToGroup} title={t.contacts.addToGroup}>
                     <Icon name="users" size={17} />
@@ -228,69 +256,70 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
                     <CtMenu onClose={() => setMenu(null)}>
                       <div className="ph">{t.contacts.toGroup}</div>
                       {groups.map((g) => <CtOpt key={g.id} dot={colorOf(g)} label={fullName(g)} on={pickedCards.every((c) => g.members?.[c.uid])} onClick={() => bulkGroup(g)} />)}
+                      {groups.length > 0 && <div className="um-sep" />}
+                      <button type="button" role="menuitem" className="pop-item" onClick={() => void groupFromPick()}>
+                        <Icon name="plus" size={16} className="ico" /> {t.contacts.newGroupWithSel}
+                      </button>
                     </CtMenu>
                   )}
                 </div>
-              )}
-              <button type="button" className="icon-btn ghost-line act-danger" onClick={() => setConfirm(pickedCards)} aria-label={t.contacts.deleteSelection} title={t.contacts.deleteSelection}>
-                <Icon name="trash2" size={17} />
-              </button>
-              <button type="button" className="icon-btn" onClick={clearPick} aria-label={t.contacts.cancelSelection} title={t.contacts.cancelSelection}>
-                <Icon name="x" size={17} />
-              </button>
-            </div>
-          ) : (
-            <div className="ct-tools">
-              <div className="ct-search">
-                <Icon name="search" size={15} />
-                <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.contacts.search} aria-label={t.contacts.search} />
-                {q && (
-                  <button type="button" className="icon-btn sm" onClick={() => setQ('')} aria-label={t.contacts.clear} title={t.contacts.clear}>
-                    <Icon name="x" size={14} />
-                  </button>
-                )}
-              </div>
-              <div className="ct-tool">
-                <button type="button" className={'icon-btn ghost-line' + (grp !== 'all' || sort !== 'name' ? ' on' : '') + (menu === 'filter' ? ' open' : '')} aria-expanded={menu === 'filter'} onClick={() => setMenu(menu === 'filter' ? null : 'filter')} aria-label={t.contacts.filters} title={t.contacts.filters}>
-                  <Icon name="filter" size={17} />
+                <button type="button" className="icon-btn ghost-line act-danger" onClick={() => setConfirm(pickedCards)} aria-label={t.contacts.deleteSelection} title={t.contacts.deleteSelection}>
+                  <Icon name="trash2" size={17} />
                 </button>
-                {menu === 'filter' && (
-                  <CtMenu onClose={() => setMenu(null)}>
-                    <div className="ph">{t.contacts.show}</div>
-                    <CtOpt icon="users" label={t.contacts.all} n={contacts.length} on={grp === 'all'} onClick={() => { setGrp('all'); setMenu(null); }} />
-                    <CtOpt icon="star" label={t.contacts.favorites} n={contacts.filter(isFavorite).length} on={grp === 'fav'} onClick={() => { setGrp('fav'); setMenu(null); }} />
-                    {groups.length > 0 && <div className="um-sep" />}
-                    {groups.length > 0 && <div className="ph">{t.contacts.groups}</div>}
-                    {groups.map((g) => (
-                      <CtOpt key={g.id} dot={colorOf(g)} label={fullName(g)} n={contacts.filter((c) => g.members?.[c.uid]).length} on={grp === g.id} onClick={() => { setGrp(g.id); setMenu(null); }} />
-                    ))}
-                    <div className="um-sep" />
-                    <div className="ph">{t.contacts.sortBy}</div>
-                    <CtOpt icon="sortAsc" label={t.contacts.sortName} on={sort === 'name'} onClick={() => setSort('name')} />
-                    <CtOpt icon="sortDesc" label={t.contacts.sortNameDesc} on={sort === 'nameDesc'} onClick={() => setSort('nameDesc')} />
-                    <CtOpt icon="clock" label={t.contacts.sortRecent} on={sort === 'recent'} onClick={() => setSort('recent')} />
-                    <CtOpt icon="history" label={t.contacts.sortOldest} on={sort === 'oldest'} onClick={() => setSort('oldest')} />
-                  </CtMenu>
-                )}
+                <button type="button" className="icon-btn" onClick={clearPick} aria-label={t.contacts.cancelSelection} title={t.contacts.cancelSelection}>
+                  <Icon name="x" size={17} />
+                </button>
               </div>
-              <button type="button" className="btn-primary ct-add" disabled={state.status !== 'ready'} onClick={() => setForm({ card: { uid: newUid() } })} aria-label={t.contacts.add} title={t.contacts.add}>
-                <Icon name="plus" size={17} />
-              </button>
-            </div>
-          ))}
+            ) : (
+              <div className="ct-tools">
+                <div className="ct-search">
+                  <Icon name="search" size={15} />
+                  <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.contacts.search} aria-label={t.contacts.search} />
+                  {q && (
+                    <button type="button" className="icon-btn sm" onClick={() => setQ('')} aria-label={t.contacts.clear} title={t.contacts.clear}>
+                      <Icon name="x" size={14} />
+                    </button>
+                  )}
+                </div>
+                <div className="ct-tool">
+                  <button type="button" className={'icon-btn ghost-line' + (grp !== 'all' || sort !== 'name' ? ' on' : '') + (menu === 'filter' ? ' open' : '')} aria-expanded={menu === 'filter'} onClick={() => setMenu(menu === 'filter' ? null : 'filter')} aria-label={t.contacts.filters} title={t.contacts.filters}>
+                    <Icon name="filter" size={17} />
+                  </button>
+                  {menu === 'filter' && (
+                    <CtMenu onClose={() => setMenu(null)}>
+                      <div className="ph">{t.contacts.show}</div>
+                      <CtOpt icon="users" label={t.contacts.all} n={contacts.length} on={grp === 'all'} onClick={() => { setGrp('all'); setMenu(null); }} />
+                      <CtOpt icon="star" label={t.contacts.favorites} n={contacts.filter(isFavorite).length} on={grp === 'fav'} onClick={() => { setGrp('fav'); setMenu(null); }} />
+                      {groups.length > 0 && <div className="um-sep" />}
+                      {groups.length > 0 && <div className="ph">{t.contacts.groups}</div>}
+                      {groups.map((g) => (
+                        <CtOpt key={g.id} dot={colorOf(g)} label={fullName(g)} n={contacts.filter((c) => g.members?.[c.uid]).length} on={grp === g.id} onClick={() => { setGrp(g.id); setMenu(null); }} />
+                      ))}
+                      <div className="um-sep" />
+                      <div className="ph">{t.contacts.sortBy}</div>
+                      <CtOpt icon="sortAsc" label={t.contacts.sortName} on={sort === 'name'} onClick={() => setSort('name')} />
+                      <CtOpt icon="sortDesc" label={t.contacts.sortNameDesc} on={sort === 'nameDesc'} onClick={() => setSort('nameDesc')} />
+                      <CtOpt icon="clock" label={t.contacts.sortRecent} on={sort === 'recent'} onClick={() => setSort('recent')} />
+                      <CtOpt icon="history" label={t.contacts.sortOldest} on={sort === 'oldest'} onClick={() => setSort('oldest')} />
+                    </CtMenu>
+                  )}
+                </div>
+                <button type="button" className="btn-primary ct-add" disabled={state.status !== 'ready'} onClick={() => setForm({ card: { uid: newUid() } })} aria-label={t.contacts.add} title={t.contacts.add}>
+                  <Icon name="plus" size={17} />
+                </button>
+              </div>
+            )}
 
-          {tab === 'contacts' && groupName && (
-            <div className="ct-activef">
-              <span>{t.contacts.filter}</span>
-              <b>{groupName}</b>
-              <button type="button" className="icon-btn sm" onClick={() => setGrp('all')} aria-label={t.contacts.removeFilter} title={t.contacts.removeFilter}>
-                <Icon name="x" size={13} />
-              </button>
-            </div>
-          )}
+            {groupName && (
+              <div className="ct-activef">
+                <span>{t.contacts.filter}</span>
+                <b>{groupName}</b>
+                <button type="button" className="icon-btn sm" onClick={() => setGrp('all')} aria-label={t.contacts.removeFilter} title={t.contacts.removeFilter}>
+                  <Icon name="x" size={13} />
+                </button>
+              </div>
+            )}
 
-          {/* Onglet Groupes : liste fournie par la tâche 6. */}
-          {tab === 'contacts' && (
             <div className="ct-rows scroll" role="list" aria-label={t.contacts.title}>
               {status ? <div className="ct-empty">{status}</div> : sections.length ? sections.map((s) => (
                 <div key={s.L || sort}>
@@ -328,38 +357,38 @@ export function ContactsView({ store, state, tab, id, onCompose, onToast, onOpen
                 </div>
               )}
             </div>
-          )}
-        </div>
+          </div>
 
-        <div className="ct-detail scroll">
-          {sel ? (
-            <ContactSheet
-              key={sel.id}
-              card={sel}
-              groups={groups}
-              onBack={() => navigate({ name: 'contacts', tab: 'contacts' }, { replace: true })}
-              onCompose={() => onCompose(toLine([sel]))}
-              onFavorite={() => favorite(sel)}
-              onEdit={() => setForm({ card: sel })}
-              onDelete={() => setConfirm([sel])}
-              onColor={(c) => void run(() => store.update(sel.id, colorPatch(sel, c)))}
-              onMember={(g, on) => void run(() => setMembers(g, [sel.uid], on))}
-              onOpenGroup={(g) => navigate({ name: 'contacts', tab: 'groups', id: g.id })}
-              onToast={onToast}
-            />
-          ) : (
-            <div className="empty">
-              <div>
-                <div className="glyph"><Icon name={tab === 'groups' ? 'tag' : 'users'} size={28} /></div>
-                <h3>{tab === 'groups' ? t.contacts.pickGroup : t.contacts.pickOne}</h3>
-                <p>{tab === 'groups' ? t.contacts.pickGroupText : t.contacts.pickOneText}</p>
+          <div className="ct-detail scroll">
+            {sel ? (
+              <ContactSheet
+                key={sel.id}
+                card={sel}
+                groups={groups}
+                onBack={() => navigate({ name: 'contacts', tab: 'contacts' }, { replace: true })}
+                onCompose={() => onCompose(toLine([sel]))}
+                onFavorite={() => favorite(sel)}
+                onEdit={() => setForm({ card: sel })}
+                onDelete={() => setConfirm([sel])}
+                onColor={(c) => void run(() => store.update(sel.id, colorPatch(sel, c)))}
+                onMember={(g, on) => void run(() => setMembers(g, [sel.uid], on))}
+                onOpenGroup={(g) => navigate({ name: 'contacts', tab: 'groups', id: g.id })}
+                onToast={onToast}
+              />
+            ) : (
+              <div className="empty">
+                <div>
+                  <div className="glyph"><Icon name="users" size={28} /></div>
+                  <h3>{t.contacts.pickOne}</h3>
+                  <p>{t.contacts.pickOneText}</p>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
-      {form && <ContactForm card={form.card} seed={form.seed} cards={state.cards} onCancel={() => setForm(null)} onSave={save} />}
+      {form && <ContactForm card={form.card} seed={form.seed} cards={state.cards} onCancel={() => setForm(null)} onSave={save} onCreateGroup={(n) => createGroup(n)} />}
       {confirm && (
         <ConfirmModal
           icon="trash2"

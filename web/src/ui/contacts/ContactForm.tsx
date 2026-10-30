@@ -3,7 +3,7 @@
 import { useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { useFocusTrap } from '../../app/useFocusTrap';
 import { colorOf, colorPatch, CT_COLORS } from '../../jmap/cardColor';
-import { addressText, emailsOf, fullName, isGroup, type Card, type NewCard } from '../../jmap/contacts';
+import { addressText, emailsOf, fullName, isGroup, norm, type Card, type NewCard } from '../../jmap/contacts';
 import { t } from '../../strings';
 import { Avatar } from '../bits';
 import { Icon } from '../icons';
@@ -83,10 +83,13 @@ export function cardPatch(c: NewCard, f: ContactFields): Patch {
 export function validate(f: ContactFields, cards: Card[], self?: string) {
   let email: { i: number; msg: string } | null = null;
   const filled = f.emails.map((r, i) => ({ v: r.value.trim(), i })).filter((r) => r.v);
+  const seen = new Set<string>();
   for (const { v, i } of filled) {
     const dup = cards.find((c) => c.id !== self && !isGroup(c) && emailsOf(c).includes(v.toLowerCase()));
     if (!EMAIL.test(v)) email = { i, msg: t.contacts.emailInvalid };
+    else if (seen.has(v.toLowerCase())) email = { i, msg: t.contacts.duplicateSelf };
     else if (dup) email = { i, msg: t.contacts.duplicate(fullName(dup)) };
+    seen.add(v.toLowerCase());
     if (email) break;
   }
   if (!filled.length) email = { i: 0, msg: t.contacts.emailRequired };
@@ -118,17 +121,20 @@ function RowList({ label, item, list, kind, error, onChange }: { label: string; 
 
 export interface FormResult { patch: Patch; groups: { add: string[]; remove: string[] } }
 
-export function ContactForm({ card, seed, cards, onCancel, onSave }: {
+export function ContactForm({ card, seed, cards, onCancel, onSave, onCreateGroup }: {
   card: NewCard & { id?: string };
   seed?: Partial<ContactFields>;
   cards: Card[];
   onCancel: () => void;
   onSave: (r: FormResult) => Promise<boolean>;
+  onCreateGroup: (name: string) => Promise<string | null>;
 }) {
   const groups = cards.filter(isGroup).sort((a, b) => fullName(a).localeCompare(fullName(b), 'fr'));
   const [f, setF] = useState<ContactFields>(() => ({ ...fieldsOf(card, groups), ...seed }));
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [newG, setNewG] = useState<string | null>(null);
+  const skipNewG = useRef(false);
   const ref = useRef<HTMLFormElement>(null);
   useFocusTrap(ref, onCancel);
   const err = validate(f, cards, card.id);
@@ -142,6 +148,11 @@ export function ContactForm({ card, seed, cards, onCancel, onSave }: {
     setBusy(true);
     const ok = await onSave({ patch: cardPatch(card, f), groups: { add: f.groups.filter((g) => !before.has(g)), remove: [...before].filter((g) => !now.has(g)) } });
     if (!ok) setBusy(false);
+  };
+  // Groupe créé à la volée (un nom déjà pris reprend le groupe existant) puis coché.
+  const addGroup = async (name: string) => {
+    const gid = groups.find((g) => norm(fullName(g)) === norm(name))?.id ?? await onCreateGroup(name);
+    if (gid) setF((x) => ({ ...x, groups: x.groups.includes(gid) ? x.groups : [...x.groups, gid] }));
   };
   const title = card.id ? t.contacts.formEdit : t.contacts.formNew;
   return (
@@ -168,23 +179,48 @@ export function ContactForm({ card, seed, cards, onCancel, onSave }: {
             <input className="set-input" value={f.role} onChange={set('role')} />
           </label>
           <RowList label={t.contacts.addresses} item={t.contacts.address} kind="text" list={f.addresses} onChange={(addresses) => setF((x) => ({ ...x, addresses }))} />
-          {groups.length > 0 && (
-            <div className="ctf-field wide">
-              <span>{t.contacts.groups}</span>
-              <div className="ct-chips">
-                {groups.map((g) => {
-                  const on = f.groups.includes(g.id);
-                  return (
-                    <button type="button" key={g.id} className={'ct-chip' + (on ? ' on' : '')} style={{ '--c': colorOf(g) } as CSSProperties} aria-pressed={on}
-                      onClick={() => setF((x) => ({ ...x, groups: on ? x.groups.filter((y) => y !== g.id) : [...x.groups, g.id] }))}>
-                      {on ? <Icon name="check" size={13} /> : <span className="ct-dot" />}
-                      {fullName(g)}
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="ctf-field wide">
+            <span>{t.contacts.groups}</span>
+            <div className="ct-chips">
+              {groups.map((g) => {
+                const on = f.groups.includes(g.id);
+                return (
+                  <button type="button" key={g.id} className={'ct-chip' + (on ? ' on' : '')} style={{ '--c': colorOf(g) } as CSSProperties} aria-pressed={on}
+                    onClick={() => setF((x) => ({ ...x, groups: on ? x.groups.filter((y) => y !== g.id) : [...x.groups, g.id] }))}>
+                    {on ? <Icon name="check" size={13} /> : <span className="ct-dot" />}
+                    {fullName(g)}
+                  </button>
+                );
+              })}
+              {newG === null ? (
+                <button type="button" className="ct-chip add" onClick={() => (skipNewG.current = false, setNewG(''))}>
+                  <Icon name="plus" size={13} />{t.contacts.newGroup}
+                </button>
+              ) : (
+                // Échap n'annule que la saisie du groupe : arrêté en capture, avant le piège de focus qui fermerait le formulaire.
+                <span className="ct-newg">
+                  <input autoFocus value={newG} placeholder={t.contacts.groupNamePh} aria-label={t.contacts.groupNamePh} onChange={(e) => setNewG(e.target.value)}
+                    onKeyDownCapture={(e) => {
+                      if (e.key !== 'Escape') return;
+                      e.stopPropagation();
+                      skipNewG.current = true;
+                      setNewG(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter') return;
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    }}
+                    onBlur={(e) => {
+                      const n = e.currentTarget.value.trim();
+                      setNewG(null);
+                      if (!skipNewG.current && n) void addGroup(n);
+                      skipNewG.current = false;
+                    }} />
+                </span>
+              )}
             </div>
-          )}
+          </div>
           <div className="ctf-field wide">
             <span>{t.contacts.colorLabel}</span>
             <div className="ct-swatches">

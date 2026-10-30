@@ -1,11 +1,12 @@
 // Fiche d'un contact (portage de la colonne de détail de ContactsView et de CtColorPicker, design/mail-contacts.jsx).
-import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { colorOf, CT_COLORS } from '../../jmap/cardColor';
 import { addressText, fullName, isFavorite, type Card } from '../../jmap/contacts';
 import { t } from '../../strings';
 import { Avatar } from '../bits';
 import { Icon } from '../icons';
-import { CtMenu, CtOpt } from './menu';
+import { GroupIcon } from './GroupsTab';
+import { CtMenu, CtOpt, useEscape } from './menu';
 
 type Hsv = { h: number; s: number; v: number };
 function hexToHsv(hex: string): Hsv {
@@ -77,15 +78,44 @@ export function CtColorPicker({ value, onChange }: { value: string; onChange: (h
   );
 }
 
-// Palette de l'avatar : la couleur n'est enregistrée qu'à la fermeture (pas une requête par mouvement du curseur).
-function ColorPalette({ color, onClose }: { color: string; onClose: (c: string) => void }) {
+// Palette de l'avatar (et de l'icône d'un groupe, avec image : portage d'IconCustomizer) : la couleur n'est enregistrée
+// qu'à la fermeture (pas une requête par mouvement du curseur). Échap ne ferme que la palette.
+export function ColorPalette({ color, label, image, onImage, onClose }: {
+  color: string;
+  label: string;
+  image?: string;
+  onImage?: (file: File | null) => void;
+  onClose: (c: string) => void;
+}) {
   const [cur, setCur] = useState(color);
   const [custom, setCustom] = useState(!CT_COLORS.includes(color));
+  useEscape(() => onClose(cur));
   return (
     <>
       <div className="ct-menu-scrim" onClick={() => onClose(cur)} />
-      <div className="popover ctg-pal" role="dialog" aria-label={t.contacts.customize}>
-        <div className="ctg-pal-h">{t.contacts.colorLabel}</div>
+      <div className="popover ctg-pal" role="dialog" aria-label={label}>
+        {onImage && (
+          <>
+            <div className="ctg-pal-h">{t.contacts.image}</div>
+            <div className="ctg-imgrow">
+              <label className="btn-soft ctg-imgbtn">
+                <Icon name="image" size={15} />
+                {image ? t.contacts.imageReplace : t.contacts.imagePick}
+                <input type="file" accept="image/*" hidden onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) onImage(f);
+                }} />
+              </label>
+              {image && (
+                <button type="button" className="icon-btn sm act-danger" onClick={() => onImage(null)} aria-label={t.contacts.imageRemove} title={t.contacts.imageRemove}>
+                  <Icon name="trash2" size={15} />
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        <div className="ctg-pal-h">{image ? t.contacts.imageBg : t.contacts.colorLabel}</div>
         <div className="ctg-pal-grid">
           {CT_COLORS.map((c) => (
             <button type="button" key={c} className={'ct-sw' + (cur === c ? ' on' : '')} style={{ background: c }} title={c} aria-label={c} onClick={() => onClose(c)} />
@@ -163,7 +193,7 @@ export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEd
             <span className="ctg-colorbadge" style={{ background: color }}><Icon name="draft" size={11} /></span>
           </button>
           {palette && (
-            <ColorPalette color={color} onClose={(c) => {
+            <ColorPalette color={color} label={t.contacts.customize} onClose={(c) => {
               setPalette(false);
               if (c !== color) onColor(c);
             }} />
@@ -228,7 +258,7 @@ export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEd
           {mine.length ? mine.map((g) => (
             <div className="ct-member" key={g.id}>
               <button type="button" className="ct-member-main" onClick={() => onOpenGroup(g)}>
-                <span className="ct-gic" style={{ '--c': colorOf(g) } as CSSProperties}><Icon name="users" size={15} /></span>
+                <GroupIcon group={g} size={15} />
                 <span className="ct-row-tx"><b>{fullName(g)}</b></span>
               </button>
               <button type="button" className="icon-btn sm" onClick={() => onMember(g, false)} aria-label={t.contacts.removeRow(fullName(g))} title={t.contacts.removeRow(fullName(g))}>

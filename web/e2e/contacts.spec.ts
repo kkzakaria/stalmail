@@ -125,6 +125,12 @@ test('carnet : favori, couleur, suppression', async ({ page }) => {
   await expect(page.locator('.ct-activef')).toContainText('Favoris');
   await expect(contactList(page).getByText(name, { exact: true })).toBeVisible();
 
+  // Échap avec la palette ouverte : seule la palette se ferme, la fiche reste.
+  await page.getByRole('button', { name: 'Personnaliser l’avatar' }).click();
+  await expect(page.getByRole('dialog', { name: 'Personnaliser l’avatar' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Personnaliser l’avatar' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name })).toBeVisible();
   await page.getByRole('button', { name: 'Personnaliser l’avatar' }).click();
   const swatch = page.getByRole('dialog', { name: 'Personnaliser l’avatar' }).locator('.ct-sw:not(.on)').first();
   const color = (await swatch.getAttribute('title'))!;
@@ -146,4 +152,49 @@ test('carnet : « Écrire » ouvre la rédaction avec la pastille du contact', a
   await page.getByRole('button', { name: 'Écrire', exact: true }).click();
   const c = page.getByRole('dialog', { name: 'Rédaction' });
   await expect(c.locator('.chip', { hasText: name })).toBeVisible();
+});
+
+test('groupes : créer, ajouter depuis la sélection, écrire au groupe, supprimer sans toucher aux contacts', async ({ page }) => {
+  const stamp = Date.now();
+  const group = `Clients ${stamp}`;
+  const [n1, n2] = [`Membre Un ${stamp}`, `Membre Deux ${stamp}`];
+  const ids = [await createCard(n1, `un.${stamp}@ex.test`), await createCard(n2, `deux.${stamp}@ex.test`)];
+  const uids = (await jmap([['ContactCard/get', { ids, properties: ['uid'] }, 'g']]))[0][1].list.map((c: { uid: string }) => c.uid).sort();
+  const groupCard = async () => ((await jmap([['ContactCard/get', { ids: null, properties: ['name', 'kind', 'members'] }, 'g']]))[0][1].list as Record<string, any>[])
+    .find((c) => c.kind === 'group' && c.name?.full === group);
+  await start(page);
+  await openContacts(page);
+
+  await page.getByRole('tab', { name: /Groupes/ }).click();
+  await page.getByRole('button', { name: 'Nouveau groupe' }).click();
+  const title = page.getByRole('textbox', { name: 'Nom du groupe' });
+  await expect(title).toBeFocused();
+  await title.fill(group);
+  await title.press('Enter');
+  await expect(page.getByRole('status').getByText('Groupe renommé')).toBeVisible();
+  await expect.poll(async () => (await groupCard())?.kind).toBe('group');
+
+  await page.getByRole('tab', { name: /Contacts/ }).click();
+  for (const n of [n1, n2]) await page.getByRole('button', { name: `Sélectionner ${n}` }).click();
+  await page.getByRole('button', { name: 'Ajouter à un groupe' }).click();
+  await page.getByRole('menuitemradio', { name: group }).click();
+  await expect.poll(async () => Object.keys((await groupCard())?.members ?? {}).sort()).toEqual(uids);
+  await page.keyboard.press('Escape'); // ferme le menu des groupes
+  await expect(page.getByRole('menu')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Nouveau message' }).first().click();
+  const c = page.getByRole('dialog', { name: 'Rédaction' });
+  await c.getByLabel('À', { exact: true }).pressSequentially('cli');
+  await c.getByRole('option', { name: new RegExp(group) }).click();
+  await expect(c.locator('.chip', { hasText: n1 })).toBeVisible();
+  await expect(c.locator('.chip', { hasText: n2 })).toBeVisible();
+  await c.getByRole('button', { name: 'Fermer', exact: true }).click();
+
+  await page.getByRole('tab', { name: /Groupes/ }).click();
+  await page.getByRole('list', { name: 'Groupes' }).getByText(group, { exact: true }).click();
+  await page.getByRole('button', { name: 'Supprimer le groupe' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
+  await expect(page.getByRole('list', { name: 'Groupes' }).getByText(group, { exact: true })).toHaveCount(0);
+  expect(await groupCard()).toBeUndefined();
+  expect((await jmap([['ContactCard/get', { ids, properties: ['uid'] }, 'g']]))[0][1].list).toHaveLength(2);
 });

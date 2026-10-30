@@ -42,3 +42,25 @@ export function membersOf(group: Card, cards: Card[]): Card[] {
 }
 
 export const addressText = (a: NonNullable<Card['addresses']>[string]) => a.full || join(a.components);
+
+// Membres ajoutés/retirés par chemins (members/<uid>, pointeur JSON échappé) : un changement concurrent n'est pas écrasé.
+// Stalwart refuse un chemin quand `members` est absent : la map est alors envoyée entière.
+export function memberPatch(g: Card, uids: string[], on: boolean): Record<string, unknown> {
+  if (!g.members) return on ? { members: Object.fromEntries(uids.map((u) => [u, true])) } : {};
+  return Object.fromEntries(uids.map((u) => [`members/${u.replace(/~/g, '~0').replace(/\//g, '~1')}`, on || null]));
+}
+
+// Image : `media` de type photo en URI data:image (Stalwart refuse blobId) ; une URI distante n'est jamais chargée.
+const photoKey = (c: NewCard) => Object.entries(c.media ?? {}).find(([, m]) => m.kind === 'photo')?.[0];
+export const photoOf = (c: NewCard) => {
+  const uri = c.media?.[photoKey(c) ?? '']?.uri;
+  return uri && /^data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+$/.test(uri) ? uri : undefined; // sûr dans un url() CSS
+};
+// Map `media` entière : Stalwart refuse le chemin media/<clé> quand media est absent.
+export function photoPatch(c: NewCard, uri: string | null): { media: NewCard['media'] | null } {
+  const media = { ...c.media };
+  const k = photoKey(c) ?? 'photo';
+  if (uri) media[k] = { kind: 'photo', uri };
+  else delete media[k];
+  return { media: Object.keys(media).length ? media : null };
+}

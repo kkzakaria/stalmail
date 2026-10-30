@@ -38,4 +38,9 @@ describe('formulaire de contact', () => {
     expect(validate(f, [card, other], 'c1').email).toEqual({ i: 1, msg: 'Déjà enregistrée pour Paul' });
     expect(validate({ ...f, emails: [{ key: '', value: ' ' }] }, [], undefined).email?.msg).toBe('Au moins une adresse e-mail');
   });
+
+  it('adresse saisie deux fois dans le même formulaire : signalée', () => {
+    const f = { ...fieldsOf({ uid: 'n' }, []), name: 'X', emails: [{ key: '', value: 'a@x.fr' }, { key: '', value: 'A@x.fr ' }] };
+    expect(validate(f, [], undefined).email).toEqual({ i: 1, msg: 'Adresse saisie deux fois' });
+  });
 });

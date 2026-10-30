@@ -153,7 +153,8 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     return ids;
   }
 
-  async function update(id: string, patch: Partial<NewCard>) {
+  // Patch JMAP : propriétés entières ou chemins (members/<uid>).
+  async function update(id: string, patch: Record<string, unknown>) {
     ensureOk(result<SetResult>(await call([['ContactCard/set', { update: { [id]: patch } }, 's']]), 's'));
     await sync();
   }

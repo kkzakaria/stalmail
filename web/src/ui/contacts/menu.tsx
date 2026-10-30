@@ -1,12 +1,29 @@
 // Menu déroulant ancré sous un bouton et ses options (portage de CtMenu, CtOpt, design/mail-contacts.jsx).
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Icon } from '../icons';
 
+// Échap ferme le menu (ou la palette) ouvert et rien d'autre : écouteur en capture sur window, avant celui de la vue
+// qui fermerait la fiche, quel que soit l'élément qui a le focus.
+export function useEscape(close: () => void) {
+  const ref = useRef(close);
+  ref.current = close;
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      ref.current();
+    };
+    window.addEventListener('keydown', k, true);
+    return () => window.removeEventListener('keydown', k, true);
+  }, []);
+}
+
 export function CtMenu({ onClose, children, width }: { onClose: () => void; children: ReactNode; width?: number }) {
+  useEscape(onClose);
   return (
     <>
       <div className="ct-menu-scrim" onClick={onClose} />
-      <div className="popover ct-menu" role="menu" style={{ minWidth: width ?? 230 }} onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), onClose())}>
+      <div className="popover ct-menu" role="menu" style={{ minWidth: width ?? 230 }}>
         {children}
       </div>
     </>
