@@ -4,8 +4,9 @@ import { JmapError, type Client, type JmapAccount } from '../jmap/client';
 import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
 import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
-import type { ContactStore } from '../jmap/contactStore';
+import { useContacts, type ContactStore } from '../jmap/contactStore';
 import { startPush } from '../jmap/push';
+import { suggest } from '../jmap/suggest';
 import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
 import { nameOf, type Label } from '../ui/bits';
@@ -42,6 +43,7 @@ const threadOf = (r: Route) => (r.name === 'folder' || r.name === 'label' || r.n
 export function MailApp({ client, store, contacts, onLogout }: { client: Client; store: Store; contacts: ContactStore; onLogout: () => void }) {
   const route = useRoute();
   const s = useStore(store);
+  const cs = useContacts(contacts); // carnet indisponible : listes vides, la rédaction fonctionne quand même
   const touch = useMedia('(hover: none) and (pointer: coarse)');
   const [theme, setTheme] = useState<Theme>(getTheme);
   const [navOpen, setNavOpen] = useState(false);
@@ -543,6 +545,7 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
               if (saved) show(t.compose.draftSaved);
             }}
             onError={(msg) => show(msg)}
+            suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)}
           />
         ) : (
           <button type="button" className="fab" aria-label={t.compose.new} title={t.compose.new} onClick={newMessage}>

@@ -75,7 +75,7 @@ export async function jmap(calls: Call[]): Promise<[string, Record<string, any>,
   const r = await fetch(`${api}/jmap/`, {
     method: 'POST',
     headers: { Authorization: auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
+    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', 'urn:ietf:params:jmap:contacts'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
   });
   return (await r.json()).methodResponses;
 }

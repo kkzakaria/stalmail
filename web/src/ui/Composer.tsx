@@ -5,9 +5,11 @@ import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, typ
 import { formatSize } from '../app/format';
 import { htmlToText, keepInline, parseRecipients, type Attachment, type ComposeInit, type Draft, type Inline } from '../jmap/compose';
 import { fromOf, type Identity } from '../jmap/send';
+import type { Suggestion } from '../jmap/suggest';
 import { t } from '../strings';
 import { Icon } from './icons';
 import type { Download } from './MessageBody';
+import { RecipientField } from './RecipientField';
 import { sanitizeEmailHtml } from './sanitize';
 
 const EMOJIS = ['😊', '😄', '😉', '🙏', '👍', '👌', '🔥', '✨', '🎉', '✅', '❤️', '🙌', '📎', '📅', '📧', '🚀', '🙃', '😅', '👀', '💡'];
@@ -43,6 +45,7 @@ export interface ComposerProps {
   onSend: (d: Draft, draftId?: string, keep?: (draftId: string) => void) => Promise<boolean>;
   onClose: (saved: boolean) => void;
   onError: (msg: string) => void;
+  suggest: (q: string, exclude: string[]) => Suggestion[];
 }
 
 export function Composer(p: ComposerProps) {
@@ -355,6 +358,10 @@ export function Composer(p: ComposerProps) {
       touch();
     },
   });
+  const recipient = (set: (v: string) => void) => (v: string) => {
+    set(v);
+    touch();
+  };
   const tb = (e: { preventDefault: () => void }) => e.preventDefault(); // garde la sélection de l'éditeur
   const minimized = mode === 'min';
 
@@ -374,8 +381,7 @@ export function Composer(p: ComposerProps) {
       </div>
       <div className="composer-body-wrap">
         <div className="composer-field">
-          <label htmlFor="cmp-to">{t.compose.to}</label>
-          <input id="cmp-to" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} autoFocus={!p.init.to} {...field(to, setTo)} />
+          <RecipientField id="cmp-to" label={t.compose.to} value={to} onChange={recipient(setTo)} suggest={p.suggest} autoFocus={!p.init.to} />
           <div className="cmp-toggles">
             {!showCc && <button type="button" tabIndex={-1} className="icon-btn sm" aria-label={t.compose.addCc} title={t.compose.addCc} onClick={() => setShowCc(true)}>{t.compose.cc}</button>}
             {!showBcc && <button type="button" tabIndex={-1} className="icon-btn sm" aria-label={t.compose.addBcc} title={t.compose.addBcc} onClick={() => setShowBcc(true)}>{t.compose.bcc}</button>}
@@ -383,15 +389,13 @@ export function Composer(p: ComposerProps) {
         </div>
         {showCc && (
           <div className="composer-field">
-            <label htmlFor="cmp-cc">{t.compose.cc}</label>
-            <input id="cmp-cc" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} {...field(cc, setCc)} />
+            <RecipientField id="cmp-cc" label={t.compose.cc} value={cc} onChange={recipient(setCc)} suggest={p.suggest} />
             <button type="button" className="icon-btn sm" aria-label={t.compose.removeCc} title={t.compose.removeCc} onClick={() => { setShowCc(false); setCc(''); touch(); }}><Icon name="x" size={14} /></button>
           </div>
         )}
         {showBcc && (
           <div className="composer-field">
-            <label htmlFor="cmp-bcc">{t.compose.bcc}</label>
-            <input id="cmp-bcc" autoComplete="off" placeholder={t.compose.recipientsPlaceholder} {...field(bcc, setBcc)} />
+            <RecipientField id="cmp-bcc" label={t.compose.bcc} value={bcc} onChange={recipient(setBcc)} suggest={p.suggest} />
             <button type="button" className="icon-btn sm" aria-label={t.compose.removeBcc} title={t.compose.removeBcc} onClick={() => { setShowBcc(false); setBcc(''); touch(); }}><Icon name="x" size={14} /></button>
           </div>
         )}

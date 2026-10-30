@@ -849,10 +849,26 @@ button { font-family: inherit; cursor: pointer; }
 .composer-body-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .composer-head { display: flex; align-items: center; gap: 6px; padding: 12px 14px; background: var(--surface-2); border-bottom: 1px solid var(--line); }
 .composer-head b { font-size: 13px; font-family: var(--heading-font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
-.composer-field { display: flex; align-items: center; gap: 10px; padding: 0 16px; height: 44px; border-bottom: 1px solid var(--line-2); }
+.composer-field { display: flex; align-items: center; gap: 10px; padding: 0 16px; min-height: 44px; border-bottom: 1px solid var(--line-2); }
 .composer-field label { font-size: 12.5px; color: var(--muted); width: 44px; }
 .composer-field input { flex: 1; border: none; background: none; outline: none; font-family: inherit; font-size: 13.5px; color: var(--ink); }
 .composer-field .pill-to { background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 3px 9px 3px 4px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+/* destinataires en pastilles et propositions (maquette validée, option B) */
+.rcpt { flex: 1; min-width: 0; position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 7px 0; }
+.rcpt input { min-width: 120px; padding: 3px 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; background: var(--accent-soft); color: var(--ink); border-radius: 999px; padding: 2px 4px 2px 2px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+.chip .avatar { width: 20px; height: 20px; font-size: 9px; }
+.chip.invalid { background: color-mix(in oklab, #d6493b 14%, transparent); color: #d6493b; padding-left: 9px; }
+.chip-x { display: grid; place-items: center; width: 18px; height: 18px; border: none; border-radius: 50%; background: none; color: var(--muted); padding: 0; flex: none; }
+.chip-x:hover { background: var(--hover); color: var(--ink); }
+.rcpt-list { position: absolute; left: 0; top: calc(100% - 2px); width: min(400px, 100%); z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-lg); padding: 6px; }
+.rcpt-opt { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: var(--r-sm); cursor: pointer; }
+.rcpt-opt.on { background: var(--sel); }
+.rcpt-txt { display: flex; flex-direction: column; min-width: 0; }
+.rcpt-txt .nm { font-weight: 600; font-size: 13.5px; color: var(--ink); }
+.rcpt-txt .em { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rcpt-txt > * { overflow: hidden; text-overflow: ellipsis; }
+.rcpt-tag { margin-left: auto; flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
 .composer-body { flex: 1; min-height: 0; overflow: auto; }
 .composer-body textarea { width: 100%; height: 100%; border: none; outline: none; resize: none; padding: 16px; font-family: inherit; font-size: 14px; line-height: 1.6; color: var(--ink); background: none; }
 .composer-foot { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }

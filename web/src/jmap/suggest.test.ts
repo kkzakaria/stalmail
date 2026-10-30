@@ -19,6 +19,11 @@ describe('suggest', () => {
     expect(suggest('amelie', cards, [], []).map((s) => s.name)).toEqual(['Amélie Roux']);
     expect(suggest('', cards, [], [])).toEqual([]);
   });
+  it('mots du nom découpés aussi sur - \' . @ _', () => {
+    const r = suggest('paul', [card('7', 'Jean-Paul Roux', ['jp@x.fr']), card('8', "Anne d'Arc", ['ad@x.fr'])], [], []);
+    expect(r.map((s) => s.name)).toEqual(['Jean-Paul Roux']);
+    expect(suggest('arc', [card('8', "Anne d'Arc", ['ad@x.fr'])], [], []).map((s) => s.name)).toEqual(["Anne d'Arc"]);
+  });
   it('une ligne par adresse', () => {
     const r = suggest('paul', [card('4', 'Paul', ['a@x.fr', 'b@x.fr'])], [], []);
     expect(r.map((s) => s.email)).toEqual(['a@x.fr', 'b@x.fr']);

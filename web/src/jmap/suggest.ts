@@ -11,7 +11,7 @@ export function suggest(q: string, cards: Card[], correspondents: Correspondent[
   if (!terms.length) return [];
   // Chaque mot saisi : préfixe d'un mot du nom/adresse, ou sous-chaîne de l'adresse.
   const matches = (name: string, email: string) => {
-    const words = norm(`${name} ${email}`).split(/\s+/);
+    const words = norm(`${name} ${email}`).split(/[\s\-'.@_]+/);
     const addr = norm(email);
     return terms.every((t) => words.some((w) => w.startsWith(t)) || addr.includes(t));
   };
