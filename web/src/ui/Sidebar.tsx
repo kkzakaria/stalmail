@@ -265,6 +265,13 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
             </div>
             <NavLabels labels={labels} active={label} onPick={(id) => onNavigate({ name: 'label', id })} onMenu={(l, at) => setLabelMenu({ label: l, at })} />
           </nav>
+          <nav className="nav-section" aria-label={t.nav.spaces}>
+            <div className="label">{t.nav.spaces}</div>
+            <button type="button" className={'nav-item' + (route.name === 'contacts' ? ' active' : '')} aria-current={route.name === 'contacts' ? 'page' : undefined} onClick={() => onNavigate({ name: 'contacts', tab: 'contacts' })}>
+              <Icon name="users" size={17} className="ico" />
+              <span className="txt">{t.nav.contacts}</span>
+            </button>
+          </nav>
           {labelMenu && (
             <Popover at={labelMenu.at} title={labelMenu.label.name} width={220} onClose={() => setLabelMenu(null)}>
               <button

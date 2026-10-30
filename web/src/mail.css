@@ -2116,3 +2116,11 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .quick-reply .qr-expand { margin-left: auto; }
 .quick-reply .qr-who { color: var(--ink); font-weight: 600; }
 .quick-reply .qr-foot { display: flex; gap: 8px; padding: 8px 12px 12px; }
+
+/* contacts : listes d'e-mails, téléphones, adresses dans le formulaire */
+.ctf-row{display:flex;align-items:center;gap:6px}
+.ctf-row .set-input{flex:1}
+.ctf-addrow{align-self:flex-start;height:28px}
+button.ct-row-tx{border:none;background:none;padding:0;text-align:left;font-family:inherit;color:inherit;cursor:pointer}
+button.ct-pick{border:none;background:none;padding:0}
+.ct-fav{display:inline-flex;color:#e8b23a;flex:none}

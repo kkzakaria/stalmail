@@ -4,12 +4,26 @@ import { env, expectInbox, jmap, row, sendMail, signIn } from './helpers';
 const alice = () => env('E2E_ALICE_EMAIL');
 
 // Carte créée côté serveur dans le carnet par défaut (créé s'il manque, comme le webmail).
-async function createCard(name: string, email: string) {
+async function createCard(name: string, email: string, extra: Record<string, unknown> = {}): Promise<string> {
   const books = (await jmap([['AddressBook/get', { ids: null }, 'a']]))[0][1].list as { id: string; isDefault: boolean }[];
   let book = (books.find((b) => b.isDefault) ?? books[0])?.id;
   if (!book) book = (await jmap([['AddressBook/set', { create: { b: { name: 'Contacts', isDefault: true } } }, 's']]))[0][1].created.b.id;
-  const r = await jmap([['ContactCard/set', { create: { c: { uid: `urn:uuid:${crypto.randomUUID()}`, addressBookIds: { [book!]: true }, name: { full: name }, emails: { e: { address: email } } } } }, 's']]);
+  const r = await jmap([['ContactCard/set', { create: { c: { uid: `urn:uuid:${crypto.randomUUID()}`, addressBookIds: { [book!]: true }, name: { full: name }, emails: { e: { address: email } }, ...extra } } }, 's']]);
   expect(r[0][1].created?.c?.id).toBeTruthy();
+  return r[0][1].created.c.id;
+}
+
+const PROPS = ['name', 'emails', 'phones', 'notes', 'organizations', 'keywords', 'vCard'];
+const getCard = async (id: string) => (await jmap([['ContactCard/get', { ids: [id], properties: PROPS }, 'g']]))[0][1].list[0] as Record<string, any> | undefined;
+
+async function openContacts(page: Page) {
+  await page.getByRole('navigation', { name: 'Espaces' }).getByRole('button', { name: 'Contacts' }).click();
+}
+const contactList = (page: Page) => page.getByRole('list', { name: 'Contacts' });
+async function openContact(page: Page, name: string) {
+  await openContacts(page);
+  await contactList(page).getByText(name, { exact: true }).click();
+  await expect(page.getByRole('heading', { name })).toBeVisible();
 }
 
 async function start(page: Page) {
@@ -53,4 +67,83 @@ test('répondre dans l’éditeur : le destinataire est prérempli en pastille',
   const c = page.getByRole('dialog', { name: 'Rédaction' });
   await expect(c.locator('.chip', { hasText: alice() })).toBeVisible();
   await expect(c.getByLabel('À', { exact: true })).toHaveValue('');
+});
+
+test('carnet : créer un contact à 2 e-mails et 1 téléphone par le formulaire', async ({ page }) => {
+  const stamp = Date.now();
+  const name = `Créé Form ${stamp}`;
+  const [e1, e2] = [`un.${stamp}@ex.test`, `deux.${stamp}@ex.test`];
+  await start(page);
+  await openContacts(page);
+  await page.getByRole('button', { name: 'Nouveau contact' }).click();
+  const f = page.getByRole('dialog', { name: 'Nouveau contact' });
+  await f.getByLabel('Nom complet').fill(name);
+  await f.getByLabel('E-mail 1', { exact: true }).fill(e1);
+  await f.getByRole('button', { name: 'Ajouter : E-mail' }).click();
+  await f.getByLabel('E-mail 2', { exact: true }).fill(e2);
+  await f.getByLabel('Téléphone 1', { exact: true }).fill('+33 6 11 22 33 44');
+  await f.getByRole('button', { name: 'Créer le contact' }).click();
+  await expect(f).toHaveCount(0);
+  await expect(contactList(page).getByText(name, { exact: true })).toBeVisible();
+  const sheet = page.locator('.ct-detail');
+  await expect(sheet.getByText(e1)).toBeVisible();
+  await expect(sheet.getByText(e2)).toBeVisible();
+  const all = (await jmap([['ContactCard/get', { ids: null, properties: ['name', 'emails', 'phones'] }, 'g']]))[0][1].list as Record<string, any>[];
+  const card = all.find((c) => c.name?.full === name);
+  expect(Object.values(card!.emails).map((e: any) => e.address).sort()).toEqual([e2, e1].sort());
+  expect(Object.values(card!.phones).map((p: any) => p.number)).toEqual(['+33 6 11 22 33 44']);
+});
+
+test('carnet : modifier le téléphone ne change que phones (notes posées par JMAP intactes)', async ({ page }) => {
+  const stamp = Date.now();
+  const name = `Modif Tel ${stamp}`;
+  const id = await createCard(name, `tel.${stamp}@ex.test`, { phones: { k1: { number: '01 02 03 04 05' } }, notes: { x: { note: 'note JMAP' } }, organizations: { o: { name: 'Atelier' } } });
+  const before = await getCard(id);
+  await start(page);
+  await openContact(page, name);
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const f = page.getByRole('dialog', { name: 'Modifier le contact' });
+  await f.getByLabel('Téléphone 1', { exact: true }).fill('09 87 65 43 21');
+  await f.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByRole('status').getByText('Contact mis à jour')).toBeVisible();
+  const after = await getCard(id);
+  expect(Object.values(after!.phones).map((p: any) => p.number)).toEqual(['09 87 65 43 21']);
+  expect({ ...after, phones: before!.phones }).toEqual(before);
+});
+
+test('carnet : favori, couleur, suppression', async ({ page }) => {
+  const stamp = Date.now();
+  const name = `Fiche ${stamp}`;
+  const id = await createCard(name, `fiche.${stamp}@ex.test`);
+  await start(page);
+  await openContact(page, name);
+  await page.getByRole('button', { name: 'Ajouter aux favoris' }).click();
+  await expect(page.getByRole('button', { name: 'Retirer des favoris' })).toHaveAttribute('aria-pressed', 'true');
+  expect((await getCard(id))!.keywords).toEqual({ favorite: true });
+  await page.getByRole('button', { name: 'Filtres' }).click();
+  await page.getByRole('menuitemradio', { name: /^Favoris/ }).click();
+  await expect(page.locator('.ct-activef')).toContainText('Favoris');
+  await expect(contactList(page).getByText(name, { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Personnaliser l’avatar' }).click();
+  const swatch = page.getByRole('dialog', { name: 'Personnaliser l’avatar' }).locator('.ct-sw:not(.on)').first();
+  const color = (await swatch.getAttribute('title'))!;
+  await swatch.click();
+  await expect.poll(async () => ((await getCard(id))!.vCard?.properties ?? []).find((p: string[]) => p[0] === 'x-stalmail-color')?.[3]).toBe(color);
+
+  await page.getByRole('button', { name: 'Supprimer', exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
+  await expect(contactList(page).getByText(name, { exact: true })).toHaveCount(0);
+  expect(await getCard(id)).toBeUndefined();
+});
+
+test('carnet : « Écrire » ouvre la rédaction avec la pastille du contact', async ({ page }) => {
+  const stamp = Date.now();
+  const name = `Ecrire ${stamp}`;
+  await createCard(name, `ecrire.${stamp}@ex.test`);
+  await start(page);
+  await openContact(page, name);
+  await page.getByRole('button', { name: 'Écrire', exact: true }).click();
+  const c = page.getByRole('dialog', { name: 'Rédaction' });
+  await expect(c.locator('.chip', { hasText: name })).toBeVisible();
 });

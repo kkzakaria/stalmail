@@ -11,6 +11,7 @@ import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
 import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
+import { ContactsView } from '../ui/contacts/ContactsView';
 import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
 import { MailList } from '../ui/MailList';
@@ -75,7 +76,7 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
   const send = useSend(client, store, show, openCompose);
   // Un cache d'images intégrées par éditeur ouvert.
   const inline = useMemo(() => inliner(client.upload), [client, compose?.key]); // eslint-disable-line react-hooks/exhaustive-deps
-  const newMessage = useCallback(() => openCompose({ to: '', cc: '', bcc: '', subject: '', html: '', attachments: [], inline: [], inReplyTo: null, references: null }), [openCompose]);
+  const newMessage = useCallback((to = '') => openCompose({ to, cc: '', bcc: '', subject: '', html: '', attachments: [], inline: [], inReplyTo: null, references: null }), [openCompose]);
   const view = viewOf(route);
   const viewKey = view ? JSON.stringify(view) : '';
   const threadId = threadOf(route);
@@ -96,8 +97,8 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
   const email = shared && account ? account.name : username;
   const user = { email, name: (identity && fromOf(identity).name) || email.split('@')[0] };
 
-  // Réglages et Aide occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
-  const mode = route.name === 'settings' || route.name === 'help' ? route.name : null;
+  // Réglages, Aide et Contacts occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
+  const mode = route.name === 'settings' || route.name === 'help' || route.name === 'contacts' ? route.name : null;
   const leave = useCallback(() => navigate({ name: 'folder', folder: 'inbox' }), []);
   const prefs = usePrefs();
   useEffect(() => applyAppearance(prefs), [prefs]);
@@ -485,6 +486,8 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
           />
         ) : route.name === 'help' ? (
           <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
+        ) : route.name === 'contacts' ? (
+          <ContactsView store={contacts} state={cs} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
         ) : (
           <>
             <MailList
@@ -548,7 +551,7 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
             suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)}
           />
         ) : (
-          <button type="button" className="fab" aria-label={t.compose.new} title={t.compose.new} onClick={newMessage}>
+          <button type="button" className="fab" aria-label={t.compose.new} title={t.compose.new} onClick={() => newMessage()}>
             <Icon name="compose" size={19} />
             <span className="fab-label">{t.compose.new}</span>
           </button>
