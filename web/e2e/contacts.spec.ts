@@ -299,12 +299,12 @@ test('import Gmail (.vcf) : validation contact par contact, libellé → groupe,
 
   let d = await importFile(page, fixture('google.vcf'));
   const sum = d.locator('.ct-imp-sum');
-  await expect(sum).toContainText('1 nouveau');
+  await expect(sum).toContainText('2 nouveaux'); // contact sans e-mail importé (téléphone seul)
   await expect(sum).toContainText('1 à valider');
-  await expect(sum).toContainText('1 sans e-mail');
+  await expect(sum).not.toContainText('sans e-mail');
   await expect(d.getByText('+ +33 6 11 22 33 44')).toBeVisible();
   await d.getByRole('checkbox', { name: 'Amélie Test' }).uncheck();
-  await d.getByRole('button', { name: 'Importer 1 · mettre à jour 0' }).click();
+  await d.getByRole('button', { name: 'Importer 2 · mettre à jour 0' }).click();
   await expect(d).toHaveCount(0);
   await expect.poll(async () => {
     const l = await allCards();
@@ -316,6 +316,7 @@ test('import Gmail (.vcf) : validation contact par contact, libellé → groupe,
   d = await importFile(page, fixture('google.vcf'));
   await expect(sum).toContainText('0 nouveau');
   await expect(sum).toContainText('1 à valider');
+  await expect(sum).toContainText('2 identiques'); // « Sans Adresse » reconnu par son téléphone
   await expect(d.getByRole('checkbox', { name: 'Amélie Test' })).toBeChecked();
   await d.getByRole('button', { name: 'Importer 0 · mettre à jour 1' }).click();
   await expect(d).toHaveCount(0);
@@ -345,10 +346,9 @@ test('import Gmail (.csv) : nouveau et complément ; CSV non Google signalé', a
 
   d = await importFile(page, fixture('google.csv'));
   const sum = d.locator('.ct-imp-sum');
-  await expect(sum).toContainText('1 nouveau');
+  await expect(sum).toContainText('2 nouveaux');
   await expect(sum).toContainText('1 à valider');
-  await expect(sum).toContainText('1 sans e-mail');
-  await d.getByRole('button', { name: 'Importer 1 · mettre à jour 1' }).click();
+  await d.getByRole('button', { name: 'Importer 2 · mettre à jour 1' }).click();
   await expect(d).toHaveCount(0);
   await expect.poll(async () => Object.values<any>((await getCard(id))!.phones ?? {}).map((p) => p.number)).toEqual(['+33 6 55 44 33 22']);
   const l = await allCards();

@@ -1,4 +1,4 @@
-// Import de contacts (spec §6, maquette import.html) : fichier vCard ou CSV Google déposé, plan affiché, rien n'est
+// Import de contacts (spec §6, maquette import.html) : fichier vCard ou CSV (Google, Outlook) déposé, plan affiché, rien n'est
 // écrit avant validation. Ordre : cartes et groupes créés (par lots), puis mises à jour (complément et membres).
 import { useMemo, useRef, useState, type DragEvent } from 'react';
 import { useFocusTrap } from '../../app/useFocusTrap';
@@ -44,7 +44,7 @@ export function ImportDialog({ store, target, onClose, onToast }: {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [all, setAll] = useState({ added: false, updated: false });
+  const [all, setAll] = useState({ added: false, updated: false, ambiguous: false });
   const [over, setOver] = useState(false);
   useFocusTrap(ref, () => !busy && onClose());
 
@@ -55,8 +55,8 @@ export function ImportDialog({ store, target, onClose, onToast }: {
       const text = await file.text();
       const incoming = looksLikeCsv(file.name, text) ? parseGoogleCsv(text) : parseVcf(text);
       if (!incoming.length) return setMsg(t.contacts.importUnreadable);
-      // P. ex. un CSV Outlook : des lignes lues, aucune colonne d'e-mail reconnue.
-      if (!incoming.some((c) => emailsOf(c).some((e) => e.trim()))) return setMsg(t.contacts.importNoEmail);
+      // P. ex. un CSV d'une autre source : des lignes lues, aucune colonne d'e-mail ni de téléphone reconnue.
+      if (!incoming.some((c) => emailsOf(c).some((e) => e.trim()) || Object.values(c.phones ?? {}).some((p) => p.number.trim()))) return setMsg(t.contacts.importNoCoords);
       const existing = store.getState().cards;
       const p = planImport(incoming, existing, target);
       setPlan({ p, existing, incoming });
@@ -108,13 +108,14 @@ export function ImportDialog({ store, target, onClose, onToast }: {
     [p.added.length, t.contacts.sumNew(p.added.length), 'new'],
     [p.updated.length, t.contacts.sumUpd, 'upd'],
     [p.same, t.contacts.sumSame(p.same), ''],
-    [p.noEmail, t.contacts.sumNoEmail(p.noEmail), ''],
+    [p.noEmailNoPhone, t.contacts.sumNoEmailNoPhone(p.noEmailNoPhone), ''],
     [p.ambiguous.length, t.contacts.sumAmbiguous, 'amb'],
     [p.groups.create.length, t.contacts.sumGroups(p.groups.create.length), ''],
     [joins, t.contacts.sumJoins(joins), ''],
   ] : [];
   const added = p ? (all.added ? p.added : p.added.slice(0, SHOWN)) : [];
   const updated = p ? (all.updated ? p.updated : p.updated.slice(0, SHOWN)) : [];
+  const ambiguous = p ? (all.ambiguous ? p.ambiguous : p.ambiguous.slice(0, SHOWN)) : [];
 
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => e.preventDefault()}>
@@ -146,7 +147,7 @@ export function ImportDialog({ store, target, onClose, onToast }: {
                   {added.map((c) => (
                     <label className="ct-imp-row" key={c.uid}>
                       <input type="checkbox" checked={chosen.has(c.uid)} onChange={() => toggle(c.uid)} disabled={busy} />
-                      <b>{fullName(c)}</b><span>{Object.values(c.emails ?? {})[0]?.address}</span>
+                      <b>{fullName(c)}</b><span>{Object.values(c.emails ?? {})[0]?.address ?? Object.values(c.phones ?? {})[0]?.number}</span>
                     </label>
                   ))}
                   {!all.added && p.added.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll((a) => ({ ...a, added: true }))}>{t.contacts.more(p.added.length - SHOWN)}</button>}
@@ -177,12 +178,13 @@ export function ImportDialog({ store, target, onClose, onToast }: {
               {p.ambiguous.length > 0 && (
                 <section aria-label={t.contacts.secAmbiguous}>
                   <div className="ct-imp-sec">{t.contacts.secAmbiguous}</div>
-                  {p.ambiguous.map((a, i) => (
+                  {ambiguous.map((a, i) => (
                     <div className="ct-imp-row amb" key={i}>
-                      <b>{a.name}</b><span>{a.emails.join(', ')}</span>
-                      <small>{a.reason === 'several' ? t.contacts.ambSeveral : t.contacts.ambShared}</small>
+                      <b>{a.name}</b><span>{[...a.emails, ...(a.phones ?? [])].join(', ')}</span>
+                      <small>{a.phones ? (a.reason === 'several' ? t.contacts.ambSeveralPhone : t.contacts.ambSharedPhone) : a.reason === 'several' ? t.contacts.ambSeveral : t.contacts.ambShared}</small>
                     </div>
                   ))}
+                  {!all.ambiguous && p.ambiguous.length > SHOWN && <button type="button" className="ct-imp-more" onClick={() => setAll((a) => ({ ...a, ambiguous: true }))}>{t.contacts.more(p.ambiguous.length - SHOWN)}</button>}
                 </section>
               )}
             </div>

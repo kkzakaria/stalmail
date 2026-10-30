@@ -1,15 +1,16 @@
-// Plan d'import (Gmail) : rapprochement par e-mail et complément sans écrasement (spec §6).
+// Plan d'import (Gmail) : rapprochement par e-mail, sinon par téléphone, et complément sans écrasement (spec §6).
 // Jamais de patch de notes, keywords, media ni vCard ; les libellés deviennent des groupes.
 import { addressText, emailsOf, fullName, isGroup, memberPatch, newUid, norm, type Card, type NewCard } from './contacts';
 
 export interface Gain { field: 'emails' | 'phones' | 'addresses' | 'organizations' | 'titles' | 'name' | 'groups'; values: string[] }
 export interface Update { id: string; name: string; patch: Partial<NewCard>; gains: Gain[] }
 export interface ImportPlan {
-  added: NewCard[]; updated: Update[]; same: number; noEmail: number;
-  ambiguous: { name: string; emails: string[]; reason: 'several' | 'shared' }[];
+  added: NewCard[]; updated: Update[]; same: number; noEmailNoPhone: number;
+  ambiguous: { name: string; emails: string[]; phones?: string[]; reason: 'several' | 'shared' }[]; // phones : rapprochement par téléphone
   groups: { create: string[]; join: Record<string, string[]> }; // nom du groupe → uids (nouveaux ou existants)
 }
-export const SYSTEM_LABEL = /^\*|^(mycontacts|starred)$/i;
+// Libellés système et automatiques de Google (« Importés le 21/07/2021 », « Copiés depuis l'appareil … »).
+export const SYSTEM_LABEL = /^\*|^(mycontacts|starred)$|^(importés le|imported on|copiés depuis l['’]appareil|copied from device) /i;
 
 const key = (s: string) => norm(s).replace(/\s+/g, ' ').trim();
 const phoneKey = (n: string) => n.replace(/\(0\)/g, '').trim().replace(/^(\+|00)33/, '0').replace(/\D/g, '');
@@ -17,6 +18,8 @@ const named = <T extends { name?: string }>(m?: Record<string, T>) => Object.val
 const hasName = (c: NewCard) => !!(c.name?.full?.trim() || c.name?.components?.some((x) => x.value.trim()));
 // Adresses rapprochées : sans espaces ni casse ; une adresse vide n'en est pas une.
 const mails = (c: NewCard) => [...new Set(emailsOf(c).map((e) => e.trim()).filter(Boolean))];
+const tels = (c: NewCard) => [...new Set(Object.values(c.phones ?? {}).map((p) => phoneKey(p.number)).filter(Boolean))];
+const shown = (c: NewCard) => Object.values(c.phones ?? {}).map((p) => p.number).filter((n) => phoneKey(n));
 // Premier groupe du nom (norm) : même règle pour le plan et les appels.
 const findGroup = (cards: Card[], name: string) => cards.find((g) => isGroup(g) && key(fullName(g)) === key(name));
 
@@ -38,15 +41,21 @@ function complete<T>(base: Record<string, T> | undefined, extra: Record<string, 
 }
 
 export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: string): ImportPlan {
-  const plan: ImportPlan = { added: [], updated: [], same: 0, noEmail: 0, ambiguous: [], groups: { create: [], join: {} } };
-  const owners = new Map<string, Card[]>();
-  for (const c of existing) if (!isGroup(c)) for (const e of mails(c)) owners.set(e, [...(owners.get(e) ?? []), c]);
+  const plan: ImportPlan = { added: [], updated: [], same: 0, noEmailNoPhone: 0, ambiguous: [], groups: { create: [], join: {} } };
+  const owners = new Map<string, Card[]>(), phoneOwners = new Map<string, Card[]>();
+  const own = (m: Map<string, Card[]>, k: string, c: Card) => m.set(k, [...(m.get(k) ?? []), c]);
+  for (const c of existing) if (!isGroup(c)) { for (const e of mails(c)) own(owners, e, c); for (const p of tels(c)) own(phoneOwners, p, c); }
 
   // Adresses écrites sans espaces ; une adresse vide n'est pas reprise.
   const trimmed = incoming.map((c) => (c.emails ? { ...c, emails: Object.fromEntries(Object.entries(c.emails).flatMap(([k, e]) => (e.address.trim() ? [[k, { ...e, address: e.address.trim() }]] : []))) } : c));
-  const withMail = trimmed.filter((c) => mails(c).length || (plan.noEmail++, false));
-  const count = new Map<string, number>();
-  for (const c of withMail) for (const e of mails(c)) count.set(e, (count.get(e) ?? 0) + 1);
+  const usable = trimmed.filter((c) => mails(c).length || tels(c).length || (plan.noEmailNoPhone++, false));
+  // Rapprochement par téléphone : entrées dont aucune adresse n'est dans le carnet ; partage compté entre elles seules.
+  const byPhone = (c: NewCard) => !mails(c).some((e) => owners.has(e));
+  const count = new Map<string, number>(), phoneCount = new Map<string, number>();
+  for (const c of usable) {
+    for (const e of mails(c)) count.set(e, (count.get(e) ?? 0) + 1);
+    if (byPhone(c)) for (const p of tels(c)) phoneCount.set(p, (phoneCount.get(p) ?? 0) + 1);
+  }
 
   // Libellé → groupe existant, sinon groupe à créer (première graphie rencontrée). Renvoie le nom si l'uid y entre.
   const created = new Map<string, string>();
@@ -63,12 +72,18 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
 
   // Une seule mise à jour par contact : chaque entrée complète l'état déjà complété par les précédentes.
   const updates = new Map<string, Update>();
-  for (const c of withMail) {
+  for (const c of usable) {
     const emails = mails(c);
     const name = fullName(c);
     if (emails.some((e) => count.get(e)! > 1)) { plan.ambiguous.push({ name, emails, reason: 'shared' }); continue; }
-    const match = [...new Set(emails.flatMap((e) => owners.get(e) ?? []))];
+    let match = [...new Set(emails.flatMap((e) => owners.get(e) ?? []))];
     if (match.length > 1) { plan.ambiguous.push({ name, emails, reason: 'several' }); continue; }
+    if (!match.length) {
+      const ps = tels(c);
+      if (ps.some((p) => phoneCount.get(p)! > 1)) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'shared' }); continue; }
+      match = [...new Set(ps.flatMap((p) => phoneOwners.get(p) ?? []))];
+      if (match.length > 1) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'several' }); continue; }
+    }
 
     if (!match.length) {
       const { keywords: _k, media: _m, ...card } = c; // photos Gmail non importées
@@ -133,9 +148,10 @@ export function importCalls(plan: ImportPlan, chosen: Set<string>, existing: Car
 }
 
 // Plan refait sur le carnet à jour (push reçu pendant la validation) : les cases cochées sont reportées, nouveaux par
-// adresses (les uid sont tirés à chaque plan), mises à jour par id. Ce qui n'était pas affiché n'est pas coché.
+// adresses, téléphones et nom (les uid sont tirés à chaque plan), mises à jour par id. Ce qui n'était pas affiché
+// n'est pas coché.
 export function carryChoice(prev: ImportPlan, chosen: Set<string>, next: ImportPlan): Set<string> {
-  const k = (c: NewCard) => mails(c).sort().join(' ');
+  const k = (c: NewCard) => [mails(c).sort().join(' '), tels(c).sort().join(' '), key(fullName(c))].join('|');
   const added = new Set(prev.added.filter((c) => chosen.has(c.uid)).map(k));
   return new Set([...next.added.filter((c) => added.has(k(c))).map((c) => c.uid), ...next.updated.filter((u) => chosen.has(u.id)).map((u) => u.id)]);
 }
