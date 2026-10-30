@@ -32,6 +32,19 @@ describe('formulaire de contact', () => {
     expect(cardPatch(card, f)).toEqual({ organizations: { o1: { name: 'Nouveau' }, o2: { name: 'Autre' } }, notes: null });
   });
 
+  it('note modifiée : les autres notes et attributs de la note restent', () => {
+    const c = { ...card, notes: { x: { note: 'garde', author: { name: 'A' } }, y: { note: 'autre' } } } as Card;
+    expect(cardPatch(c, { ...fieldsOf(c, []), notes: 'neuve' }).notes).toEqual({ x: { note: 'neuve', author: { name: 'A' } }, y: { note: 'autre' } });
+  });
+
+  it('adresse sans texte affichable : ni montrée ni perdue', () => {
+    const c = { ...card, addresses: { a1: { components: [] }, a2: { full: '1 rue' } } } as Card;
+    const f = fieldsOf(c, []);
+    expect(f.addresses).toEqual([{ key: 'a2', value: '1 rue' }]);
+    expect(cardPatch(c, f)).toEqual({});
+    expect(cardPatch(c, { ...f, addresses: [{ key: 'a2', value: '2 rue' }] }).addresses).toEqual({ a2: { full: '2 rue' }, a1: { components: [] } });
+  });
+
   it('doublon signalé sur toute adresse d’un autre contact, au moins un e-mail', () => {
     const other: Card = { id: 'c2', uid: 'u2', addressBookIds: {}, name: { full: 'Paul' }, emails: { a: { address: 'z@x.fr' }, b: { address: 'B@X.fr' } } };
     const f = { ...fieldsOf({ uid: 'n' }, []), name: 'X', emails: [{ key: '', value: 'ok@x.fr' }, { key: '', value: 'b@x.fr' }] };

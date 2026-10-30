@@ -15,12 +15,15 @@ export interface ContactFields {
 type Patch = { [K in keyof NewCard]?: NewCard[K] | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Valeurs sans texte affichable (adresse en composants vides…) : ni montrées ni perdues (cf. merge).
 const rows = <T,>(rec: Record<string, T> | undefined, get: (v: T) => string): Row[] => {
-  const r = Object.entries(rec ?? {}).map(([key, v]) => ({ key, value: get(v) }));
+  const r = Object.entries(rec ?? {}).map(([key, v]) => ({ key, value: get(v) })).filter((x) => x.value);
   return r.length ? r : [{ key: '', value: '' }];
 };
 const first = <T,>(rec: Record<string, T> | undefined) => Object.entries(rec ?? {})[0] as [string, T] | undefined;
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
+// Ordre des clés indifférent (merge ajoute en fin les valeurs non affichées).
+const sorted = (x: unknown) => JSON.stringify(Object.entries(x ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
+const same = (a: unknown, b: unknown) => sorted(a) === sorted(b);
 
 export function fieldsOf(c: NewCard, groups: Card[]): ContactFields {
   return {
@@ -47,14 +50,15 @@ function merge<T>(orig: Record<string, T> | undefined, list: Row[], get: (v: T) 
     if (!o) for (let j = i; !key || orig?.[key] || out[key]; j++) key = `n${j}`;
     out[key] = o && get(o) === v ? o : make(v, o);
   });
+  for (const [k, o] of Object.entries(orig ?? {})) if (!get(o) && !out[k]) out[k] = o;
   return out;
 }
 
-// Champ à valeur unique (entreprise, fonction) : seule la première entrée est éditée, les autres restent.
-function single(orig: Record<string, { name?: string }> | undefined, v: string) {
+// Champ à valeur unique (entreprise, fonction, note) : seule la première entrée est éditée, les autres restent.
+function single<F extends string>(orig: Record<string, { [P in F]?: string }> | undefined, field: F, v: string) {
   const out = { ...orig };
   const k = first(orig)?.[0];
-  if (v) out[k ?? 'o'] = { ...(k ? orig![k] : {}), name: v };
+  if (v) out[k ?? 'o'] = { ...(k ? orig![k] : {}), [field]: v } as { [P in F]?: string };
   else if (k) delete out[k];
   return out;
 }
@@ -71,10 +75,9 @@ export function cardPatch(c: NewCard, f: ContactFields): Patch {
   put('emails', merge(c.emails, f.emails, (e) => e.address, (v, o) => ({ ...o, address: v })));
   put('phones', merge(c.phones, f.phones, (x) => x.number, (v, o) => ({ ...o, number: v })));
   put('addresses', merge(c.addresses, f.addresses, addressText, (v, o) => ({ contexts: o?.contexts, full: v })));
-  put('organizations', single(c.organizations, f.company.trim()));
-  put('titles', single(c.titles, f.role.trim()) as NewCard['titles'] & object);
-  const note = f.notes.trim();
-  if (note !== (first(c.notes)?.[1].note ?? '')) p.notes = note ? { n: { note } } : null;
+  put('organizations', single(c.organizations, 'name', f.company.trim()));
+  put('titles', single(c.titles, 'name', f.role.trim()) as NewCard['titles'] & object);
+  if (f.notes.trim() !== (first(c.notes)?.[1].note ?? '')) put('notes', single(c.notes, 'note', f.notes.trim()) as NewCard['notes'] & object);
   if (f.color !== colorOf(c)) Object.assign(p, colorPatch(c, f.color));
   return p;
 }
