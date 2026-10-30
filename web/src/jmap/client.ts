@@ -13,6 +13,7 @@ export interface JmapSession {
   downloadUrl: string;
   uploadUrl: string;
   maxSizeUpload: number;
+  maxObjectsInGet: number;
   accountId: string; // compte actif : celui de tous les appels
   primaryAccountId: string;
   accounts: JmapAccount[];
@@ -80,6 +81,7 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       downloadUrl: localize(s.downloadUrl, deps.origin),
       uploadUrl: localize(s.uploadUrl, deps.origin),
       maxSizeUpload: Number(s.capabilities?.['urn:ietf:params:jmap:core']?.maxSizeUpload) || 50_000_000,
+      maxObjectsInGet: Number(s.capabilities?.['urn:ietf:params:jmap:core']?.maxObjectsInGet) || 500,
       accountId,
       primaryAccountId: primary,
       accounts,

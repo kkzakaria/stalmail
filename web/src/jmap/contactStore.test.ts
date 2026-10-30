@@ -20,12 +20,20 @@ function fake(opts: { books?: { id: string; isDefault: boolean }[]; contacts?: b
   let n = 0;
   const sent: Args[] = [];
   const received: Args[] = [];
+  let queried: string[] = [];
   const handle = (method: string, a: Args, id: string): Invocation => {
     switch (method) {
       case 'AddressBook/get': return [method, { list: books, state: 'A' }, id];
       case 'AddressBook/set': books = [{ id: 'nb', isDefault: true }]; return [method, { created: { [Object.keys(a.create)[0]]: { id: 'nb' } } }, id];
+      case 'ContactCard/query': {
+        const all = [...db.keys()];
+        queried = all.slice(a.position ?? 0, (a.position ?? 0) + (a.limit ?? all.length));
+        return [method, { ids: queried, position: a.position ?? 0, queryState: `Q${db.size}` }, id];
+      }
       case 'ContactCard/get': {
-        const ids: string[] = a.ids ?? [...db.keys()];
+        // Comme Stalwart : ids null tronqué en silence à maxObjectsInGet (500), au-delà requestTooLarge.
+        const ids: string[] = a['#ids'] ? queried : a.ids ?? [...db.keys()].slice(0, 500);
+        if (ids.length > 500) return ['error', { type: 'requestTooLarge' }, id];
         return [method, { list: ids.flatMap((i) => db.get(i) ?? []), state: `S${version}` }, id];
       }
       case 'ContactCard/changes':
@@ -67,6 +75,38 @@ describe('contactStore', () => {
     await s.load();
     expect(s.getState()).toMatchObject({ status: 'ready', addressBookId: 'b1', cards: [{ id: 'c1' }] });
     expect(f.log.every((l) => l.using)).toBe(true);
+  });
+
+  it('load : au-delà de maxObjectsInGet, toutes les cartes par pages', async () => {
+    const f = fake();
+    for (let i = 0; i < 1200; i++) f.db.set(`c${i}`, card(`c${i}`));
+    const s = createContactStore(f.client);
+    await s.load();
+    expect(s.getState().cards).toHaveLength(1200);
+    expect(new Set(s.getState().cards.map((c) => c.id)).size).toBe(1200);
+    expect(f.log.filter((l) => l.method === 'ContactCard/query').map((l) => l.args.limit)).toEqual([500, 500, 500]);
+  });
+
+  it('load : carnet modifié entre deux pages, chargement repris', async () => {
+    const f = fake();
+    for (let i = 0; i < 600; i++) f.db.set(`c${i}`, card(`c${i}`));
+    const base = f.client.request;
+    let pages = 0;
+    f.client.request = async (c, o) => {
+      if (c[0][0] === 'ContactCard/query' && ++pages === 2) f.db.delete('c0'); // décale toutes les positions
+      return base(c, o);
+    };
+    const s = createContactStore(f.client);
+    await s.load();
+    expect(s.getState().cards.map((c) => c.id).sort()).toEqual([...f.db.keys()].sort());
+  });
+
+  it('sync : des appels rapprochés ne lancent qu’une relance', async () => {
+    const f = fake();
+    const s = createContactStore(f.client);
+    await s.load();
+    await Promise.all(Array.from({ length: 10 }, () => s.sync()));
+    expect(f.log.filter((l) => l.method === 'ContactCard/changes')).toHaveLength(2);
   });
 
   it('load : crée le carnet s’il n’y en a pas de par défaut', async () => {

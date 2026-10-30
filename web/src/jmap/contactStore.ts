@@ -21,6 +21,7 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
   let cardState = '';
   let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
   let syncing: Promise<void> | null = null;
+  let queued: Promise<void> | null = null;
   let loading: Promise<void> | null = null;
 
   const set = (patch: Partial<ContactState>) => {
@@ -28,6 +29,8 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     listeners.forEach((l) => l());
   };
   const call = (calls: Invocation[]) => client.request(calls, OPTS);
+  // Stalwart tronque en silence un /get au-delà de maxObjectsInGet (500) : tout /get est borné par cette valeur.
+  const maxGet = () => client.session()?.maxObjectsInGet || 500;
   const ensureOk = (r: SetResult) => {
     const bad = Object.values({ ...r.notCreated, ...r.notUpdated, ...r.notDestroyed })[0];
     if (bad) throw new JmapError(bad.type);
@@ -47,19 +50,32 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     const g = gen;
     set({ status: 'loading' });
     try {
-      const r = await call([
-        ['AddressBook/get', { ids: null }, 'a'],
-        ['ContactCard/get', { ids: null, properties: CARD_PROPS }, 'c'],
-      ]);
+      const max = maxGet();
+      const page = (position: number): Invocation[] => [
+        ['ContactCard/query', { position, limit: max }, 'q'],
+        ['ContactCard/get', { '#ids': { resultOf: 'q', name: 'ContactCard/query', path: '/ids' }, properties: CARD_PROPS }, 'c'],
+      ];
+      const r = await call([['AddressBook/get', { ids: null }, 'a'], ...page(0)]);
       let book = result<{ list: { id: string; isDefault: boolean }[] }>(r, 'a').list.find((b) => b.isDefault)?.id;
       if (!book) {
         const created = result<{ created: Record<string, { id: string }> }>(await call([['AddressBook/set', { create: { b: { name: 'Contacts', isDefault: true } } }, 's']]), 's');
         book = created.created.b.id;
       }
-      if (g !== gen) return;
       const c = result<{ list: Card[]; state: string }>(r, 'c');
+      const cards = [...c.list];
+      // Pages suivantes ; carnet modifié entre deux pages (positions décalées) : on recommence.
+      const q0 = result<{ ids: string[]; queryState: string }>(r, 'q');
+      for (let n = q0.ids.length, pos = n; n === max; pos += n) {
+        const rp = await call(page(pos));
+        const q = result<{ ids: string[]; queryState: string }>(rp, 'q');
+        if (g !== gen) return;
+        if (q.queryState !== q0.queryState) return loadOnce();
+        n = q.ids.length;
+        cards.push(...result<{ list: Card[] }>(rp, 'c').list);
+      }
+      if (g !== gen) return;
       cardState = c.state;
-      set({ status: 'ready', cards: c.list, addressBookId: book });
+      set({ status: 'ready', cards, addressBookId: book });
     } catch {
       if (g === gen) set({ status: 'error' });
     }
@@ -73,7 +89,7 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     try {
       let cards = state.cards;
       for (let more = true; more; ) {
-        const r = await call([['ContactCard/changes', { sinceState: cardState, maxChanges: 500 }, 'h']]);
+        const r = await call([['ContactCard/changes', { sinceState: cardState, maxChanges: maxGet() }, 'h']]);
         const ch = result<Changes>(r, 'h');
         const ids = [...ch.created, ...ch.updated];
         const fetched = ids.length ? result<{ list: Card[] }>(await call([['ContactCard/get', { ids, properties: CARD_PROPS }, 'g']]), 'g').list : [];
@@ -91,9 +107,18 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     }
   }
 
-  // Une seule synchronisation à la fois ; un appel pendant l'une d'elles en provoque une nouvelle ensuite.
+  // Une seule synchronisation à la fois ; les appels pendant l'une d'elles partagent une seule relance ensuite.
   function sync(): Promise<void> {
-    if (syncing) return syncing.then(() => sync());
+    if (syncing) {
+      if (!queued) {
+        const q: Promise<void> = syncing.then(() => {
+          if (queued === q) queued = null;
+          return sync();
+        });
+        queued = q;
+      }
+      return queued;
+    }
     const p: Promise<void> = syncOnce().finally(() => {
       if (syncing === p) syncing = null;
     });
@@ -104,7 +129,7 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
   async function loadCorrespondents(roles: Roles, me: string) {
     const g = gen;
     const query = (filter: object, props: string[]): Invocation[] => [
-      ['Email/query', { filter, sort: [{ property: 'receivedAt', isAscending: false }], limit: MAIL_LIMIT }, 'q'],
+      ['Email/query', { filter, sort: [{ property: 'receivedAt', isAscending: false }], limit: Math.min(MAIL_LIMIT, maxGet()) }, 'q'],
       ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: props }, 'e'],
     ];
     try {
@@ -181,6 +206,7 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     gen++;
     cardState = '';
     syncing = null;
+    queued = null;
     loading = null;
     state = initial();
     listeners.forEach((l) => l());

@@ -125,7 +125,6 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
       void contacts.load(); // un échec n'affecte pas le courrier (état 'error')
-      void contacts.loadCorrespondents(rolesOf(store.getState().mailboxes), client.session()!.username);
       push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => { void store.sync(); void contacts.sync(); } });
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
       // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
@@ -221,6 +220,18 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
   useEffect(() => {
     if (s.status === 'ready') void ensureIdentity();
   }, [s.status, ensureIdentity]);
+
+  // Correspondants (suggestions) : lus au premier besoin (rédaction ou Contacts), pas au démarrage ; relus à chaque
+  // ouverture de Contacts pour ne pas rester figés.
+  const inContacts = route.name === 'contacts';
+  const composing = !!compose;
+  const corrBoot = useRef(-1);
+  useEffect(() => {
+    const session = client.session();
+    if (s.status !== 'ready' || !session || !(inContacts || (composing && corrBoot.current !== boot))) return;
+    corrBoot.current = boot;
+    void contacts.loadCorrespondents(rolesOf(store.getState().mailboxes), session.username);
+  }, [inContacts, composing, s.status, boot, client, contacts, store]);
 
   // Changer de compte (comptes de groupe, boîtes partagées) : tout est rechargé pour ce compte.
   const switchAccount = (a: JmapAccount) => {
