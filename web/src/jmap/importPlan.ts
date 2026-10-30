@@ -91,6 +91,9 @@ export function planImport(incoming: NewCard[], existing: Card[], targetGroup?: 
       // suffit seul (contact renommé). Plusieurs candidats : départagés par le nom.
       const weak = (p: string) => short(p) || new Set(phoneNames.get(p)).size > 1;
       match = [...new Set(ps.flatMap((p) => (phoneOwners.get(p) ?? []).filter((e) => !weak(p) || nameKey(e) === n)))];
+      // Plusieurs contacts sur un numéro (hors numéro court), aucun du même nom : pas de départage, mis à part.
+      const reached = new Set(ps.flatMap((p) => (short(p) ? [] : phoneOwners.get(p) ?? [])));
+      if (!match.length && reached.size > 1) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'several' }); continue; }
       if (match.length > 1) {
         const same = match.filter((e) => nameKey(e) === n);
         if (same.length !== 1) { plan.ambiguous.push({ name, emails, phones: shown(c), reason: 'several' }); continue; }

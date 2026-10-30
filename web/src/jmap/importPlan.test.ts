@@ -192,6 +192,17 @@ describe('planImport', () => {
     expect(planImport(file, book)).toMatchObject({ added: [], ambiguous: [], same: 2 });
   });
 
+  it('foyer : plusieurs contacts sur le numéro, aucun du même nom → mis à part ; un seul contact connu → nouveau', () => {
+    const a = ex('a', { name: { full: 'Awa K' }, phones: { p: { number: '01 40 00 00 00' } } });
+    const b = ex('b', { name: { full: 'Yao K' }, phones: { p: { number: '01 40 00 00 00' } } });
+    const p = planImport([tel('Awa Koné', '01 40 00 00 00'), tel('Yao K', '01 40 00 00 00')], [a, b]);
+    expect(p.ambiguous).toEqual([{ name: 'Awa Koné', emails: [], phones: ['01 40 00 00 00'], reason: 'several' }]);
+    expect(p).toMatchObject({ added: [], same: 1 });
+    const q = planImport([tel('Awa K', '01 40 00 00 00'), tel('Yao K', '01 40 00 00 00')], [a]);
+    expect(q).toMatchObject({ same: 1, ambiguous: [] });
+    expect(q.added.map((c) => c.name?.full)).toEqual(['Yao K']);
+  });
+
   it('contact renommé avec un numéro de foyer : rapproché par son autre numéro (pas de doublon)', () => {
     const e = ex('e', { name: { full: 'Eve Martin' }, phones: { m: { number: '06 11 11 11 11' }, h: { number: '01 40 00 00 00' } } });
     const p = planImport([tel('Eve', '06 11 11 11 11', { phones: { m: { number: '06 11 11 11 11' }, h: { number: '01 40 00 00 00' } } }), tel('Paul', '01 40 00 00 00')], [e]);
