@@ -45,7 +45,7 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
     return (loading = p);
   }
 
-  async function loadOnce() {
+  async function loadOnce(retries = 3): Promise<void> {
     if (!client.session()?.contacts) return set({ status: 'off' });
     const g = gen;
     set({ status: 'loading' });
@@ -63,13 +63,13 @@ export function createContactStore(client: Pick<Client, 'request' | 'session'>) 
       }
       const c = result<{ list: Card[]; state: string }>(r, 'c');
       const cards = [...c.list];
-      // Pages suivantes ; carnet modifié entre deux pages (positions décalées) : on recommence.
+      // Pages suivantes ; carnet modifié entre deux pages (positions décalées) : on recommence, 3 fois au plus.
       const q0 = result<{ ids: string[]; queryState: string }>(r, 'q');
       for (let n = q0.ids.length, pos = n; n === max; pos += n) {
         const rp = await call(page(pos));
         const q = result<{ ids: string[]; queryState: string }>(rp, 'q');
         if (g !== gen) return;
-        if (q.queryState !== q0.queryState) return loadOnce();
+        if (q.queryState !== q0.queryState) return retries ? loadOnce(retries - 1) : set({ status: 'error' });
         n = q.ids.length;
         cards.push(...result<{ list: Card[] }>(rp, 'c').list);
       }

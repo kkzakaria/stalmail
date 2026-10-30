@@ -101,6 +101,21 @@ describe('contactStore', () => {
     expect(s.getState().cards.map((c) => c.id).sort()).toEqual([...f.db.keys()].sort());
   });
 
+  it('load : carnet modifié à chaque page, 3 reprises au plus puis erreur', async () => {
+    const f = fake();
+    for (let i = 0; i < 600; i++) f.db.set(`c${i}`, card(`c${i}`));
+    const base = f.client.request;
+    let pages = 0;
+    f.client.request = async (c, o) => {
+      if (c[0][0] === 'ContactCard/query' && c[0][1].position) f.db.delete(`c${pages++}`); // chaque 2e page voit un carnet changé
+      return base(c, o);
+    };
+    const s = createContactStore(f.client);
+    await s.load();
+    expect(pages).toBe(4);
+    expect(s.getState().status).toBe('error');
+  });
+
   it('sync : des appels rapprochés ne lancent qu’une relance', async () => {
     const f = fake();
     const s = createContactStore(f.client);
