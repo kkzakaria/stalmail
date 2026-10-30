@@ -1,7 +1,7 @@
 // Carnet d'adresses (portage de ContactsView, design/mail-contacts.jsx) : onglet Contacts — liste, filtres, tris,
 // sélection multiple, fiche, formulaire ; onglet Groupes dans GroupsTab. Données du magasin JMAP ; chaque écriture est suivie d'un sync.
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { GroupedVirtuoso } from 'react-virtuoso';
+import { GroupedVirtuoso, type GroupedVirtuosoHandle } from 'react-virtuoso';
 import { navigate } from '../../app/route';
 import { suggestedContacts, type RecentMail } from '../../jmap/contactMail';
 import { colorOf, colorPatch } from '../../jmap/cardColor';
@@ -101,6 +101,15 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
     }
     return s;
   }, [list, sort]);
+
+  // Fiche ouverte par un lien (au montage de la liste) ou après une création : sa ligne est amenée à l'écran
+  // (rien ne bouge si elle y est déjà).
+  const virtuoso = useRef<GroupedVirtuosoHandle>(null);
+  const selIndex = id ? list.findIndex((c) => c.id === id) : -1;
+  useEffect(() => {
+    if (selIndex >= 0) virtuoso.current?.scrollIntoView({ index: selIndex });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, selIndex >= 0, scroller]);
 
   const keys = list.map((c) => c.id);
   const allPicked = keys.length > 0 && keys.every((k) => picked.has(k));
@@ -399,7 +408,9 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
               ) : sections.length ? scroller && (
                 // Carnet de plusieurs milliers de contacts : seules les lignes proches de l'écran sont rendues.
                 <GroupedVirtuoso
+                  ref={virtuoso}
                   customScrollParent={scroller}
+                  initialTopMostItemIndex={selIndex >= 0 ? { index: selIndex, align: 'center' } : 0}
                   increaseViewportBy={600}
                   groupCounts={sections.map((s) => s.items.length)}
                   groupContent={(g) => <div className="ct-letter">{sections[g].L || (sort === 'recent' ? t.contacts.recentFirst : t.contacts.oldestFirst)}</div>}
@@ -409,7 +420,7 @@ export function ContactsView({ store, state, me, fetchRecent, tab, id, onCompose
                     const company = Object.values(c.organizations ?? {})[0]?.name;
                     const sub = Object.values(c.emails ?? {})[0]?.address ?? Object.values(c.phones ?? {})[0]?.number ?? ''; // e-mail, sinon numéro
                     return (
-                      <div role="listitem" key={c.id} className={'ct-row' + (c.id === id ? ' active' : '') + (picked.has(c.id) ? ' picked' : '') + (picked.size ? ' picking' : '')}
+                      <div role="listitem" className={'ct-row' + (c.id === id ? ' active' : '') + (picked.has(c.id) ? ' picked' : '') + (picked.size ? ' picking' : '')}
                         onClick={(e) => (picked.size || e.metaKey || e.ctrlKey || e.shiftKey ? togglePick(c.id, e) : open(c.id === id ? undefined : c.id))}>
                         <button type="button" className="ct-pick" onClick={(e) => togglePick(c.id, e)} aria-pressed={picked.has(c.id)} aria-label={`${t.contacts.select} ${name}`} title={t.contacts.select}>
                           <Avatar name={name} color={colorOf(c)} />

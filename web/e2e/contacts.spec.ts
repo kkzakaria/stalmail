@@ -355,7 +355,7 @@ test('import Gmail (.csv Google et Outlook) : nouveau et complément ; CSV incon
   expect(l.find((c) => c.kind === 'group' && c.name?.full === 'Amis')?.members?.[byMail(l, 'denise.import@ex.test')!.uid]).toBe(true);
 
   // CSV Outlook de Google : contact sans e-mail (numéro en colonne et en débordement dans les notes), libellés automatiques ignorés.
-  const outlook = 'First Name,Last Name,Notes,E-mail Address,Mobile Phone,Categories\r\nOlga,Outlook,"Téléphone (Mobile): 06 70 70 70 71\n",,06 70 70 70 70,Importés le 21/07/2021;Collègues;myContacts\r\n';
+  const outlook = 'First Name,Last Name,Notes,E-mail Address,Mobile Phone,Categories\r\nOlga,Outlook,"Téléphone (Mobile): 06 70 70 70 71\n",,06 70 70 70 70,Importés le 01/01/2020;Collègues;myContacts\r\n';
   d = await importFile(page, { name: 'contacts.csv', mimeType: 'text/csv', buffer: Buffer.from(outlook) });
   await expect(sum).toContainText('1 nouveau');
   await d.getByRole('button', { name: 'Importer 1 · mettre à jour 0' }).click();
@@ -397,4 +397,18 @@ test('« Importer dans… » un groupe : contact existant et nouveau y entrent, 
     return [old, neu].every((e) => !!g?.members?.[byMail(l, e)?.uid]);
   }).toBe(true);
   expect((await getCard(id))!.notes).toEqual({ n: { note: 'garde' } });
+});
+
+test('carnet long : la fiche ouverte par un lien amène sa ligne à l’écran (liste virtualisée)', async ({ page }) => {
+  const book = (await jmap([['AddressBook/get', { ids: null }, 'a']]))[0][1].list.find((b: { isDefault: boolean }) => b.isDefault).id;
+  const stamp = Date.now();
+  const create = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`c${i}`, { uid: `urn:uuid:${crypto.randomUUID()}`, addressBookIds: { [book]: true }, name: { full: `Zz Défilement ${stamp} ${String(i).padStart(2, '0')}` }, phones: { p: { number: `07 00 00 ${String(i).padStart(2, '0')} 00` } } }]));
+  const r = await jmap([['ContactCard/set', { create }, 's']]);
+  const last = r[0][1].created.c79.id as string;
+  await start(page);
+  await page.goto(`/contacts/${encodeURIComponent(last)}`);
+  const name = `Zz Défilement ${stamp} 79`;
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  await expect(contactList(page).locator('.ct-row.active')).toBeInViewport();
+  await expect(contactList(page).locator('.ct-row.active')).toContainText(name);
 });
