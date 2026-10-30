@@ -49,7 +49,7 @@ describe('startPush', () => {
     await tick();
     stream.push('event: state\ndata: {"@type":"StateChange","changed":{"a":{"Email":"s1"}}}\n\n');
     await tick();
-    expect(urls[0]).toBe('https://m/jmap/eventsource/?types=Email,Mailbox&closeafter=no&ping=30');
+    expect(urls[0]).toBe('https://m/jmap/eventsource/?types=Email,Mailbox,ContactCard&closeafter=no&ping=30');
     expect(changes).toBe(2); // rattrapage à la connexion + évènement state
     push.stop();
   });

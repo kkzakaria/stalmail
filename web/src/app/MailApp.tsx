@@ -4,6 +4,7 @@ import { JmapError, type Client, type JmapAccount } from '../jmap/client';
 import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
 import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
+import type { ContactStore } from '../jmap/contactStore';
 import { startPush } from '../jmap/push';
 import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
@@ -38,7 +39,7 @@ const viewOf = (r: Route): View | null =>
   r.name === 'folder' ? { kind: 'folder', folder: r.folder } : r.name === 'label' ? { kind: 'label', id: r.id } : r.name === 'search' ? { kind: 'search', q: r.q } : null;
 const threadOf = (r: Route) => (r.name === 'folder' || r.name === 'label' || r.name === 'search' ? r.threadId : undefined);
 
-export function MailApp({ client, store, onLogout }: { client: Client; store: Store; onLogout: () => void }) {
+export function MailApp({ client, store, contacts, onLogout }: { client: Client; store: Store; contacts: ContactStore; onLogout: () => void }) {
   const route = useRoute();
   const s = useStore(store);
   const touch = useMedia('(hover: none) and (pointer: coarse)');
@@ -119,7 +120,9 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     let cancelled = false;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
-      push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => void store.sync() });
+      void contacts.load(); // un échec n'affecte pas le courrier (état 'error')
+      void contacts.loadCorrespondents(rolesOf(store.getState().mailboxes), client.session()!.username);
+      push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => { void store.sync(); void contacts.sync(); } });
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
       // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
       const s = client.session()!;
@@ -136,7 +139,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
       clearInterval(poll);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [store, client, boot]);
+  }, [store, contacts, client, boot]);
 
   // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
   // Arrivées rapprochées (moins de 6 s) : le toast affiche leur total, pas seulement la dernière.
@@ -223,6 +226,7 @@ export function MailApp({ client, store, onLogout }: { client: Client; store: St
     client.setAccount(a.id);
     rememberAccount(a.id);
     store.reset();
+    contacts.reset();
     identityLoad.current = null;
     setIdentity(null);
     setCanSend(true);

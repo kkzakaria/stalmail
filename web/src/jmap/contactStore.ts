@@ -1,0 +1,166 @@
+// Cache JMAP des contacts (JSContact) et des correspondants (adresses déjà vues dans le courrier).
+// Synchronisation par ContactCard/changes ; les écritures sont suivies d'un sync (pas de mise à jour optimiste).
+import { useSyncExternalStore } from 'react';
+import { JmapError, result, type Client, type Invocation } from './client';
+import { CARD_PROPS, type Card, type NewCard } from './contacts';
+import type { Address, Roles } from './mail';
+
+export interface Correspondent { email: string; name: string; sent: number; received: number }
+export interface ContactState { status: 'idle' | 'loading' | 'ready' | 'error' | 'off'; cards: Card[]; addressBookId: string; correspondents: Correspondent[] }
+interface Changes { newState: string; created: string[]; updated: string[]; destroyed: string[]; hasMoreChanges: boolean }
+type SetResult = { created?: Record<string, { id: string }>; notCreated?: Record<string, { type: string }>; notUpdated?: Record<string, { type: string }>; notDestroyed?: Record<string, { type: string }> };
+
+const BATCH = 100;
+const MAIL_LIMIT = 500;
+const OPTS = { contacts: true };
+const initial = (): ContactState => ({ status: 'idle', cards: [], addressBookId: '', correspondents: [] });
+
+export function createContactStore(client: Pick<Client, 'request' | 'session'>) {
+  let state = initial();
+  const listeners = new Set<() => void>();
+  let cardState = '';
+  let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
+  let syncing: Promise<void> | null = null;
+
+  const set = (patch: Partial<ContactState>) => {
+    state = { ...state, ...patch };
+    listeners.forEach((l) => l());
+  };
+  const call = (calls: Invocation[]) => client.request(calls, OPTS);
+  const ensureOk = (r: SetResult) => {
+    const bad = Object.values({ ...r.notCreated, ...r.notUpdated, ...r.notDestroyed })[0];
+    if (bad) throw new JmapError(bad.type);
+  };
+
+  async function load() {
+    if (!client.session()?.contacts) return set({ status: 'off' });
+    const g = gen;
+    set({ status: 'loading' });
+    try {
+      const r = await call([
+        ['AddressBook/get', { ids: null }, 'a'],
+        ['ContactCard/get', { ids: null, properties: CARD_PROPS }, 'c'],
+      ]);
+      let book = result<{ list: { id: string; isDefault: boolean }[] }>(r, 'a').list.find((b) => b.isDefault)?.id;
+      if (!book) {
+        const created = result<{ created: Record<string, { id: string }> }>(await call([['AddressBook/set', { create: { b: { name: 'Contacts', isDefault: true } } }, 's']]), 's');
+        book = created.created.b.id;
+      }
+      if (g !== gen) return;
+      const c = result<{ list: Card[]; state: string }>(r, 'c');
+      cardState = c.state;
+      set({ status: 'ready', cards: c.list, addressBookId: book });
+    } catch {
+      if (g === gen) set({ status: 'error' });
+    }
+  }
+
+  async function syncOnce() {
+    if (!cardState) return load();
+    const g = gen;
+    try {
+      let cards = state.cards;
+      for (let more = true; more; ) {
+        const r = await call([['ContactCard/changes', { sinceState: cardState, maxChanges: 500 }, 'h']]);
+        const ch = result<Changes>(r, 'h');
+        const ids = [...ch.created, ...ch.updated];
+        const fetched = ids.length ? result<{ list: Card[] }>(await call([['ContactCard/get', { ids, properties: CARD_PROPS }, 'g']]), 'g').list : [];
+        if (g !== gen) return;
+        const gone = new Set([...ch.destroyed, ...ids]);
+        cards = [...cards.filter((c) => !gone.has(c.id)), ...fetched];
+        cardState = ch.newState;
+        more = ch.hasMoreChanges;
+        set({ cards });
+      }
+    } catch (e) {
+      if (g !== gen) return;
+      if (e instanceof JmapError && e.type === 'cannotCalculateChanges') await load();
+      // Erreur transitoire : état conservé, le prochain évènement push réessaie.
+    }
+  }
+
+  // Une seule synchronisation à la fois ; un appel pendant l'une d'elles en provoque une nouvelle ensuite.
+  function sync(): Promise<void> {
+    if (syncing) return syncing.then(() => sync());
+    syncing = syncOnce().finally(() => (syncing = null));
+    return syncing;
+  }
+
+  // Adresses vues dans les envoyés (destinataires) et le reste du courrier (expéditeurs), sur le compte actif.
+  async function loadCorrespondents(roles: Roles, me: string) {
+    const g = gen;
+    const query = (filter: object, props: string[]): Invocation[] => [
+      ['Email/query', { filter, sort: [{ property: 'receivedAt', isAscending: false }], limit: MAIL_LIMIT }, 'q'],
+      ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: props }, 'e'],
+    ];
+    try {
+      const out = !!roles.sent && roles.sent;
+      const skip = [roles.junk, roles.trash, roles.sent, roles.drafts].filter((x): x is string => !!x);
+      const [s, rc] = await Promise.all([
+        out ? client.request(query({ inMailbox: out }, ['to', 'cc', 'bcc'])) : Promise.resolve([]),
+        client.request(query({ inMailboxOtherThan: skip }, ['from'])),
+      ]);
+      if (g !== gen) return;
+      const found = new Map<string, Correspondent>();
+      const count = (lists: (Address[] | null | undefined)[], key: 'sent' | 'received') => {
+        const seen = new Set<string>(); // une fois par message
+        for (const a of lists.flatMap((l) => l ?? [])) {
+          const email = a.email.toLowerCase();
+          if (email === me.toLowerCase() || seen.has(email)) continue;
+          seen.add(email);
+          const c = found.get(email) ?? { email, name: '', sent: 0, received: 0 };
+          c.name ||= a.name ?? '';
+          c[key]++;
+          found.set(email, c);
+        }
+      };
+      if (out) for (const m of result<{ list: Record<string, Address[] | null>[] }>(s, 'e').list) count([m.to, m.cc, m.bcc], 'sent');
+      for (const m of result<{ list: Record<string, Address[] | null>[] }>(rc, 'e').list) count([m.from], 'received');
+      set({ correspondents: [...found.values()] });
+    } catch {
+      // Sans correspondants : pas de suggestions, rien de bloquant.
+    }
+  }
+
+  async function create(cards: NewCard[]) {
+    const ids: string[] = [];
+    for (let i = 0; i < cards.length; i += BATCH) {
+      const create = Object.fromEntries(cards.slice(i, i + BATCH).map((c, j) => [`c${j}`, { ...c, addressBookIds: { [state.addressBookId]: true } }]));
+      const r = result<SetResult>(await call([['ContactCard/set', { create }, 's']]), 's');
+      ensureOk(r);
+      ids.push(...Object.values(r.created ?? {}).map((c) => c.id));
+    }
+    await sync();
+    return ids;
+  }
+
+  async function update(id: string, patch: Partial<NewCard>) {
+    ensureOk(result<SetResult>(await call([['ContactCard/set', { update: { [id]: patch } }, 's']]), 's'));
+    await sync();
+  }
+
+  async function destroy(ids: string[]) {
+    ensureOk(result<SetResult>(await call([['ContactCard/set', { destroy: ids }, 's']]), 's'));
+    await sync();
+  }
+
+  function reset() {
+    gen++;
+    cardState = '';
+    syncing = null;
+    state = initial();
+    listeners.forEach((l) => l());
+  }
+
+  return {
+    getState: () => state,
+    subscribe: (l: () => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    load, sync, loadCorrespondents, create, update, destroy, reset,
+  };
+}
+
+export type ContactStore = ReturnType<typeof createContactStore>;
+export const useContacts = (s: ContactStore) => useSyncExternalStore(s.subscribe, s.getState);
