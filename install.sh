@@ -106,11 +106,18 @@ backup_path() {
   printf '%s\n' "$out"
 }
 
+# Vrai si $2 est une version antérieure à $1 (v0.16.27 → v0.16.24 compris).
+version_lt() { [[ $1 != "$2" && $(printf '%s\n' "${1#v}" "${2#v}" | sort -V | head -n 1) == "${2#v}" ]]; }
+
 upgrade_refusal_msg() {
   local c t
   c=$(minor_of "$1"); t=$(minor_of "$2")
-  if [[ ${c%.*} == "${t%.*}" ]] && ((${t#*.} < ${c#*.})); then
+  if version_lt "$1" "$2"; then
     printf 'retour de Stalwart %s à %s non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)\n' "$1" "$2"
+    return
+  fi
+  if [[ ${c%.*} != "${t%.*}" ]]; then
+    printf "Stalwart %s → %s change de version majeure : ./install.sh upgrade ne s'en charge pas, suivez la migration décrite dans le CHANGELOG de la version cible\n" "$1" "$2"
     return
   fi
   printf "Stalwart %s → %s saute plus d'une version mineure : installez d'abord une version de stalmail livrée avec Stalwart %s\n" \
@@ -120,7 +127,7 @@ upgrade_refusal_msg() {
 stalwart_upgrade_allowed() {
   local cur tgt
   cur=$(minor_of "$1"); tgt=$(minor_of "$2")
-  [[ ${cur%.*} == "${tgt%.*}" ]] && ((${tgt#*.} >= ${cur#*.} && ${tgt#*.} - ${cur#*.} <= 1))
+  ! version_lt "$1" "$2" && [[ ${cur%.*} == "${tgt%.*}" ]] && ((${tgt#*.} - ${cur#*.} <= 1))
 }
 
 changelog_between() {
@@ -760,14 +767,20 @@ dns_wait() {
   return 3
 }
 
-# Clés actives sans échéance → rotation dans 90 jours. Jamais « maintenant » : le gabarit de sélecteur est daté au jour,
+# Clés actives sans échéance (Stalwart < v0.16.25) → rotation dans 90 jours. Jamais « maintenant » : le gabarit de sélecteur est daté au jour,
 # une rotation le jour de création réutiliserait le même nom et Stalwart effacerait ensuite le TXT de la clé active.
 dkim_adopt() {
   local did=$1 ids when resp
   resp=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["domainId", "stage", "nextTransitionAt"]}, "g"]]' | stalwart_api) || return 1
   ids=$(jq -c --arg d "$did" '[.methodResponses[0][1].list[]
     | select(.domainId == $d and .stage == "active" and .nextTransitionAt == null) | .id]' <<<"$resp")
-  [[ $ids != '[]' ]] || return 0
+  if [[ $ids == '[]' ]]; then
+    # Depuis Stalwart v0.16.25, passer en DNS automatique programme lui-même la rotation : on l'annonce seulement.
+    when=$(jq -r --arg d "$did" '[.methodResponses[0][1].list[] | select(.domainId == $d and .stage == "active")
+      | .nextTransitionAt // empty] | min // empty' <<<"$resp")
+    [[ -z $when ]] || info "Rotation DKIM : prochaine le ${when%%T*} (puis tous les 90 jours, par Stalwart)"
+    return 0
+  fi
   when=$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)
   resp=$(jq -cn --argjson ids "$ids" --arg w "$when" --arg d "$did" '
       [["x:DkimSignature/set", {update: ($ids | map({(.): {nextTransitionAt: $w}}) | add)}, "u"],
@@ -1255,6 +1268,22 @@ cmd_backup() {
   do_backup >/dev/null
 }
 
+# Fin de mise à jour, exécutée par le install.sh de la version cible (sous-commande interne post-upgrade).
+cmd_post_upgrade() {
+  load_env
+  health_check && API_AUTH=$STALWART_ADMIN stalwart_hardening && relay_ok || return 1
+  cron_ensure
+}
+
+post_upgrade_target() {
+  # Contrat entre versions : une version cible antérieure à 0.4.1 n'a pas post-upgrade, ce script s'en charge.
+  if grep -q '^cmd_post_upgrade()' install.sh; then
+    STALMAIL_DIR=$STALMAIL_DIR bash install.sh post-upgrade
+  else
+    cmd_post_upgrade
+  fi
+}
+
 # Variables de cmd_upgrade (portée dynamique) : aussi appelée par son trap INT/TERM.
 rollback_upgrade() {
   local manual="la restauration a échoué : intervention manuelle nécessaire (sauvegarde : $archive)"
@@ -1319,11 +1348,10 @@ cmd_upgrade() {
   trap rollback_upgrade INT TERM
   env_set STALMAIL_VERSION "$target"
   # Après coup : listener PROXY et bans (une installation qui n'en a pas les reçoit), puis relais vérifié.
-  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && health_check \
-    && API_AUTH=$STALWART_ADMIN stalwart_hardening && relay_ok; then
+  # Réglages appliqués par le install.sh de la version cible : il connaît ceux qu'elle introduit.
+  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && post_upgrade_target; then
     trap - INT TERM
     [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
-    cron_ensure
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else
     rollback_upgrade
@@ -1361,6 +1389,7 @@ main() {
     mta-sts) shift; cmd_mta_sts "$@" ;;
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
+    post-upgrade) cmd_post_upgrade ;;
     *) die "usage : $0 [install|status|dns|mta-sts <enforce|testing>|bans|backup|upgrade <version>]" ;;
   esac
 }
