@@ -1307,7 +1307,7 @@ rollback_upgrade() {
 # Mise à jour vers $1 (X.Y.Z ou latest) en passant par les versions obligatoires (upgrade-stops de la cible).
 # Chaque étape est appliquée par le install.sh de sa version (contrat de passage de main : apply-upgrade).
 cmd_upgrade() {
-  local want=${1:-} target self cur ref steps step copy rc
+  local want=${1:-} target self cur start ref steps step copy rc
   [[ -n $want ]] || die "usage : $0 upgrade <version|latest>"
   # git checkout réécrit ce script : on s'exécute depuis une copie.
   if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
@@ -1318,7 +1318,7 @@ cmd_upgrade() {
   fi
   TMPFILES+=("$STALMAIL_SELF_COPY")
   load_env
-  cur=$STALMAIL_VERSION
+  cur=$STALMAIL_VERSION start=$STALMAIL_VERSION
   git rev-parse --git-dir >/dev/null 2>&1 || die "la mise à jour nécessite une installation par « git clone »"
   if [[ $want == "$cur" ]]; then
     target=$cur ref=HEAD
@@ -1334,6 +1334,10 @@ cmd_upgrade() {
     ref="v$target"
   fi
   steps=$({ git show "$ref:upgrade-stops" 2>/dev/null || :; } | upgrade_path "$cur" "$target")
+  for step in $steps; do
+    [[ $step == "$cur" ]] || git rev-parse -q --verify "refs/tags/v$step" >/dev/null \
+      || die "version obligatoire $step introuvable : vérifiez l'accès au dépôt (git fetch --tags)"
+  done
   info "Notes de migration $cur → $target :"
   git show "$ref:CHANGELOG.md" 2>/dev/null | changelog_between /dev/stdin "$cur" "$target" || info "(pas de notes de migration)"
   if [[ $steps == *$'\n'* ]]; then info "Étapes : ${steps//$'\n'/ → }"; fi
@@ -1343,7 +1347,7 @@ cmd_upgrade() {
     if [[ $step == "$cur" ]]; then ref=HEAD; else ref="v$step"; fi
     copy=$(mktemp)
     TMPFILES+=("$copy")
-    git show "$ref:install.sh" >"$copy" 2>/dev/null || :
+    git show "$ref:install.sh" >"$copy" || die "extraction de install.sh de la version $step impossible"
     set +e # code de l'étape recueilli, pas d'arrêt avant le bilan ci-dessous
     if grep -q '^cmd_apply_upgrade()' "$copy"; then
       STALMAIL_SELF_COPY=$copy STALMAIL_DIR=$STALMAIL_DIR bash "$copy" apply-upgrade "$cur" "$step"
@@ -1354,13 +1358,25 @@ cmd_upgrade() {
     rc=$?
     set -e
     if ((rc != 0)); then
-      load_env
-      health_check && die "mise à jour arrêtée en $cur (installation saine) : corrigez le problème affiché ci-dessus puis relancez ./install.sh upgrade $want"
+      # Santé jugée par le install.sh de la version atteinte : la sienne peut différer (Stalwart 1.0…).
+      if [[ $cur == "$start" ]]; then ref=HEAD; else ref="v$cur"; fi
+      git show "$ref:install.sh" >"$copy" 2>/dev/null || : >"$copy"
+      if grep -q '^cmd_health_check()' "$copy"; then
+        STALMAIL_DIR=$STALMAIL_DIR bash "$copy" health-check
+      else
+        load_env; health_check
+      fi && die "mise à jour arrêtée en $cur (installation saine) : corrigez le problème affiché ci-dessus puis relancez ./install.sh upgrade $want"
       die "mise à jour arrêtée en $cur : l'installation ne répond pas, voir le message ci-dessus (sauvegardes dans backups/)"
     fi
     cur=$step
   done
   if [[ $steps == *$'\n'* ]]; then info "Mise à jour vers $target terminée"; fi
+}
+
+# Contrôle de santé seul (sous-commande interne health-check : bilan d'échec de cmd_upgrade d'une autre version).
+cmd_health_check() {
+  load_env
+  health_check
 }
 
 # Une étape de mise à jour de $1 vers $2 (sans confirmation : l'orchestrateur cmd_upgrade l'a demandée).
@@ -1436,6 +1452,7 @@ main() {
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
     post-upgrade) cmd_post_upgrade ;;
+    health-check) cmd_health_check ;; # interne
     apply-upgrade) # interne : étape appliquée depuis une copie extraite par cmd_upgrade (son git checkout réécrirait ce script)
       shift
       [[ -n ${STALMAIL_SELF_COPY:-} ]] || die "apply-upgrade : usage interne de ./install.sh upgrade"

@@ -91,6 +91,7 @@ t "latest : plus haute étiquette" eq "$(printf 'v0.3.6\nv0.4.10\nv0.4.2\nv0.4.2
 t "latest : aucune étiquette" eq "$(printf 'foo\n' | latest_version; echo $?)" "1"
 t "chemin : arrêt intermédiaire" eq "$(printf '0.4.2\n' | upgrade_path 0.4.0 1.0.0 | paste -sd' ')" "0.4.2 1.0.0"
 t "chemin : arrêts triés, hors bornes exclus" eq "$(printf '# c\n1.2.0\n\n0.4.2\n0.3.0\n' | upgrade_path 0.4.0 1.5.0 | paste -sd' ')" "0.4.2 1.2.0 1.5.0"
+t "chemin : fichier livré, 0.4.1 → 1.0.0 par 0.4.2" eq "$(upgrade_path 0.4.1 1.0.0 <upgrade-stops | paste -sd' ')" "0.4.2 1.0.0"
 t "chemin : cible = arrêt" eq "$(printf '0.4.2\n' | upgrade_path 0.4.1 0.4.2 | paste -sd' ')" "0.4.2"
 t "chemin : déjà au-delà de l'arrêt" eq "$(printf '0.4.2\n' | upgrade_path 0.4.2 1.0.0 | paste -sd' ')" "1.0.0"
 t "chemin : même version" eq "$(printf '0.4.2\n' | upgrade_path 0.4.2 0.4.2 | paste -sd' ')" "0.4.2"
@@ -333,9 +334,20 @@ t "INT pendant le retour arrière : consigne d'intervention manuelle" bash -c '
 
 t "contrat 0.4.1 : cmd_post_upgrade présent" grep -q '^cmd_post_upgrade()' install.sh
 t "contrat 0.4.1 : sous-commande post-upgrade" grep -q '^    post-upgrade) cmd_post_upgrade' install.sh
+t "contrat de bilan : cmd_health_check présent" grep -q '^cmd_health_check()' install.sh
+t "contrat de bilan : sous-commande health-check" grep -q '^    health-check) cmd_health_check' install.sh
 t "contrat de passage de main : cmd_apply_upgrade présent" grep -q '^cmd_apply_upgrade()' install.sh
 # shellcheck disable=SC2016
 t "apply-upgrade refusé hors copie" bash -c 'out=$(env -u STALMAIL_SELF_COPY bash ./install.sh apply-upgrade 1.0.0 2.0.0 2>&1); [[ $? != 0 && $out == *"usage interne"* ]]'
+# Arrêt obligatoire sans étiquette : refus avant toute sauvegarde ni application
+# shellcheck disable=SC2016
+t "arrêt obligatoire introuvable : refusé sans rien appliquer" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD STALMAIL_SELF_COPY=$(mktemp); flag=$(mktemp -u)
+  load_env() { STALMAIL_VERSION=1.0.0; }; confirm() { :; }; changelog_between() { :; }; health_check() { :; }
+  git() { case $1 in rev-parse) [[ $* != *v1.5.0* ]] && echo abc ;; show) [[ $2 == *upgrade-stops ]] && echo 1.5.0 ;; esac; }
+  bash() { : >"$flag"; }; cmd_apply_upgrade() { : >"$flag"; }; do_backup() { : >"$flag"; }
+  out=$( ( cmd_upgrade 2.0.0 ) 2>&1 ); [[ $out == *"version obligatoire 1.5.0 introuvable"* && ! -e $flag ]]'
 # Échec d'une étape : l'orchestrateur refait le contrôle de santé et dit si l'installation répond
 # shellcheck disable=SC2016
 t "échec d'étape : santé refaite, installation non saine signalée" bash -c '
