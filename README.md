@@ -36,9 +36,9 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 | `./install.sh mta-sts enforce` | MTA-STS en mode strict, après observation des rapports TLS-RPT (`testing` pour revenir) |
 | `./install.sh backup` | Arrêt de Stalwart quelques secondes, archive `backups/<date>.tar.gz` (données, configuration, `.env`) |
 | `docker compose logs stalwart` | Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC |
-| `./install.sh upgrade <version>` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec |
+| `./install.sh upgrade <version>` ou `upgrade latest` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec. Les versions intermédiaires obligatoires sont passées automatiquement, avec une seule confirmation ; en cas d'échec, l'installation s'arrête sur la dernière version saine |
 
-`upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`.
+`upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`. Depuis une version antérieure à 0.4.2, tapez d'abord une fois `./install.sh upgrade 0.4.2`.
 
 ### Sauvegardes hors du serveur
 

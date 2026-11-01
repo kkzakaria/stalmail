@@ -5,6 +5,18 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-01
+
+### Ajouté
+- `./install.sh upgrade latest` : met à jour vers la dernière version publiée.
+- Mises à jour enchaînées : les versions intermédiaires obligatoires sont passées automatiquement, avec une seule confirmation pour tout le chemin. En cas d'échec, l'installation reste sur la dernière version saine. Une version obligatoire introuvable est refusée avant tout changement.
+
+### Modifié
+- `./install.sh upgrade` : chaque version s'applique avec son propre `install.sh` dès le début de la mise à jour.
+
+### Migration
+- Tapez `./install.sh upgrade 0.4.2` (et non `latest`, que les versions antérieures ne connaissent pas). Ensuite, `./install.sh upgrade latest` suffit toujours.
+
 ## [0.4.1] - 2026-11-01
 
 ### Modifié
