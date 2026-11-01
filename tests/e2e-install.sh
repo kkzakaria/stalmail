@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test de bout en bout d'install.sh en mode localhost, dans une copie du dépôt.
 # shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
-# Construit puis supprime des images locales stalmail-web:90.0.x (portée : toute la machine).
+# Construit puis supprime des images locales stalmail-web:90.0.x à 93.0.x (portée : toute la machine).
 # Détruit le projet compose « stalmail-e2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
 # Ne pas lancer depuis un worktree git : `cp -a` copie le fichier .git, les tags/branches créés ici atterriraient dans le dépôt partagé.
 set -euo pipefail
@@ -15,7 +15,7 @@ CRON_DIR=$(mktemp -d)
 printf '#!/usr/bin/env bash\nf=%s/crontab.txt\nif [[ ${1:-} == -l ]]; then cat "$f" 2>/dev/null || { echo "no crontab for test" >&2; exit 1; }; else cat >"$f"; fi\n' "$CRON_DIR" >"$CRON_DIR/crontab"
 chmod +x "$CRON_DIR/crontab"
 export STALMAIL_CRONTAB=$CRON_DIR/crontab
-cleanup() { docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null 2>&1 || true; (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR" "$CRON_DIR"; docker rm -f stalmail-e2e-probe >/dev/null 2>&1 || true; }
+cleanup() { docker rm -f "$COMPOSE_PROJECT_NAME-dns" >/dev/null 2>&1 || true; (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true; docker rmi stalmail-web:90.0.1 stalmail-web:90.0.2 stalmail-web:90.0.3 stalmail-web:91.0.1 stalmail-web:91.0.2 stalmail-web:92.0.1 stalmail-web:92.0.2 stalmail-web:93.0.1 >/dev/null 2>&1 || true; rm -rf "$W" "$TMPDIR" "$CRON_DIR"; docker rm -f stalmail-e2e-probe >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 cp -a "$ROOT/." "$W/"
@@ -26,6 +26,7 @@ rm -rf .env .bootstrap-response.json backups
 # Installation initiale sur le correctif précédent de Stalwart : l'upgrade vers v90.0.1 change réellement d'image.
 STALWART_PIN=$(grep -oE 'stalwartlabs/stalwart:v[^ ]+' docker-compose.yml | head -n 1)
 sed -i -E 's#stalwartlabs/stalwart:v[0-9.]+@sha256:[0-9a-f]{64}#stalwartlabs/stalwart:v0.16.26@sha256:254ce5d7f3dbe4bb628ce2c7912e664ecb1c3466db79907f4a44d9a00117776b#' docker-compose.yml
+: >upgrade-stops # arrêts livrés sans étiquette ici (tags supprimés) : chaque test fixe les siens par TAG_STOPS
 git add -A
 git -c user.name=e2e -c user.email=e2e@example.test commit -qm "e2e : instantané" --allow-empty
 docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1 || true
@@ -359,6 +360,7 @@ t "pré-contrôle : aucune sauvegarde créée" test "$(nb_archives)" = "$before"
 t "pré-contrôle : pile toujours saine" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 
 # make_tag VERSION [expressions sed sur docker-compose.yml] : commit + tag v<VERSION> depuis HEAD, puis retour à HEAD
+# TAG_INSTALL_SED : expression sed sur install.sh ; TAG_STOPS : versions obligatoires (séparées par des espaces) de upgrade-stops
 make_tag() {
   local v=$1 head; shift
   head=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
@@ -367,6 +369,7 @@ make_tag() {
   sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [$v] - 2026-10-02\n### Migration\n- Test e2e./" CHANGELOG.md
   if (($#)); then sed -i -E "$@" docker-compose.yml; fi
   if [[ -n ${TAG_INSTALL_SED:-} ]]; then sed -i -E "$TAG_INSTALL_SED" install.sh; fi
+  if [[ -n ${TAG_STOPS:-} ]]; then tr ' ' '\n' <<<"$TAG_STOPS" >upgrade-stops; fi
   git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : $v"
   git -c tag.gpgSign=false tag "v$v"
   git checkout -q "$head"
@@ -435,6 +438,42 @@ t "rollback : sauvegarde créée" test "$(nb_archives)" -gt "$before"
 t "rollback : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
 t "rollback : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 t "upgrade : saut de 2 mineures Stalwart refusé" bash -c 'source ./install.sh; ! stalwart_upgrade_allowed v0.16.24 v0.18.0'
+
+# --- enchaînement : latest passe par l'arrêt obligatoire ---
+make_tag 91.0.1
+TAG_STOPS=91.0.1 make_tag 91.0.2
+before=$(nb_archives)
+run out-chain.txt ./install.sh upgrade latest
+t "enchaînement : étapes annoncées" grep -q "Étapes : 91.0.1 → 91.0.2" out-chain.txt
+t "enchaînement : arrêt appliqué" grep -q "Mise à jour vers 91.0.1 terminée" out-chain.txt
+t "enchaînement : version finale" test "$(envv STALMAIL_VERSION)" = 91.0.2
+t "enchaînement : une sauvegarde par étape" test "$(nb_archives)" = "$((before + 2))"
+t "enchaînement : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+run out-latest2.txt ./install.sh upgrade latest
+t "latest : déjà à jour" grep -q "déjà à jour (91.0.2)" out-latest2.txt
+t "latest : aucune sauvegarde de plus" test "$(nb_archives)" = "$((before + 2))"
+cur=91.0.2
+
+# --- enchaînement : échec de la 2ᵉ étape → arrêt sain sur la 1ʳᵉ ---
+git checkout -q -B e2e-main
+make_tag 92.0.1
+TAG_STOPS=92.0.1 make_tag 92.0.2 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
+if ./install.sh upgrade 92.0.2 >out-chain-ko.txt 2>&1; then rc=0; else rc=$?; fi
+t "enchaînement en échec : signalé" test "$rc" != 0
+t "enchaînement en échec : arrêt annoncé" grep -q "mise à jour arrêtée en 92.0.1 (installation saine)" out-chain-ko.txt
+t "enchaînement en échec : version 92.0.1 conservée" test "$(envv STALMAIL_VERSION)" = 92.0.1
+t "enchaînement en échec : HEAD sur v92.0.1" test "$(git rev-parse HEAD)" = "$(git rev-parse 'v92.0.1^{commit}')"
+t "enchaînement en échec : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+git checkout -q -B e2e-main
+cur=92.0.1
+
+# --- étape sans cmd_apply_upgrade (version < 0.4.2) : appliquée par l'orchestrateur ---
+TAG_INSTALL_SED='s/^cmd_apply_upgrade\(\)/cmd_ancien_apply()/' make_tag 93.0.1
+run out-old-target.txt ./install.sh upgrade 93.0.1
+t "cible ancienne : appliquée" test "$(envv STALMAIL_VERSION)" = 93.0.1
+t "cible ancienne : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+git checkout -q -B e2e-main
+cur=93.0.1
 
 # --- restauration réelle (le rollback ci-dessus n'atteint pas les données) ---
 acct_count() { echo '[["x:Account/query",{"filter":{"name":"'"$1"'"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length'; }

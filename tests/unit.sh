@@ -318,7 +318,7 @@ t "INT pendant la sauvegarde de upgrade : retour au commit précédent" bash -c 
   stalwart_upgrade_allowed() { :; }; changelog_between() { :; }
   health_check() { :; }; confirm() { :; }; wait_http() { :; }
   compose() { echo "compose $*" >>"$calls"; }
-  ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_upgrade 2.0.0 ) >/dev/null 2>&1
+  ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_apply_upgrade 1.0.0 2.0.0 ) >/dev/null 2>&1
   tail -n 1 "$calls" | grep -q "^git checkout -q main$"'
 
 # Second Ctrl-C pendant le retour arrière : consigne d'intervention manuelle avec l'archive
@@ -330,6 +330,22 @@ t "INT pendant le retour arrière : consigne d'intervention manuelle" bash -c '
   restore_backup() { kill -INT "$BASHPID"; sleep 1; }
   out=$( ( rollback_upgrade ) 2>&1 )
   [[ $out == *"intervention manuelle"* && $out == *backups/x.tar.gz* ]]'
+
+t "contrat 0.4.1 : cmd_post_upgrade présent" grep -q '^cmd_post_upgrade()' install.sh
+t "contrat 0.4.1 : sous-commande post-upgrade" grep -q '^    post-upgrade) cmd_post_upgrade' install.sh
+t "contrat de passage de main : cmd_apply_upgrade présent" grep -q '^cmd_apply_upgrade()' install.sh
+# shellcheck disable=SC2016
+t "apply-upgrade refusé hors copie" bash -c 'out=$(env -u STALMAIL_SELF_COPY bash ./install.sh apply-upgrade 1.0.0 2.0.0 2>&1); [[ $? != 0 && $out == *"usage interne"* ]]'
+# Échec d'une étape : l'orchestrateur refait le contrôle de santé et dit si l'installation répond
+# shellcheck disable=SC2016
+t "échec d'étape : santé refaite, installation non saine signalée" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD STALMAIL_SELF_COPY=$(mktemp)
+  n=0; load_env() { STALMAIL_VERSION=1.0.0; }; confirm() { :; }; changelog_between() { :; }
+  health_check() { n=$((n + 1)); ((n == 1)); }
+  git() { case $1 in rev-parse) echo abc ;; tag) echo v2.0.0 ;; show) [[ $2 == *install.sh ]] && echo "cmd_apply_upgrade() { :; }" ;; esac; }
+  bash() { return 1; }
+  out=$( ( cmd_upgrade 2.0.0 ) 2>&1 ); [[ $out == *"arrêtée en 1.0.0 : l'"'"'installation ne répond pas"* ]]'
 
 # make_netrc refuse un identifiant contenant un espace (le format netrc le couperait)
 # shellcheck disable=SC2016
