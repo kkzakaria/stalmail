@@ -119,7 +119,7 @@ upgrade_path() {
   if version_lt "$2" "$1"; then
     while read -r s; do
       if version_lt "$s" "$1" && version_lt "$2" "$s"; then printf '%s\n' "$s"; fi
-    done < <(grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV || true)
+    done < <(tr -d ' \t\r' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV || true)
   fi
   printf '%s\n' "$2"
 }
@@ -1325,7 +1325,7 @@ cmd_upgrade() {
   else
     git fetch --tags --quiet 2>/dev/null || warn "git fetch impossible : utilisation des versions locales"
     if [[ $want == latest ]]; then
-      target=$(git tag -l | latest_version) || die "version inconnue : latest"
+      target=$(git tag -l | latest_version) || die "aucune version publiée trouvée : vérifiez l'accès au dépôt (git fetch --tags)"
       if ! version_lt "$target" "$cur"; then info "stalmail est déjà à jour ($cur)"; return 0; fi
     else
       target=$want
@@ -1359,7 +1359,10 @@ cmd_upgrade() {
     set -e
     if ((rc != 0)); then
       # Santé jugée par le install.sh de la version atteinte : la sienne peut différer (Stalwart 1.0…).
-      if [[ $cur == "$start" ]]; then ref=HEAD; else ref="v$cur"; fi
+      # Au départ, l'étape 1 a pu échouer sans rollback : HEAD serait alors déjà la cible, d'où l'étiquette de la version de départ.
+      if [[ $cur != "$start" ]] || git rev-parse -q --verify "refs/tags/v$cur" >/dev/null; then ref="v$cur"; else ref=HEAD; fi
+      copy=$(mktemp) # le fils a supprimé la copie de l'étape : copie neuve pour le bilan
+      TMPFILES+=("$copy")
       git show "$ref:install.sh" >"$copy" 2>/dev/null || : >"$copy"
       if grep -q '^cmd_health_check()' "$copy"; then
         STALMAIL_DIR=$STALMAIL_DIR bash "$copy" health-check
@@ -1380,6 +1383,12 @@ cmd_health_check() {
 }
 
 # Une étape de mise à jour de $1 vers $2 (sans confirmation : l'orchestrateur cmd_upgrade l'a demandée).
+# Contrat inter-versions (ne jamais renommer) : cmd_upgrade d'une autre version appelle ces sous-commandes.
+#  - post-upgrade : appelée par la 0.4.1 si « ^cmd_post_upgrade() » existe ;
+#  - apply-upgrade CUR STEP : détectée par « ^cmd_apply_upgrade() », lancée depuis une copie temporaire avec
+#    STALMAIL_SELF_COPY et STALMAIL_DIR exportés ; code 0 = étape appliquée et saine, sinon message déjà affiché
+#    et état non présumé ;
+#  - health-check : détectée par « ^cmd_health_check() ».
 cmd_apply_upgrade() {
   local cur=$1 target=$2 ref prev prev_ref archive
   load_env
