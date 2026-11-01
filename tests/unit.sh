@@ -393,7 +393,8 @@ t "verify_release_tag : clé de confiance seulement" bash -c '
   ssh-keygen -q -t ed25519 -N "" -f k1; ssh-keygen -q -t ed25519 -N "" -f k2
   echo "t@t $(cut -d" " -f1,2 k1.pub)" >release-signers; g add release-signers; g commit -qm a
   g -c user.signingkey="$PWD/k1" tag -s -m ok v1; g -c user.signingkey="$PWD/k2" tag -s -m autre v2; g -c tag.gpgSign=false tag v3
-  verify_release_tag HEAD v1 && ! verify_release_tag HEAD v2 && ! verify_release_tag HEAD v3'
+  git update-ref refs/tags/v9 "$(git rev-parse v1)" # étiquette v1 signée, republiée sous un autre nom
+  verify_release_tag HEAD v1 && ! verify_release_tag HEAD v2 && ! verify_release_tag HEAD v3 && ! verify_release_tag HEAD v9'
 # Contrôle de santé de départ fait par l'orchestrateur : la première étape ne le refait pas
 # shellcheck disable=SC2016
 t "apply-upgrade : santé de départ non refaite si déjà contrôlée" bash -c '

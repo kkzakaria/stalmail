@@ -1313,12 +1313,14 @@ stalwart_guard() {
 }
 
 # Étiquette $2 signée par une clé du release-signers de la version $1 : chaque version désigne les clés de la suivante.
+# Le nom inscrit dans l'objet signé doit être $2 : une ancienne étiquette signée republiée sous un autre nom est refusée.
 verify_release_tag() {
   local signers
   signers=$(mktemp)
   TMPFILES+=("$signers")
   git show "$1:release-signers" >"$signers" 2>/dev/null || return 1
-  git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$2" >/dev/null 2>&1
+  git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$2" >/dev/null 2>&1 \
+    && [[ $(git for-each-ref --format='%(tag)' "refs/tags/$2") == "$2" ]]
 }
 
 # Mise à jour vers $1 (X.Y.Z ou latest) en passant par les versions obligatoires (upgrade-stops de la cible).
