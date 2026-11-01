@@ -767,14 +767,20 @@ dns_wait() {
   return 3
 }
 
-# Clés actives sans échéance → rotation dans 90 jours. Jamais « maintenant » : le gabarit de sélecteur est daté au jour,
+# Clés actives sans échéance (Stalwart < v0.16.25) → rotation dans 90 jours. Jamais « maintenant » : le gabarit de sélecteur est daté au jour,
 # une rotation le jour de création réutiliserait le même nom et Stalwart effacerait ensuite le TXT de la clé active.
 dkim_adopt() {
   local did=$1 ids when resp
   resp=$(jq -cn '[["x:DkimSignature/get", {ids: null, properties: ["domainId", "stage", "nextTransitionAt"]}, "g"]]' | stalwart_api) || return 1
   ids=$(jq -c --arg d "$did" '[.methodResponses[0][1].list[]
     | select(.domainId == $d and .stage == "active" and .nextTransitionAt == null) | .id]' <<<"$resp")
-  [[ $ids != '[]' ]] || return 0
+  if [[ $ids == '[]' ]]; then
+    # Depuis Stalwart v0.16.25, passer en DNS automatique programme lui-même la rotation : on l'annonce seulement.
+    when=$(jq -r --arg d "$did" '[.methodResponses[0][1].list[] | select(.domainId == $d and .stage == "active")
+      | .nextTransitionAt // empty] | min // empty' <<<"$resp")
+    [[ -z $when ]] || info "Rotation DKIM : prochaine le ${when%%T*} (puis tous les 90 jours, par Stalwart)"
+    return 0
+  fi
   when=$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)
   resp=$(jq -cn --argjson ids "$ids" --arg w "$when" --arg d "$did" '
       [["x:DkimSignature/set", {update: ($ids | map({(.): {nextTransitionAt: $w}}) | add)}, "u"],
@@ -1271,7 +1277,7 @@ cmd_post_upgrade() {
 
 post_upgrade_target() {
   # Contrat entre versions : une version cible antérieure à 0.4.1 n'a pas post-upgrade, ce script s'en charge.
-  if grep -q '^    post-upgrade) cmd_post_upgrade' install.sh; then
+  if grep -q '^cmd_post_upgrade()' install.sh; then
     STALMAIL_DIR=$STALMAIL_DIR bash install.sh post-upgrade
   else
     cmd_post_upgrade
