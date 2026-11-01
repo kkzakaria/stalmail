@@ -1,0 +1,3 @@
+# Clés autorisées à signer les versions de stalmail (format allowed_signers de ssh-keygen).
+# upgrade n'exécute une version que signée par une clé de ce fichier, lu dans la version qui la précède.
+kkzakaria@outlook.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHoFMmhcsgjk8D+/jag/sMJs9ib8xaX313TLUyJeA9+T
