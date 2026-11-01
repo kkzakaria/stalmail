@@ -1388,7 +1388,9 @@ cmd_health_check() {
 #  - apply-upgrade CUR STEP : détectée par « ^cmd_apply_upgrade() », lancée depuis une copie temporaire avec
 #    STALMAIL_SELF_COPY et STALMAIL_DIR exportés ; code 0 = étape appliquée et saine, sinon message déjà affiché
 #    et état non présumé ;
-#  - health-check : détectée par « ^cmd_health_check() ».
+#  - health-check : détectée par « ^cmd_health_check() » sur le install.sh de la version atteinte après l'échec
+#    d'une étape, lancée depuis une copie temporaire avec STALMAIL_DIR exporté ; code 0 = installation saine,
+#    sinon installation qui ne répond pas. Absente (version < 0.4.2) : l'orchestrateur fait son propre contrôle.
 cmd_apply_upgrade() {
   local cur=$1 target=$2 ref prev prev_ref archive
   load_env
