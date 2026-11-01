@@ -23,6 +23,9 @@ cd "$W"
 git tag -l | xargs -r git tag -d >/dev/null # pas de collision avec des tags hérités
 git checkout -q -B e2e-main # branche nommée : le rollback doit la restaurer (détaché → détaché serait vide de sens)
 rm -rf .env .bootstrap-response.json backups
+# Installation initiale sur le correctif précédent de Stalwart : l'upgrade vers v90.0.1 change réellement d'image.
+STALWART_PIN=$(grep -oE 'stalwartlabs/stalwart:v[^ ]+' docker-compose.yml | head -n 1)
+sed -i -E 's#stalwartlabs/stalwart:v[0-9.]+@sha256:[0-9a-f]{64}#stalwartlabs/stalwart:v0.16.26@sha256:254ce5d7f3dbe4bb628ce2c7912e664ecb1c3466db79907f4a44d9a00117776b#' docker-compose.yml
 git add -A
 git -c user.name=e2e -c user.email=e2e@example.test commit -qm "e2e : instantané" --allow-empty
 docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1 || true
@@ -363,6 +366,7 @@ make_tag() {
   echo "$v" >VERSION
   sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [$v] - 2026-10-02\n### Migration\n- Test e2e./" CHANGELOG.md
   if (($#)); then sed -i -E "$@" docker-compose.yml; fi
+  if [[ -n ${TAG_INSTALL_SED:-} ]]; then sed -i -E "$TAG_INSTALL_SED" install.sh; fi
   git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : $v"
   git -c tag.gpgSign=false tag "v$v"
   git checkout -q "$head"
@@ -370,7 +374,11 @@ make_tag() {
 webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalmail-web)"; }
 
 # --- upgrade réel réussi (version différente : l'image du webmail porte la version cible) ---
-make_tag 90.0.1
+# Version cible : Stalwart épinglé par le dépôt, et un install.sh dont post-upgrade laisse une trace.
+TAG_INSTALL_SED="s#^cmd_post_upgrade\\(\\) \\{#&\\n  touch '$CRON_DIR/post-upgrade-cible'#" \
+  make_tag 90.0.1 -e "s#stalwartlabs/stalwart:v[^ ]+#$STALWART_PIN#"
+stalwart_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalwart)"; }
+t "upgrade réel : départ sur Stalwart v0.16.26" bash -c '[[ $1 == stalwartlabs/stalwart:v0.16.26@* ]]' _ "$(stalwart_image)"
 before=$(nb_archives)
 if env STALMAIL_VERSION=9.9.9 ./install.sh upgrade 90.0.1 >out-upgrade-ok.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-ok.txt; fi
 t "upgrade réel : réussi" test "$rc" = 0
@@ -378,6 +386,8 @@ t "upgrade réel : annoncé" grep -q "Mise à jour vers 90.0.1 terminée" out-up
 t "upgrade réel : STALMAIL_VERSION=90.0.1" test "$(envv STALMAIL_VERSION)" = 90.0.1
 t "upgrade réel : HEAD sur v90.0.1" test "$(git rev-parse HEAD)" = "$(git rev-parse 'v90.0.1^{commit}')"
 t "upgrade réel : webmail en stalmail-web:90.0.1" test "$(webmail_image)" = stalmail-web:90.0.1
+t "upgrade réel : Stalwart passé à l'image épinglée" test "$(stalwart_image)" = "$STALWART_PIN"
+t "upgrade réel : réglages appliqués par le install.sh de la version cible" test -e "$CRON_DIR/post-upgrade-cible"
 t "upgrade réel : sauvegarde créée" test "$(nb_archives)" -gt "$before"
 t "upgrade réel : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
 t "upgrade réel : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
@@ -398,7 +408,7 @@ t "upgrade sans listener : relais rétabli" bash -c 'grep -qi "^location: /jmap/
 # --- upgrade vers une image introuvable : échec au pull, avant toute sauvegarde ni modification ---
 prev=$(git rev-parse HEAD)
 before=$(nb_archives)
-make_tag 90.0.2 -e 's#(stalwartlabs/stalwart:v0\.16\.24)@sha256:[0-9a-f]{64}#\1@sha256:0000000000000000000000000000000000000000000000000000000000000000#'
+make_tag 90.0.2 -e 's#(stalwartlabs/stalwart:v[0-9.]+)@sha256:[0-9a-f]{64}#\1@sha256:0000000000000000000000000000000000000000000000000000000000000000#'
 if ./install.sh upgrade 90.0.2 >out-rollback.txt 2>&1; then rc=0; else rc=$?; fi
 t "pull en échec : upgrade signalé en échec" test "$rc" != 0
 t "pull en échec : annoncé, rien modifié" grep -q "images impossible : mise à jour annulée" out-rollback.txt

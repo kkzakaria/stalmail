@@ -1,0 +1,33 @@
+# Veille des dépendances : une PR groupée par écosystème et par semaine.
+# Image Stalwart : la PR sert d'alerte ; la mise à jour se publie comme une version de stalmail
+# (VERSION, CHANGELOG) et scripts/check-stalwart-pin.sh vérifie en CI que l'empreinte suit l'étiquette.
+version: 2
+updates:
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns: ["*"]

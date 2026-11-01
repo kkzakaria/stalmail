@@ -83,6 +83,10 @@ t "upgrade Stalwart même mineure autorisé" stalwart_upgrade_allowed v0.16.24 v
 t "upgrade Stalwart +1 mineure autorisé" stalwart_upgrade_allowed v0.16.24 v0.17.0
 t "upgrade Stalwart +2 mineures refusé" eq "$(stalwart_upgrade_allowed v0.16.24 v0.18.0; echo $?)" "1"
 t "retour arrière de mineure refusé" eq "$(stalwart_upgrade_allowed v0.16.24 v0.15.9; echo $?)" "1"
+t "retour arrière de correctif refusé" eq "$(stalwart_upgrade_allowed v0.16.27 v0.16.24; echo $?)" "1"
+t "même version autorisée" stalwart_upgrade_allowed v0.16.27 v0.16.27
+t "correctif 0.16.9 → 0.16.10 autorisé (ordre numérique)" stalwart_upgrade_allowed v0.16.9 v0.16.10
+t "changement de majeure refusé" eq "$(stalwart_upgrade_allowed v0.16.27 v1.0.1; echo $?)" "1"
 
 cl=$(mktemp)
 cat >"$cl" <<'MD'
@@ -248,6 +252,10 @@ rm -rf "$bd"
 # Refus d'un retour arrière de version mineure de Stalwart
 t "refus : retour à une mineure antérieure" eq "$(upgrade_refusal_msg v0.16.24 v0.15.9)" \
   "retour de Stalwart v0.16.24 à v0.15.9 non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)"
+t "refus : retour à un correctif antérieur" eq "$(upgrade_refusal_msg v0.16.27 v0.16.24)" \
+  "retour de Stalwart v0.16.27 à v0.16.24 non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)"
+t "refus : changement de majeure" eq "$(upgrade_refusal_msg v0.16.27 v1.0.1)" \
+  "Stalwart v0.16.27 → v1.0.1 change de version majeure : ./install.sh upgrade ne s'en charge pas, suivez la migration décrite dans le CHANGELOG de la version cible"
 
 # shellcheck disable=SC2016
 # STALMAIL_VERSION exportée par l'opérateur : ignorée

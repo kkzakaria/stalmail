@@ -24,6 +24,8 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq shellcheck jq
       - name: ShellCheck
         run: shellcheck install.sh tests/*.sh scripts/*.sh
+      - name: Empreinte de l'image Stalwart
+        run: bash scripts/check-stalwart-pin.sh
       - name: Tests unitaires
         run: bash tests/unit.sh
       - name: Pile compose

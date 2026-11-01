@@ -5,6 +5,16 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-01
+
+### Modifié
+- Stalwart v0.16.27 (depuis v0.16.24). Corrections notables : le journal interne de RocksDB (`LOG`) ne grossit plus sans limite ; IMAP répond correctement à un mot de passe d'application erroné au lieu de laisser le client attendre ; quota global de la file d'envoi appliqué ; filtre antispam (Pyzor, listes DNSBL). Notes complètes : [v0.16.25](https://github.com/stalwartlabs/stalwart/releases/tag/v0.16.25), [v0.16.26](https://github.com/stalwartlabs/stalwart/releases/tag/v0.16.26), [v0.16.27](https://github.com/stalwartlabs/stalwart/releases/tag/v0.16.27). C'est aussi la version de départ obligatoire de la future migration vers Stalwart 1.0.
+- `./install.sh upgrade` : les réglages de Stalwart sont désormais appliqués par le `install.sh` de la version installée, et non plus par celui de la version de départ. À partir des mises à jour depuis 0.4.1, plus besoin de relancer `./install.sh` après `upgrade`.
+- `./install.sh upgrade` refuse aussi un retour à un correctif antérieur de Stalwart (par exemple v0.16.27 → v0.16.24) et un changement de version majeure, qui demandera une migration dédiée.
+
+### Migration
+- Rien à faire. Stalwart redémarre deux fois (sauvegarde, puis mise à jour) : quelques dizaines de secondes de coupure ; les serveurs expéditeurs réessaient, aucun courrier entrant n'est perdu.
+
 ## [0.4.0] - 2026-10-30
 
 ### Ajouté
