@@ -18,7 +18,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - `./install.sh upgrade` refuse une version qui n'est pas de la forme `X.Y.Z` ou `latest`.
 
 ### Migration
-- Tapez `./install.sh upgrade 0.4.2` (et non `latest`, que les versions antérieures ne connaissent pas). Ensuite, `./install.sh upgrade latest` suffit toujours.
+- Tapez `./install.sh upgrade 0.4.2` (et non `latest`, que les versions antérieures ne connaissent pas). Ensuite, `./install.sh upgrade latest` suffit toujours. L'ancien script ne vérifie pas la signature de la 0.4.2 ; les versions suivantes sont vérifiées.
 
 ## [0.4.1] - 2026-11-01
 

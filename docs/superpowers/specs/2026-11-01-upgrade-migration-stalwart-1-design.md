@@ -89,6 +89,7 @@ Anti-objectifs (échec même si « ça marche ») :
 - La commande calcule le chemin de la version installée à la cible, en passant par chaque **version
   obligatoire** (une version qu'on ne peut pas sauter, désignée par nous au moment de la publication).
 - Avant de commencer : notes de version de **toutes** les étapes, puis **une seule confirmation**.
+- Avant cette confirmation, chaque étape est **contrôlée par sa propre version** (version de Stalwart admise, prérequis qui lui sont propres) : un refus arrive avant le « oui », jamais après. Ce contrôle exécute le script de l'étape, d'où la vérification de signature qui le précède (§4.6).
 - Chaque étape : contrôle de santé, sauvegarde, application, contrôle de santé.
 - Échec d'une étape : arrêt sur la **dernière version qui marchait**, saine, avec un message qui dit quoi faire.
   Les étapes déjà passées restent acquises.
@@ -101,6 +102,17 @@ Anti-objectifs (échec même si « ça marche ») :
 - Elle s'installe comme une mise à jour ordinaire (Stalwart reste en 0.16.27) ; elle est **obligatoire** sur le
   chemin vers 1.0.0.
 - Elle apporte aussi l'enchaînement (§4.2) et `latest`.
+
+### 4.6 Versions signées
+
+Ajout du 2026-11-01, à la relecture de la PR #39 (issue #40).
+- `upgrade` n'exécute le script d'une version que si son étiquette est **signée** par une clé listée dans le fichier
+  `release-signers` de la **version qui la précède** (au départ : la version installée). Le nom inscrit dans
+  l'étiquette signée doit être celui de la version. Sinon : refus avant tout changement.
+- La confiance ne vient jamais de la version vérifiée elle-même. Changer de clé = publier une version signée par
+  l'ancienne clé dont le fichier liste la nouvelle.
+- Il faut `ssh-keygen` et git 2.34 ou plus ; sinon, message explicite (pas « non signée »).
+- Limite assumée : la 0.4.2 elle-même est installée par le script 0.4.1, qui ne vérifie pas. La note de version le dit.
 
 ### 4.4 stalmail 1.0.0 : migration de Stalwart
 
@@ -149,3 +161,5 @@ Anti-objectifs (échec même si « ça marche ») :
   perdu » et « jamais entre deux versions ».
 - Archives de sauvegarde jamais supprimées ; seuls les anciens volumes le sont (§4.5).
 - Les versions obligatoires sont désignées par nous dans le dépôt, invisibles pour l'utilisateur.
+- Contrôle de chaque étape par sa propre version avant la confirmation, et vérification des signatures (§4.2, §4.6).
+- `upgrade` n'accepte que `X.Y.Z` ou `latest` (les pré-versions sont mal ordonnées).

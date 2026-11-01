@@ -374,7 +374,7 @@ make_tag() {
   if [[ -n ${TAG_INSTALL_SED:-} ]]; then sed -i -E "$TAG_INSTALL_SED" install.sh; fi
   if [[ -n ${TAG_STOPS:-} ]]; then tr ' ' '\n' <<<"$TAG_STOPS" >upgrade-stops; fi
   git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : $v"
-  git -c gpg.format=ssh -c user.signingkey="$TMPDIR/e2e-signing-key" tag -s -m "v$v" "v$v"
+  git -c user.name=e2e -c user.email=e2e@example.test -c gpg.format=ssh -c user.signingkey="$TMPDIR/e2e-signing-key" tag -s -m "v$v" "v$v"
   git checkout -q "$head"
 }
 webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalmail-web)"; }

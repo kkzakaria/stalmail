@@ -1316,11 +1316,18 @@ stalwart_guard() {
 # Le nom inscrit dans l'objet signé doit être $2 : une ancienne étiquette signée republiée sous un autre nom est refusée.
 verify_release_tag() {
   local signers
+  signature_tools_ok
   signers=$(mktemp)
   TMPFILES+=("$signers")
   git show "$1:release-signers" >"$signers" 2>/dev/null || return 1
   git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$2" >/dev/null 2>&1 \
     && [[ $(git for-each-ref --format='%(tag)' "refs/tags/$2") == "$2" ]]
+}
+
+# Outils de vérification des signatures (ssh-keygen, git ≥ 2.34) : sans eux, une version signée passerait pour non signée.
+signature_tools_ok() {
+  command -v ssh-keygen >/dev/null || die "ssh-keygen introuvable : installez le paquet openssh-client (vérification de la signature des versions)"
+  ! version_lt 2.34.0 "$(git version | awk '{print $3}')" || die "git $(git version | awk '{print $3}') trop ancien : la vérification de la signature des versions demande git 2.34 ou plus"
 }
 
 # Mise à jour vers $1 (X.Y.Z ou latest) en passant par les versions obligatoires (upgrade-stops de la cible).

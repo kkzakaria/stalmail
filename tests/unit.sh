@@ -395,6 +395,16 @@ t "verify_release_tag : clé de confiance seulement" bash -c '
   g -c user.signingkey="$PWD/k1" tag -s -m ok v1; g -c user.signingkey="$PWD/k2" tag -s -m autre v2; g -c tag.gpgSign=false tag v3
   git update-ref refs/tags/v9 "$(git rev-parse v1)" # étiquette v1 signée, republiée sous un autre nom
   verify_release_tag HEAD v1 && ! verify_release_tag HEAD v2 && ! verify_release_tag HEAD v3 && ! verify_release_tag HEAD v9'
+# Outils de vérification absents ou trop anciens : message explicite, pas « non signée »
+# shellcheck disable=SC2016
+t "signatures : git trop ancien signalé" bash -c '
+  source ./install.sh; set +e; git() { echo "git version 2.30.2"; }
+  out=$( ( signature_tools_ok ) 2>&1 ); [[ $out == *"git 2.30.2 trop ancien"* ]]'
+# shellcheck disable=SC2016
+t "signatures : ssh-keygen absent signalé" bash -c '
+  source ./install.sh; set +e; empty=$(mktemp -d)
+  out=$( ( PATH=$empty; signature_tools_ok ) 2>&1 ); [[ $out == *"ssh-keygen introuvable"* ]]'
+t "signatures : outils présents acceptés" bash -c 'source ./install.sh; signature_tools_ok'
 # Contrôle de santé de départ fait par l'orchestrateur : la première étape ne le refait pas
 # shellcheck disable=SC2016
 t "apply-upgrade : santé de départ non refaite si déjà contrôlée" bash -c '
