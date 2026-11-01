@@ -87,6 +87,14 @@ t "retour arrière de correctif refusé" eq "$(stalwart_upgrade_allowed v0.16.27
 t "même version autorisée" stalwart_upgrade_allowed v0.16.27 v0.16.27
 t "correctif 0.16.9 → 0.16.10 autorisé (ordre numérique)" stalwart_upgrade_allowed v0.16.9 v0.16.10
 t "changement de majeure refusé" eq "$(stalwart_upgrade_allowed v0.16.27 v1.0.1; echo $?)" "1"
+t "latest : plus haute étiquette" eq "$(printf 'v0.3.6\nv0.4.10\nv0.4.2\nv0.4.2-rc1\nfoo\n' | latest_version)" "0.4.10"
+t "latest : aucune étiquette" eq "$(printf 'foo\n' | latest_version; echo $?)" "1"
+t "chemin : arrêt intermédiaire" eq "$(printf '0.4.2\n' | upgrade_path 0.4.0 1.0.0 | paste -sd' ')" "0.4.2 1.0.0"
+t "chemin : arrêts triés, hors bornes exclus" eq "$(printf '# c\n1.2.0\n\n0.4.2\n0.3.0\n' | upgrade_path 0.4.0 1.5.0 | paste -sd' ')" "0.4.2 1.2.0 1.5.0"
+t "chemin : cible = arrêt" eq "$(printf '0.4.2\n' | upgrade_path 0.4.1 0.4.2 | paste -sd' ')" "0.4.2"
+t "chemin : déjà au-delà de l'arrêt" eq "$(printf '0.4.2\n' | upgrade_path 0.4.2 1.0.0 | paste -sd' ')" "1.0.0"
+t "chemin : même version" eq "$(printf '0.4.2\n' | upgrade_path 0.4.2 0.4.2 | paste -sd' ')" "0.4.2"
+t "chemin : retour arrière direct" eq "$(printf '0.4.2\n' | upgrade_path 1.0.0 0.4.1 | paste -sd' ')" "0.4.1"
 
 cl=$(mktemp)
 cat >"$cl" <<'MD'

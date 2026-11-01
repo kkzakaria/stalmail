@@ -109,6 +109,21 @@ backup_path() {
 # Vrai si $2 est une version antérieure à $1 (v0.16.27 → v0.16.24 compris).
 version_lt() { [[ $1 != "$2" && $(printf '%s\n' "${1#v}" "${2#v}" | sort -V | head -n 1) == "${2#v}" ]]; }
 
+# Étiquettes git sur stdin → plus haute version X.Y.Z (sans « v ») ; code 1 s'il n'y en a pas.
+latest_version() { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1 | grep .; }
+
+# Contenu de upgrade-stops sur stdin → versions à traverser de $1 (courante) à $2 (cible), cible comprise.
+# Si la cible n'est pas au-dessus de la courante : la cible seule.
+upgrade_path() {
+  local s
+  if version_lt "$2" "$1"; then
+    while read -r s; do
+      if version_lt "$s" "$1" && version_lt "$2" "$s"; then printf '%s\n' "$s"; fi
+    done < <(grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV || true)
+  fi
+  printf '%s\n' "$2"
+}
+
 upgrade_refusal_msg() {
   local c t
   c=$(minor_of "$1"); t=$(minor_of "$2")
