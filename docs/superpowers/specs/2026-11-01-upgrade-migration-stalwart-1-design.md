@@ -78,6 +78,7 @@ Anti-objectifs (échec même si « ça marche ») :
 
 - `./install.sh upgrade <version>` : version **de stalmail**. `./install.sh upgrade latest` : la plus haute
   version publiée.
+- Une version explicite plus ancienne reste possible (retour arrière de stalmail, signé comme les autres), annoncée par un avertissement avant la confirmation ; le garde-fou de chaque version refuse ce qu'elle ne sait pas défaire (Stalwart).
 - Le README ne parle que de ces deux formes. Stalwart n'y apparaît pas comme une chose à gérer.
 - **Exception unique** (décision du 2026-11-01) : une installation en 0.4.1 ou plus ancienne ne comprend ni
   `latest` ni l'enchaînement (c'est son script qui démarre la mise à jour). Elle tape une fois

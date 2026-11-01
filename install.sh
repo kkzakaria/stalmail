@@ -1319,7 +1319,8 @@ verify_release_tag() {
   signature_tools_ok
   signers=$(mktemp)
   TMPFILES+=("$signers")
-  git show "$1:release-signers" >"$signers" 2>/dev/null || return 1
+  git show "$1:release-signers" >"$signers" 2>/dev/null \
+    || die "aucune clé de confiance (release-signers) dans la version installée ou précédente : impossible de vérifier la signature de $2"
   git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$2" >/dev/null 2>&1 \
     && [[ $(git for-each-ref --format='%(tag)' "refs/tags/$2") == "$2" ]]
 }
@@ -1358,6 +1359,7 @@ cmd_upgrade() {
     else
       target=$want
       git rev-parse -q --verify "refs/tags/v$target" >/dev/null || die "version inconnue : $target"
+      if version_lt "$cur" "$target"; then warn "retour à une version antérieure ($cur → $target)"; fi
     fi
     ref="v$target"
   fi

@@ -395,6 +395,11 @@ t "verify_release_tag : clé de confiance seulement" bash -c '
   g -c user.signingkey="$PWD/k1" tag -s -m ok v1; g -c user.signingkey="$PWD/k2" tag -s -m autre v2; g -c tag.gpgSign=false tag v3
   git update-ref refs/tags/v9 "$(git rev-parse v1)" # étiquette v1 signée, republiée sous un autre nom
   verify_release_tag HEAD v1 && ! verify_release_tag HEAD v2 && ! verify_release_tag HEAD v3 && ! verify_release_tag HEAD v9'
+# shellcheck disable=SC2016
+t "verify_release_tag : release-signers absent signalé" bash -c '
+  source ./install.sh; set +e; cd "$(mktemp -d)"; git init -q
+  git -c user.name=t -c user.email=t@t commit -q --allow-empty -m a
+  out=$( ( verify_release_tag HEAD v1 ) 2>&1 ); [[ $out == *"aucune clé de confiance (release-signers)"* ]]'
 # Outils de vérification absents ou trop anciens : message explicite, pas « non signée »
 # shellcheck disable=SC2016
 t "signatures : git trop ancien signalé" bash -c '
