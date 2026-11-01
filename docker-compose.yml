@@ -12,14 +12,14 @@ services:
   # Le traceur « Log » de Stalwart écrit dans /var/log/stalwart, absent de l'image : Docker crée le volume au nom
   # de root et Stalwart (uid 2000) ne pourrait pas y écrire. Même image que ALPINE dans install.sh.
   stalwart-logs-init:
-    image: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+    image: alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
     command: ["chown", "2000:2000", "/logs"]
     volumes:
       - stalwart-logs:/logs
     logging: *logging
 
   stalwart:
-    image: stalwartlabs/stalwart:v0.16.27@sha256:c429b311c93db5606598abc1c68225a85a6953183848ae01bee9c6a98885836c
+    image: stalwartlabs/stalwart:v1.0.1@sha256:b9da4df8b4efc06bc926dd6e990bdeb0ad7b9261a7c3893d74b0461a00bb389b
     restart: unless-stopped
     depends_on:
       stalwart-logs-init:
