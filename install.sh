@@ -1304,11 +1304,30 @@ rollback_upgrade() {
   die "mise à jour annulée, version $cur restaurée"
 }
 
+# Garde-fou Stalwart de la version $1 vers la version $2 (références git).
+stalwart_guard() {
+  local from to
+  from=$(git show "$1:docker-compose.yml" | stalwart_version_in)
+  to=$(git show "$2:docker-compose.yml" | stalwart_version_in)
+  stalwart_upgrade_allowed "$from" "$to" || die "$(upgrade_refusal_msg "$from" "$to")"
+}
+
+# Étiquette $2 signée par une clé du release-signers de la version $1 : chaque version désigne les clés de la suivante.
+verify_release_tag() {
+  local signers
+  signers=$(mktemp)
+  TMPFILES+=("$signers")
+  git show "$1:release-signers" >"$signers" 2>/dev/null || return 1
+  git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$2" >/dev/null 2>&1
+}
+
 # Mise à jour vers $1 (X.Y.Z ou latest) en passant par les versions obligatoires (upgrade-stops de la cible).
-# Chaque étape est appliquée par le install.sh de sa version (contrat de passage de main : apply-upgrade).
+# Chaque étape est contrôlée (check-upgrade) avant la confirmation, puis appliquée (apply-upgrade) par le install.sh de sa version.
 cmd_upgrade() {
-  local want=${1:-} target self cur start ref steps step copy rc
+  local want=${1:-} target self cur start ref prev steps step copy rc i checked=1
+  local -a copies=()
   [[ -n $want ]] || die "usage : $0 upgrade <version|latest>"
+  [[ $want == latest || $want =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version invalide : $want (attendu X.Y.Z ou latest)"
   # git checkout réécrit ce script : on s'exécute depuis une copie.
   if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
     self=$(mktemp)
@@ -1334,40 +1353,64 @@ cmd_upgrade() {
     ref="v$target"
   fi
   steps=$({ git show "$ref:upgrade-stops" 2>/dev/null || :; } | upgrade_path "$cur" "$target")
+  # Avant la confirmation : chaque étape publiée, signée par une clé de la version qui la précède (au départ : celle
+  # installée), et admise par son propre install.sh (garde-fou Stalwart, prérequis propres à sa version).
+  prev=HEAD
   for step in $steps; do
-    [[ $step == "$cur" ]] || git rev-parse -q --verify "refs/tags/v$step" >/dev/null \
-      || die "version obligatoire $step introuvable : vérifiez l'accès au dépôt (git fetch --tags)"
+    if [[ $step == "$cur" ]]; then
+      ref=HEAD
+    else
+      ref="v$step"
+      git rev-parse -q --verify "refs/tags/$ref" >/dev/null \
+        || die "version obligatoire $step introuvable : vérifiez l'accès au dépôt (git fetch --tags)"
+      verify_release_tag "$prev" "$ref" \
+        || die "la version $step n'est pas signée par une clé de confiance (release-signers) : mise à jour refusée"
+    fi
+    copy=$(mktemp)
+    TMPFILES+=("$copy")
+    git show "$ref:install.sh" >"$copy" || die "extraction de install.sh de la version $step impossible"
+    if grep -q '^cmd_check_upgrade()' "$copy"; then
+      STALMAIL_DIR=$STALMAIL_DIR bash "$copy" check-upgrade "$prev" "$ref" || exit 1 # refus déjà affiché
+    else
+      stalwart_guard "$prev" "$ref"
+    fi
+    copies+=("$copy")
+    prev=$ref
   done
   info "Notes de migration $cur → $target :"
   git show "$ref:CHANGELOG.md" 2>/dev/null | changelog_between /dev/stdin "$cur" "$target" || info "(pas de notes de migration)"
   if [[ $steps == *$'\n'* ]]; then info "Étapes : ${steps//$'\n'/ → }"; fi
   health_check || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   confirm "Poursuivre la mise à jour ?"
+  i=0
   for step in $steps; do
-    if [[ $step == "$cur" ]]; then ref=HEAD; else ref="v$step"; fi
-    copy=$(mktemp)
-    TMPFILES+=("$copy")
-    git show "$ref:install.sh" >"$copy" || die "extraction de install.sh de la version $step impossible"
+    copy=${copies[i]}
+    i=$((i + 1))
     set +e # code de l'étape recueilli, pas d'arrêt avant le bilan ci-dessous
+    # STALMAIL_HEALTH_CHECKED : contrôle de santé de départ déjà fait ci-dessus, la première étape ne le refait pas.
     if grep -q '^cmd_apply_upgrade()' "$copy"; then
-      STALMAIL_SELF_COPY=$copy STALMAIL_DIR=$STALMAIL_DIR bash "$copy" apply-upgrade "$cur" "$step"
+      STALMAIL_HEALTH_CHECKED=$checked STALMAIL_SELF_COPY=$copy STALMAIL_DIR=$STALMAIL_DIR bash "$copy" apply-upgrade "$cur" "$step"
     else
       # Version antérieure à 0.4.2, sans apply-upgrade : ce script applique l'étape (sous-shell : son die ne nous arrête pas).
-      (set -e; cmd_apply_upgrade "$cur" "$step")
+      (set -e; STALMAIL_HEALTH_CHECKED=$checked cmd_apply_upgrade "$cur" "$step")
     fi
     rc=$?
     set -e
+    checked=
     if ((rc != 0)); then
       # Santé jugée par le install.sh de la version atteinte : la sienne peut différer (Stalwart 1.0…).
-      # Au départ, l'étape 1 a pu échouer sans rollback : HEAD serait alors déjà la cible, d'où l'étiquette de la version de départ.
-      if [[ $cur != "$start" ]] || git rev-parse -q --verify "refs/tags/v$cur" >/dev/null; then ref="v$cur"; else ref=HEAD; fi
-      copy=$(mktemp) # le fils a supprimé la copie de l'étape : copie neuve pour le bilan
-      TMPFILES+=("$copy")
-      git show "$ref:install.sh" >"$copy" 2>/dev/null || : >"$copy"
-      if grep -q '^cmd_health_check()' "$copy"; then
-        STALMAIL_DIR=$STALMAIL_DIR bash "$copy" health-check
+      # La version de départ est ce script ; une version atteinte depuis a été vérifiée avant la confirmation.
+      if [[ $cur == "$start" ]]; then
+        cmd_health_check
       else
-        load_env; health_check
+        copy=$(mktemp) # le fils a supprimé la copie de l'étape : copie neuve pour le bilan
+        TMPFILES+=("$copy")
+        git show "v$cur:install.sh" >"$copy" 2>/dev/null || : >"$copy"
+        if grep -q '^cmd_health_check()' "$copy"; then
+          STALMAIL_DIR=$STALMAIL_DIR bash "$copy" health-check
+        else
+          cmd_health_check
+        fi
       fi && die "mise à jour arrêtée en $cur (installation saine) : corrigez le problème affiché ci-dessus puis relancez ./install.sh upgrade $want"
       die "mise à jour arrêtée en $cur : l'installation ne répond pas, voir le message ci-dessus (sauvegardes dans backups/)"
     fi
@@ -1382,6 +1425,11 @@ cmd_health_check() {
   health_check
 }
 
+# Contrôle d'une étape de la version $1 vers la version $2 (références git), avant confirmation (sous-commande check-upgrade).
+cmd_check_upgrade() {
+  stalwart_guard "$1" "$2"
+}
+
 # Une étape de mise à jour de $1 vers $2 (sans confirmation : l'orchestrateur cmd_upgrade l'a demandée).
 # Contrat inter-versions (ne jamais renommer) : cmd_upgrade d'une autre version appelle ces sous-commandes.
 #  - post-upgrade : appelée par la 0.4.1 si « ^cmd_post_upgrade() » existe ;
@@ -1390,16 +1438,20 @@ cmd_health_check() {
 #    et état non présumé ;
 #  - health-check : détectée par « ^cmd_health_check() » sur le install.sh de la version atteinte après l'échec
 #    d'une étape, lancée depuis une copie temporaire avec STALMAIL_DIR exporté ; code 0 = installation saine,
-#    sinon installation qui ne répond pas. Absente (version < 0.4.2) : l'orchestrateur fait son propre contrôle.
+#    sinon installation qui ne répond pas. Absente (version < 0.4.2) : l'orchestrateur fait son propre contrôle ;
+#  - check-upgrade FROM_REF TO_REF : détectée par « ^cmd_check_upgrade() », lancée avant la confirmation depuis
+#    une copie temporaire avec STALMAIL_DIR exporté ; code 0 = étape admise, sinon refus déjà affiché.
+#    Absente : l'orchestrateur applique son propre garde-fou Stalwart ;
+#  - STALMAIL_HEALTH_CHECKED=1 (environnement de apply-upgrade) : contrôle de santé de départ déjà fait.
+# Une étiquette n'est exécutée que signée par une clé du fichier release-signers de la version qui la précède.
 cmd_apply_upgrade() {
   local cur=$1 target=$2 ref prev prev_ref archive
   load_env
   prev=$(git rev-parse HEAD)
   prev_ref=$(git symbolic-ref -q --short HEAD || printf '%s' "$prev")
   if [[ $target == "$cur" ]]; then ref=HEAD; else ref="v$target"; fi
-  stalwart_upgrade_allowed "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)" \
-    || die "$(upgrade_refusal_msg "$(stalwart_version_in <docker-compose.yml)" "$(git show "$ref:docker-compose.yml" | stalwart_version_in)")"
-  health_check || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
+  stalwart_guard HEAD "$ref"
+  [[ ${STALMAIL_HEALTH_CHECKED:-} == 1 ]] || health_check || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
   [[ $ref == HEAD ]] || git checkout -q "$ref" 2>/dev/null \
     || die "impossible de passer à la version $target : le dépôt contient des modifications locales (git status)"
@@ -1464,6 +1516,7 @@ main() {
     upgrade) shift; cmd_upgrade "$@" ;;
     post-upgrade) cmd_post_upgrade ;;
     health-check) cmd_health_check ;; # interne
+    check-upgrade) shift; cmd_check_upgrade "$@" ;; # interne
     apply-upgrade) # interne : étape appliquée depuis une copie extraite par cmd_upgrade (son git checkout réécrirait ce script)
       shift
       [[ -n ${STALMAIL_SELF_COPY:-} ]] || die "apply-upgrade : usage interne de ./install.sh upgrade"

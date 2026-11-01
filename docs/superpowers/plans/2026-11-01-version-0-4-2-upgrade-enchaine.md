@@ -178,3 +178,14 @@ t "échec d'étape : santé refaite, installation non saine signalée" bash -c '
 - [ ] **Step 3:** `echo 0.4.2 > VERSION` ; `cd web && npm version 0.4.2 --no-git-tag-version`.
 - [ ] **Step 4:** `bash tests/unit.sh` passe.
 - [ ] **Step 5: Commit** `0.4.2 : mises à jour enchaînées (upgrade latest)`
+
+## Ajouts après la relecture de la PR #39
+
+Décisions prises après la relecture automatique, livrées dans la même version :
+
+- **Contrôle avant confirmation (`check-upgrade FROM_REF TO_REF`)** : pour chaque étape, avant les notes et la confirmation, l'orchestrateur extrait le `install.sh` de l'étape et, s'il contient `^cmd_check_upgrade()`, lance `STALMAIL_DIR=<dépôt> bash <copie> check-upgrade <ref précédente> <ref de l'étape>` (au départ `HEAD`). Code non nul = refus déjà affiché, sortie sans rien appliquer. Absente : `stalwart_guard` de l'orchestrateur. `stalwart_guard FROM_REF TO_REF` factorise le garde-fou ; `cmd_apply_upgrade` le garde (`stalwart_guard HEAD <ref>`) par sûreté. La 1.0.0 y mettra ses prérequis (version de Stalwart, espace disque). Copies extraites une fois, réutilisées pour l'application.
+- **Santé de départ faite une fois** : l'orchestrateur passe `STALMAIL_HEALTH_CHECKED=1` à la première étape seulement ; `cmd_apply_upgrade` saute alors son contrôle d'entrée.
+- **Bilan d'échec** : version atteinte = version de départ → `cmd_health_check` de l'orchestrateur (qui est le script de la version de départ) ; sinon le `health-check` de `v<version atteinte>` (déjà vérifiée). Plus de choix entre `HEAD` et étiquette.
+- **Ctrl-C** : test unitaire qui envoie SIGINT au groupe de processus pendant une étape. L'étape annule et sort avec le code 1, l'orchestrateur va jusqu'au bilan.
+- **Versions explicites** : `upgrade` refuse tout argument autre que `X.Y.Z` ou `latest` (`version invalide : <arg> (attendu X.Y.Z ou latest)`), car `sort -V` ordonne mal les pré-versions.
+- **Signatures (issue #40)** : fichier `release-signers` à la racine (format `allowed_signers` de `ssh-keygen`). Chaque étape doit être signée par une clé du `release-signers` de la version qui la précède (au départ `HEAD`, la version installée), sinon `la version <étape> n'est pas signée par une clé de confiance (release-signers) : mise à jour refusée`, avant toute extraction (`verify_release_tag PREV_REF TAG` : `git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=<copie> verify-tag`). Une rotation de clé passe par une version signée par l'ancienne clé et dont le fichier liste la nouvelle. L'e2e signe ses étiquettes avec une clé jetable déclarée dans l'instantané, et vérifie qu'une étiquette légère (non signée) est refusée.

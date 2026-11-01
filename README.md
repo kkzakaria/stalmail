@@ -40,6 +40,8 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 
 `upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`. Depuis une version antérieure à 0.4.2, tapez d'abord une fois `./install.sh upgrade 0.4.2`.
 
+`upgrade` n'installe que des versions signées par une clé listée dans le fichier `release-signers` de la version installée, et refuse les autres avant tout changement. Si vous suivez votre propre copie du dépôt et signez vos versions, mettez-y votre clé publique.
+
 ### Sauvegardes hors du serveur
 
 `backups/` reste sur le serveur : copiez les archives ailleurs, par exemple avec [restic](https://restic.net) ou [rclone](https://rclone.org). Elles contiennent `.env` (secrets) : chiffrez la destination.

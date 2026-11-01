@@ -10,9 +10,12 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 ### Ajouté
 - `./install.sh upgrade latest` : met à jour vers la dernière version publiée.
 - Mises à jour enchaînées : les versions intermédiaires obligatoires sont passées automatiquement, avec une seule confirmation pour tout le chemin. En cas d'échec, l'installation reste sur la dernière version saine. Une version obligatoire introuvable est refusée avant tout changement.
+- Versions signées : `upgrade` n'exécute une version que si son étiquette est signée par une clé du fichier `release-signers` de la version qui la précède. Sinon, il la refuse avant tout changement.
 
 ### Modifié
 - `./install.sh upgrade` : chaque version s'applique avec son propre `install.sh` dès le début de la mise à jour.
+- Chaque étape est contrôlée par sa propre version avant la confirmation (version de Stalwart admise). Un refus n'arrive donc plus après le « oui ».
+- `./install.sh upgrade` refuse une version qui n'est pas de la forme `X.Y.Z` ou `latest`.
 
 ### Migration
 - Tapez `./install.sh upgrade 0.4.2` (et non `latest`, que les versions antérieures ne connaissent pas). Ensuite, `./install.sh upgrade latest` suffit toujours.

@@ -26,6 +26,9 @@ rm -rf .env .bootstrap-response.json backups
 # Installation initiale sur le correctif précédent de Stalwart : l'upgrade vers v90.0.1 change réellement d'image.
 STALWART_PIN=$(grep -oE 'stalwartlabs/stalwart:v[^ ]+' docker-compose.yml | head -n 1)
 sed -i -E 's#stalwartlabs/stalwart:v[0-9.]+@sha256:[0-9a-f]{64}#stalwartlabs/stalwart:v0.16.26@sha256:254ce5d7f3dbe4bb628ce2c7912e664ecb1c3466db79907f4a44d9a00117776b#' docker-compose.yml
+# Versions de test signées par une clé jetable, seule clé de confiance de l'instantané.
+ssh-keygen -q -t ed25519 -N "" -f "$TMPDIR/e2e-signing-key" -C e2e
+echo "e2e@example.test $(cut -d' ' -f1,2 "$TMPDIR/e2e-signing-key.pub")" >release-signers
 : >upgrade-stops # arrêts livrés sans étiquette ici (tags supprimés) : chaque test fixe les siens par TAG_STOPS
 git add -A
 git -c user.name=e2e -c user.email=e2e@example.test commit -qm "e2e : instantané" --allow-empty
@@ -371,7 +374,7 @@ make_tag() {
   if [[ -n ${TAG_INSTALL_SED:-} ]]; then sed -i -E "$TAG_INSTALL_SED" install.sh; fi
   if [[ -n ${TAG_STOPS:-} ]]; then tr ' ' '\n' <<<"$TAG_STOPS" >upgrade-stops; fi
   git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : $v"
-  git -c tag.gpgSign=false tag "v$v"
+  git -c gpg.format=ssh -c user.signingkey="$TMPDIR/e2e-signing-key" tag -s -m "v$v" "v$v"
   git checkout -q "$head"
 }
 webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalmail-web)"; }
@@ -474,6 +477,15 @@ t "cible ancienne : appliquée" test "$(envv STALMAIL_VERSION)" = 93.0.1
 t "cible ancienne : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 git checkout -q -B e2e-main
 cur=93.0.1
+
+# --- étiquette non signée par une clé de confiance : refusée avant toute action ---
+make_tag 94.0.1
+git tag -f v94.0.1 'v94.0.1^{commit}' >/dev/null # étiquette légère : aucune signature
+before=$(nb_archives)
+if ./install.sh upgrade 94.0.1 >out-unsigned.txt 2>&1; then rc=0; else rc=$?; fi
+t "non signée : refusée" bash -c '[[ $1 != 0 ]] && grep -q "pas signée par une clé de confiance" out-unsigned.txt' _ "$rc"
+t "non signée : rien appliqué" test "$(envv STALMAIL_VERSION)" = 93.0.1
+t "non signée : aucune sauvegarde" test "$(nb_archives)" = "$before"
 
 # --- restauration réelle (le rollback ci-dessus n'atteint pas les données) ---
 acct_count() { echo '[["x:Account/query",{"filter":{"name":"'"$1"'"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length'; }

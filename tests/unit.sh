@@ -356,10 +356,68 @@ t "échec d'étape : santé refaite, installation non saine signalée" bash -c '
   source ./install.sh; set +e
   cd "$(mktemp -d)"; STALMAIL_DIR=$PWD STALMAIL_SELF_COPY=$(mktemp)
   n=0; load_env() { STALMAIL_VERSION=1.0.0; }; confirm() { :; }; changelog_between() { :; }
-  health_check() { n=$((n + 1)); ((n == 1)); }
+  health_check() { n=$((n + 1)); ((n == 1)); }; verify_release_tag() { :; }; stalwart_guard() { :; }
   git() { case $1 in rev-parse) echo abc ;; tag) echo v2.0.0 ;; show) [[ $2 == *install.sh ]] && echo "cmd_apply_upgrade() { :; }" ;; esac; }
   bash() { return 1; }
   out=$( ( cmd_upgrade 2.0.0 ) 2>&1 ); [[ $out == *"arrêtée en 1.0.0 : l'"'"'installation ne répond pas"* ]]'
+
+t "contrat de contrôle : cmd_check_upgrade présent" grep -q '^cmd_check_upgrade()' install.sh
+t "contrat de contrôle : sous-commande check-upgrade" grep -q '^    check-upgrade) shift; cmd_check_upgrade' install.sh
+# shellcheck disable=SC2016
+t "upgrade : version invalide refusée (rc)" bash -c '
+  source ./install.sh; set +e
+  out=$( ( cmd_upgrade 1.0.0-rc1 ) 2>&1 ); [[ $out == *"version invalide : 1.0.0-rc1"* ]]'
+# Étape refusée par le check-upgrade de sa propre version : arrêt avant la confirmation
+# shellcheck disable=SC2016
+t "check-upgrade de la cible : refus avant confirmation" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD STALMAIL_SELF_COPY=$(mktemp); flag=$(mktemp -u)
+  load_env() { STALMAIL_VERSION=1.0.0; }; changelog_between() { :; }; health_check() { :; }; verify_release_tag() { :; }
+  confirm() { : >"$flag"; }; stalwart_guard() { : >"$flag"; }
+  git() { case $1 in rev-parse) echo abc ;; show) [[ $2 == *install.sh ]] && echo "cmd_check_upgrade() { :; }" ;; esac; }
+  bash() { [[ $2 == check-upgrade && $3 == HEAD && $4 == v2.0.0 ]] && echo "refus de la cible"; return 1; }
+  out=$( ( cmd_upgrade 2.0.0 ) 2>&1 ); [[ $out == *"refus de la cible"* && ! -e $flag ]]'
+# Étiquette non signée par une clé de confiance : refus avant toute extraction
+# shellcheck disable=SC2016
+t "étiquette non signée : refusée" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD STALMAIL_SELF_COPY=$(mktemp); flag=$(mktemp -u)
+  load_env() { STALMAIL_VERSION=1.0.0; }; confirm() { : >"$flag"; }; verify_release_tag() { return 1; }
+  git() { case $1 in rev-parse) echo abc ;; show) [[ $2 == *install.sh ]] && : >"$flag" ;; esac; }
+  out=$( ( cmd_upgrade 2.0.0 ) 2>&1 ); [[ $out == *"2.0.0 n'"'"'est pas signée par une clé de confiance"* && ! -e $flag ]]'
+# Vraie vérification ssh : clé de confiance de la version précédente, autre clé, absence de signature
+# shellcheck disable=SC2016
+t "verify_release_tag : clé de confiance seulement" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; git init -q; g() { git -c user.name=t -c user.email=t@t -c gpg.format=ssh "$@"; }
+  ssh-keygen -q -t ed25519 -N "" -f k1; ssh-keygen -q -t ed25519 -N "" -f k2
+  echo "t@t $(cut -d" " -f1,2 k1.pub)" >release-signers; g add release-signers; g commit -qm a
+  g -c user.signingkey="$PWD/k1" tag -s -m ok v1; g -c user.signingkey="$PWD/k2" tag -s -m autre v2; g -c tag.gpgSign=false tag v3
+  verify_release_tag HEAD v1 && ! verify_release_tag HEAD v2 && ! verify_release_tag HEAD v3'
+# Contrôle de santé de départ fait par l'orchestrateur : la première étape ne le refait pas
+# shellcheck disable=SC2016
+t "apply-upgrade : santé de départ non refaite si déjà contrôlée" bash -c '
+  source ./install.sh; set +e
+  load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check() { echo santé; }
+  git() { [[ $1 == checkout ]] && return 1; echo main; }
+  a=$( ( STALMAIL_HEALTH_CHECKED=1; cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 ); b=$( ( cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 )
+  [[ $a != *santé* && $a == *"impossible de passer"* && $b == *santé* ]]'
+# Ctrl-C pendant une étape (signal au groupe, comme un terminal) : l'étape annule et sort normalement,
+# l'orchestrateur va jusqu'au bilan
+# shellcheck disable=SC2016
+t "Ctrl-C pendant une étape : bilan affiché" bash -c '
+  d=$(mktemp -d); root=$PWD
+  printf "%s\n" "cmd_apply_upgrade() { :; }" "[[ \$1 == apply-upgrade ]] || exit 0" \
+    "trap \"echo étape annulée; exit 1\" INT" ": >\"$d/ready\"" "sleep 10 & wait" >"$d/step.sh"
+  printf "%s\n" "source \"$root/install.sh\"; set +e" "cd \"$d\"; STALMAIL_DIR=\"$d\"; STALMAIL_SELF_COPY=\$(mktemp)" \
+    "load_env() { STALMAIL_VERSION=1.0.0; }; confirm() { :; }; changelog_between() { :; }; health_check() { :; }" \
+    "verify_release_tag() { :; }; stalwart_guard() { :; }" \
+    "git() { case \$1 in rev-parse) echo abc ;; show) [[ \$2 == *install.sh ]] && cat \"$d/step.sh\" ;; esac; }" \
+    "cmd_upgrade 2.0.0" >"$d/driver.sh"
+  set -m; bash "$d/driver.sh" >"$d/out" 2>&1 & pid=$!
+  for _ in $(seq 50); do [[ -e $d/ready ]] && break; sleep 0.1; done
+  kill -INT -- -"$pid"; wait "$pid"
+  grep -q "étape annulée" "$d/out" && grep -q "arrêtée en 1.0.0 (installation saine)" "$d/out"'
 
 # make_netrc refuse un identifiant contenant un espace (le format netrc le couperait)
 # shellcheck disable=SC2016
