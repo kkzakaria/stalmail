@@ -1,10 +1,20 @@
 services:
+  # Stalwart 1.0 journalise dans /var/log/stalwart (absent de l'image) : volume remis à l'utilisateur stalwart (uid 2000).
+  stalwart-logs-init:
+    image: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+    command: ["chown", "2000:2000", "/logs"]
+    volumes:
+      - stalwart-logs:/logs
+
   stalwart:
     # Tag + digest : un tag seul est mutable.
     image: stalwartlabs/stalwart:v1.0.1@sha256:b9da4df8b4efc06bc926dd6e990bdeb0ad7b9261a7c3893d74b0461a00bb389b
     # Recommandé par Stalwart 1.0 : un init (tini) en PID 1 relaie les signaux et récolte les processus.
     init: true
     restart: unless-stopped
+    depends_on:
+      stalwart-logs-init:
+        condition: service_completed_successfully
     environment:
       # DEV UNIQUEMENT : défaut à mot de passe public, jamais repris en prod (spec §4.5.5).
       # `STALWART_RECOVERY_ADMIN= docker compose … up -d --force-recreate` le désactive.
@@ -15,6 +25,7 @@ services:
     volumes:
       - stalwart-etc:/etc/stalwart
       - stalwart-data:/var/lib/stalwart
+      - stalwart-logs:/var/log/stalwart
     healthcheck:
       # L'image 1.0 n'a pas wget ; /healthz/ready : 200 quand le data store répond.
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz/ready"]
@@ -24,3 +35,4 @@ services:
 volumes:
   stalwart-etc:
   stalwart-data:
+  stalwart-logs:

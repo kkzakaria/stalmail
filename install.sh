@@ -295,7 +295,7 @@ make_netrc() {
 }
 
 stalwart_api() {
-  local netrc resp code
+  local netrc resp code refused warnings
   netrc=$(make_netrc "${API_AUTH:?API_AUTH non défini}")
   resp=$(jq -c '{using: ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], methodCalls: .}' \
     | curl -sS --netrc-file "$netrc" -H 'Content-Type: application/json' --data @- \
@@ -306,6 +306,13 @@ stalwart_api() {
   if jq -e 'any(.methodResponses[]; .[0] == "error")' <<<"$resp" >/dev/null; then
     warn "API Stalwart : ${resp:0:300}"; return 1
   fi
+  # Stalwart 1.0 : une action refusée (ReloadSettings dont un réglage ne se construit pas…) n'est pas une erreur de méthode.
+  refused=$(jq -c '[.methodResponses[] | select(.[0] == "x:Action/set") | .[1] | (.notCreated // {}) + (.notUpdated // {})
+      | select(length > 0)] | if length > 0 then . else empty end' <<<"$resp")
+  if [[ -n $refused ]]; then warn "API Stalwart : action refusée : ${refused:0:300}"; return 1; fi
+  warnings=$(jq -c '[.methodResponses[] | select(.[0] == "x:Action/set") | .[1].created // {} | .[] | .warnings // empty
+      | select(length > 0)] | if length > 0 then . else empty end' <<<"$resp")
+  [[ -z $warnings ]] || warn "Stalwart : ${warnings:0:300}"
   printf '%s\n' "$resp"
 }
 
@@ -357,15 +364,24 @@ bootstrap_stalwart() {
 
 # ensure OBJET FILTRE_JSON < objet_à_créer.json → id (message « OBJET : existe|créé » sur stderr)
 ensure() {
-  local obj=$1 filter=$2 create id resp
+  local obj=$1 filter=$2 create id resp desc
   create=$(cat)
   resp=$(jq -cn --argjson f "$filter" --arg m "x:$obj/query" '[[$m, {filter: $f}, "q"]]' | stalwart_api) \
     || die "interrogation impossible : $obj"
   id=$(jq -r '.methodResponses[0][1].ids[0] // empty' <<<"$resp")
   if [[ -n $id ]]; then info "  $obj : existe" >&2; printf '%s\n' "$id"; return 0; fi
-  id=$(printf '%s' "$create" | jq -c --arg m "x:$obj/set" '[[$m, {create: {n: .}}, "s"]]' | stalwart_api \
-    | jq -r '.methodResponses[0][1].created.n.id // empty')
-  [[ -n $id ]] || die "création impossible : $obj"
+  resp=$(printf '%s' "$create" | jq -c --arg m "x:$obj/set" '[[$m, {create: {n: .}}, "s"]]' | stalwart_api) \
+    || die "création impossible : $obj"
+  id=$(jq -r '.methodResponses[0][1].created.n.id // empty' <<<"$resp")
+  if [[ -z $id ]]; then
+    # Stalwart 1.0 (installation neuve) : mot de passe soumis à une règle de robustesse (zxcvbn ≥ 3), refus sur « secret ».
+    desc=$(jq -r '.methodResponses[0][1].notCreated.n.description // empty' <<<"$resp")
+    if jq -e '.methodResponses[0][1].notCreated.n.properties // [] | any(.[]; . == "secret" or startswith("credentials"))' \
+        <<<"$resp" >/dev/null; then
+      die "mot de passe refusé par le serveur ($desc) : choisissez-en un plus long ou moins prévisible, puis relancez ./install.sh"
+    fi
+    die "création impossible : $obj${desc:+ ($desc)}"
+  fi
   info "  $obj : créé" >&2
   printf '%s\n' "$id"
 }
@@ -445,7 +461,22 @@ log_tracer_ensure() {
   return 2
 }
 
-# Listener PROXY, durée des bans et journaux sans couleurs, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
+# Stalwart 1.0 : un client sans scopes n'obtient que des jetons sans accès JMAP ; le client migré de la 0.16 n'en a pas.
+# Renvoie 0 : rien à faire ; 2 : corrigé (pris en compte sans redémarrage) ; 1 : échec.
+oauth_scopes_ensure() {
+  local upd
+  upd=$(jq -cn '[["x:OAuthClient/get", {ids: null}, "g"]]' | stalwart_api \
+    | jq -c '[.methodResponses[0][1].list[] | select(.clientId == "stalmail-web" and ((.scopes.mail and .scopes.contacts) | not))
+        | {(.id): {scopes: ((.scopes // {}) + {mail: true, contacts: true})}}] | add // {}') \
+    || return 1
+  [[ $upd != '{}' ]] || return 0
+  jq -cn --argjson u "$upd" '[["x:OAuthClient/set", {update: $u}, "s"]]' | stalwart_api \
+    | jq -e --argjson u "$upd" '($u | keys) - (.methodResponses[0][1].updated // {} | keys) == []' >/dev/null || return 1
+  info "  Client OAuth du webmail : accès au courrier et aux contacts" >&2
+  return 2
+}
+
+# Listener PROXY, durée des bans, journaux sans couleurs et scopes OAuth, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
   local restart=${1:-0} rc reload=0
@@ -458,6 +489,8 @@ stalwart_hardening() {
   rc=0; log_tracer_ensure || rc=$?
   if ((rc == 1)); then warn "réglage impossible : journaux sans couleurs"; return 1; fi
   if ((rc == 2)); then restart=1; fi
+  rc=0; oauth_scopes_ensure || rc=$?
+  if ((rc == 1)); then warn "réglage impossible : scopes du client OAuth du webmail"; return 1; fi
   if ((restart)); then
     { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || { warn "Stalwart ne redémarre pas"; return 1; }
   elif ((reload)); then
@@ -487,7 +520,7 @@ provision() {
     | ensure Account "$(jq -cn --arg n "$local_part" '{name: $n}')" >/dev/null
   [[ $existed == 0 ]] && USER_CREATED=1
   jq -cn --arg o "$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")" \
-      '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}}' \
+      '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}, scopes: {mail: true, contacts: true}}' \
     | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
   # Tracer + redémarrage avant l'ACME : un restart couperait la demande Let's Encrypt en cours.
   restart=0
@@ -497,18 +530,29 @@ provision() {
   provision_relay
 }
 
+# Scopes demandés par le webmail (URN : les formes courtes « mail », « contacts » sont refusées dans la requête OAuth).
+OAUTH_SCOPES="urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts"
+
+# Connexion OAuth du compte de l'administrateur, comme le webmail (contrat /api/auth de Stalwart 1.0), puis échange du code.
 oauth_login_ok() {
-  local verifier challenge redirect code
+  local verifier challenge redirect state query params code
   verifier=$(openssl rand -hex 32)
   challenge=$(printf '%s' "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
   redirect=$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")
-  code=$(EMAIL=$ADMIN_EMAIL PASS=$ADMIN_EMAIL_PASSWORD R=$redirect C=$challenge jq -cn '{type: "authCode",
-      accountName: env.EMAIL, accountSecret: env.PASS, clientId: "stalmail-web", redirectUri: env.R,
-      codeChallenge: env.C, codeChallengeMethod: "S256"}' \
-    | curl -sS -H 'Content-Type: application/json' --data @- "$API_URL/api/auth" | jq -r '.client_code // empty')
+  state=$(openssl rand -hex 16)
+  query=$(R=$redirect C=$challenge S=$state SC=$OAUTH_SCOPES jq -rn '"client_id=stalmail-web&redirect_uri=\(env.R | @uri)"
+    + "&response_type=code&state=\(env.S)&code_challenge=\(env.C)&code_challenge_method=S256&scope=\(env.SC | @uri)"')
+  # Code et state lus dans location (URL de retour) ; code gardé encodé, tel qu'il repart dans le corps de /auth/token.
+  params=$(EMAIL=$ADMIN_EMAIL PASS=$ADMIN_EMAIL_PASSWORD Q=$query jq -cn '{type: "authCode",
+      accountName: env.EMAIL, accountSecret: env.PASS, query: env.Q, consent: true}' \
+    | curl -sS -H 'Content-Type: application/json' --data @- "$API_URL/api/auth" \
+    | jq -c '.location // "" | (split("?")[1] // "") | split("&") | map(capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries') \
+    || return 1
+  [[ $(jq -r '.state // empty' <<<"$params") == "$state" ]] || return 1
+  code=$(jq -r '.code // empty' <<<"$params")
   [[ -n $code ]] || return 1
   [[ $(C=$code V=$verifier R=$redirect jq -rn '"grant_type=authorization_code&client_id=stalmail-web"
-        + "&code=\(env.C | @uri)&code_verifier=\(env.V)&redirect_uri=\(env.R | @uri)"' \
+        + "&code=\(env.C)&code_verifier=\(env.V)&redirect_uri=\(env.R | @uri)"' \
       | curl -s -o /dev/null -w '%{http_code}' --data @- "$API_URL/auth/token") == 200 ]]
 }
 
@@ -769,15 +813,20 @@ dns_tasks() {
   jq -c --arg d "$1" '[.methodResponses[1][1].list[] | select(.domainId == $d)]' <<<"$resp"
 }
 
-# Succès quand plus aucune tâche DnsManagement du domaine n'attend (Stalwart supprime une tâche réussie).
+# Tâches en échec (ids) : Failed (permanent), Retry (Stalwart 1.0 : erreur transitoire réessayée sans fin), Stalled.
+dns_failed_ids() { dns_tasks "$1" | jq -c '[.[] | select(.status["@type"] | IN("Failed", "Retry", "Stalled")) | .id]'; }
+
+# Succès quand plus aucune tâche DnsManagement du domaine n'attend (Stalwart supprime une tâche réussie), hors échecs
+# antérieurs (BEFORE). Un premier Retry peut être un 5xx passager du fournisseur : l'échec n'est rendu qu'au deuxième essai.
 dns_wait() {
   local did=$1 before=$2 i tasks reason
   for ((i = 0; i < 40; i++)); do
     tasks=$(dns_tasks "$did") || return 2
-    reason=$(jq -r --argjson b "$before" '[.[] | select(.status["@type"] == "Failed" and ((.id | IN($b[])) | not))][0]
-      // empty | .status.failureReason' <<<"$tasks")
+    reason=$(jq -r --argjson b "$before" '[.[] | select((.id | IN($b[])) | not) | .status
+        | select(.["@type"] == "Failed" or .["@type"] == "Stalled" or (.["@type"] == "Retry" and (.attemptNumber // 0) >= 2))][0]
+      // empty | .failureReason // "tâche \(.["@type"])"' <<<"$tasks")
     if [[ -n $reason ]]; then printf '%s\n' "$reason"; return 1; fi
-    jq -e 'all(.[]; .status["@type"] == "Failed")' <<<"$tasks" >/dev/null && return 0
+    jq -e --argjson b "$before" 'all(.[]; .id | IN($b[]))' <<<"$tasks" >/dev/null && return 0
     sleep 3
   done
   return 3
@@ -896,7 +945,7 @@ cmd_dns() {
   fi
   confirm "Publier ces enregistrements ?"
 
-  before=$(dns_tasks "$did" | jq -c '[.[] | select(.status["@type"] == "Failed") | .id]') || die "Stalwart injoignable"
+  before=$(dns_failed_ids "$did") || die "Stalwart injoignable"
   # Domaine déjà automatique : Stalwart ne republie qu'au passage Manuel → Automatique, d'où la tâche explicite.
   # origin (zone parente réglée dans l'admin) conservé : Domain/set remplace tout l'objet dnsManagement.
   resp=$(jq -cn --arg i "$did" --arg s "$sid" --argjson l "$list" --arg m "$mode" --argjson o "$origin" '
@@ -950,14 +999,15 @@ dns_status() {
   resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:Domain/query", {filter: {name: $n}}, "q"],
       ["x:Domain/get", {"#ids": {resultOf: "q", name: "x:Domain/query", path: "/ids"}, properties: ["dnsManagement"]}, "d"],
       ["x:DnsServer/get", {ids: null, properties: ["description"]}, "s"],
-      ["x:Task/query", {filter: {status: "Failed"}}, "tq"],
+      ["x:Task/query", {}, "tq"],
       ["x:Task/get", {"#ids": {resultOf: "tq", name: "x:Task/query", path: "/ids"}}, "t"],
       ["x:DkimSignature/get", {ids: null, properties: ["domainId", "selector", "stage", "nextTransitionAt"]}, "k"]]' \
     | stalwart_api 2>/dev/null) || { warn "DNS : état illisible dans Stalwart"; return 0; }
   jq -c '.methodResponses as $r | $r[1][1].list[0] as $d | {
       mode: $d.dnsManagement["@type"],
       server: ([$r[2][1].list[] | select(.id == $d.dnsManagement.dnsServerId) | .description][0]),
-      failed: [$r[4][1].list[] | select(.domainId == $d.id and (.["@type"] == "DnsManagement" or .["@type"] == "DkimManagement"))
+      failed: [$r[4][1].list[] | select(.domainId == $d.id and (.["@type"] == "DnsManagement" or .["@type"] == "DkimManagement")
+          and (.status["@type"] | IN("Failed", "Retry", "Stalled")))
         | {type: .["@type"], reason: .status.failureReason}],
       keys: [$r[5][1].list[] | select(.domainId == $d.id)]}' <<<"$resp" | dns_status_report
 }
@@ -1095,7 +1145,7 @@ cmd_mta_sts() {
   did=$(jq -r '.methodResponses[1][1].list[0].id' <<<"$resp")
   dmode=$(jq -r '.methodResponses[1][1].list[0].dnsManagement["@type"]' <<<"$resp")
   if [[ $dmode == Automatic ]]; then
-    before=$(dns_tasks "$did" | jq -c '[.[] | select(.status["@type"] == "Failed") | .id]') || die "Stalwart injoignable"
+    before=$(dns_failed_ids "$did") || die "Stalwart injoignable"
     jq -cn --arg i "$did" '[["x:Task/set", {create: {t: {"@type": "DnsManagement", domainId: $i, updateRecords: {mtaSts: true}}}}, "t"]]' \
       | stalwart_api >/dev/null || die "republication du TXT _mta-sts refusée par Stalwart"
     if reason=$(dns_wait "$did" "$before"); then

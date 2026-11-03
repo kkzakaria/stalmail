@@ -12,6 +12,13 @@ netrc=$(mktemp); trap 'rm -f "$netrc"' EXIT
 printf 'machine 127.0.0.1 login %s password %s\n' "${ADMIN%%:*}" "${ADMIN#*:}" >"$netrc"
 api() { jq -c '{using: ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], methodCalls: .}' \
   | curl -fsS --netrc-file "$netrc" -H 'Content-Type: application/json' --data @- "$URL/jmap/"; }
+# api, puis arrêt si l'écriture est refusée (notCreated/notUpdated : mot de passe trop faible pour Stalwart 1.0…).
+api_set() {
+  local resp
+  resp=$(api)
+  jq -e '.methodResponses[0][1] | ((.notCreated // {}) + (.notUpdated // {})) == {}' <<<"$resp" >/dev/null \
+    || { echo "Erreur : $1 refusé par Stalwart : $(jq -c '.methodResponses[0][1] | .notCreated // .notUpdated' <<<"$resp")" >&2; exit 1; }
+}
 
 docker compose -f compose.dev.yml up -d --wait >/dev/null
 if api <<<'[["x:Domain/query",{},"q"]]' | jq -e '.methodResponses[0][0] == "error"' >/dev/null; then
@@ -23,7 +30,7 @@ did=$(api <<<'[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | jq 
 ensure_user() { # nom mot_de_passe [otpauth]
   if [[ $(jq -cn --arg n "$1" '[["x:Account/query",{filter:{name:$n}},"q"]]' | api | jq '.methodResponses[0][1].ids | length') == 0 ]]; then
     N=$1 P=$2 O=${3:-} D=$did jq -cn '[["x:Account/set",{create:{a:{"@type":"User",name:env.N,domainId:env.D,
-      credentials:{"0":({"@type":"Password",secret:env.P} + (if env.O == "" then {} else {otpUrl:env.O} end))}}}},"c"]]' | api >/dev/null
+      credentials:{"0":({"@type":"Password",secret:env.P} + (if env.O == "" then {} else {otpUrl:env.O} end))}}}},"c"]]' | api_set "compte $1"
   fi
 }
 ensure_user alice alice-dev-password
@@ -31,9 +38,10 @@ ensure_user totp totp-dev-password "otpauth://totp/stalmail:totp@example.test?se
 
 cid=$(api <<<'[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"]]' | jq -r '.methodResponses[0][1].ids[0] // empty')
 uris='{"http://localhost:5173":true,"https://mail.example.test":true}'
+scopes='{"mail":true,"contacts":true}' # Stalwart 1.0 : sans scopes, jetons sans accès JMAP
 if [[ -z $cid ]]; then
-  jq -cn --argjson u "$uris" '[["x:OAuthClient/set",{create:{c:{clientId:"stalmail-web",redirectUris:$u,contacts:{}}}},"c"]]' | api >/dev/null
+  jq -cn --argjson u "$uris" --argjson s "$scopes" '[["x:OAuthClient/set",{create:{c:{clientId:"stalmail-web",redirectUris:$u,contacts:{},scopes:$s}}},"c"]]' | api_set "client OAuth"
 else
-  jq -cn --arg i "$cid" --argjson u "$uris" '[["x:OAuthClient/set",{update:{($i):{redirectUris:$u}}},"u"]]' | api >/dev/null
+  jq -cn --arg i "$cid" --argjson u "$uris" --argjson s "$scopes" '[["x:OAuthClient/set",{update:{($i):{redirectUris:$u,scopes:$s}}},"u"]]' | api_set "client OAuth"
 fi
 echo "Stalwart de dev prêt : alice@example.test / alice-dev-password ; totp@example.test / totp-dev-password (secret TOTP $TOTP_SECRET)"

@@ -77,6 +77,9 @@ t "nom affiché d'alice : description du compte" test "$(printf '%s' '[["x:Accou
 t "client OAuth stalmail-web (origine https://localhost)" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
     | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
+t "client OAuth stalmail-web : scopes mail et contacts (Stalwart 1.0)" test "$(
+  echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
+    | api | jq -c '.methodResponses[1][1].list[0].scopes')" = '{"mail":true,"contacts":true}'
 t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
 t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, _mta-sts, _smtp._tls, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 8
 t "DNS : CNAME mta-sts, autoconfig, autodiscover affichés" test "$(grep -cE '^(mta-sts|autoconfig|autodiscover)\.example\.test\. +CNAME ' out-install.txt)" = 3
@@ -275,7 +278,9 @@ t "dns : mauvais secret → échec signalé" test "$rc" != 0
 t "dns : mauvais secret → raison affichée" grep -q "échec de la publication" out-dns3.txt
 skey "$TSIG"
 run out-dns4.txt ./install.sh dns
-failed() { echo '[["x:Task/query",{"filter":{"@type":"DnsManagement","status":"Failed"}},"q"]]' | api | jq '.methodResponses[0][1].ids | length'; }
+# Stalwart 1.0 : une erreur passagère laisse la tâche en Retry (jamais Failed) ; Stalled après plusieurs essais.
+failed() { echo '[["x:Task/query",{"filter":{"@type":"DnsManagement"}},"q"],["x:Task/get",{"#ids":{"resultOf":"q","name":"x:Task/query","path":"/ids"}},"g"]]' \
+  | api | jq '[.methodResponses[1][1].list[] | select(.status["@type"] | IN("Failed", "Retry", "Stalled"))] | length'; }
 t "dns : relance après correction → ancien échec effacé" test "$(failed)" = 0
 run out-dns-status.txt ./install.sh status
 t "status : DNS automatique (BIND e2e)" grep -q "DNS : automatique (BIND e2e)" out-dns-status.txt

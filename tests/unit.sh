@@ -488,7 +488,7 @@ t "relais : notUpdated → die, jamais relay" bash -c '
   ( provision_relay ) >/dev/null 2>&1; rc=$?
   [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
 
-# Noms d'API de Stalwart 1.0 (serverHostname, tlsImplicit et address y sont refusés : invalidPatch)
+# Noms d'API de Stalwart 1.0 (serverHostname → invalidProperties ; tlsImplicit et address → invalidPatch)
 # shellcheck disable=SC2016
 t "bootstrap 1.0 : defaultHostname et journaux sans couleurs" bash -c '
   source ./install.sh; set +e
@@ -520,6 +520,107 @@ t "relais 1.0 : host au lieu de address" bash -c '
     esac; }
   provision_relay 2>/dev/null || exit 1
   jq -e ".[0][1].create.r | .host == \"smtp.a.fr\" and (has(\"address\") | not)" "$req" >/dev/null'
+
+# OAuth sur Stalwart 1.0 : scopes du client stalmail-web, nouveau contrat /api/auth
+# shellcheck disable=SC2016
+t "provision : OAuthClient créé avec les scopes mail et contacts" bash -c '
+  source ./install.sh; set +e
+  req=$(mktemp) MAIL_HOSTNAME=mail.a.fr WEBMAIL_PORT=443 MAIL_DOMAIN=a.fr ADMIN_EMAIL=zoe@a.fr ADMIN_EMAIL_PASSWORD=p TLS_MODE=internal STALWART_ADMIN=a:b
+  ensure() { if [[ $1 == OAuthClient ]]; then cat >"$req"; else cat >/dev/null; fi; echo id1; }
+  stalwart_api() { cat >/dev/null; echo "{\"methodResponses\":[[\"q\",{\"ids\":[]},\"q\"]]}"; }
+  provision_tracer() { return 1; }; stalwart_hardening() { :; }; provision_relay() { :; }
+  provision >/dev/null 2>&1
+  jq -e ".scopes == {mail: true, contacts: true} and .clientId == \"stalmail-web\"" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "oauth_scopes_ensure : scope contacts manquant → mis à jour, rc 2" bash -c '
+  source ./install.sh; set +e
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *OAuthClient/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"id\":\"c1\",\"clientId\":\"stalmail-web\",\"scopes\":{\"mail\":true}}]},\"g\"]]}" ;;
+      *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"updated\":{\"c1\":null}},\"s\"]]}" ;;
+    esac; }
+  oauth_scopes_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][0] == \"x:OAuthClient/set\" and .[0][1].update.c1.scopes == {mail: true, contacts: true}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "oauth_scopes_ensure : scopes complets → aucune écriture, rc 0" bash -c '
+  source ./install.sh; set +e
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *OAuthClient/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"id\":\"c1\",\"clientId\":\"stalmail-web\",\"scopes\":{\"mail\":true,\"contacts\":true}}]},\"g\"]]}" ;;
+      *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[]}" ;;
+    esac; }
+  oauth_scopes_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
+# Faux /api/auth : renvoie location avec le state reçu (ou un autre si BAD_STATE), journalise les corps.
+# shellcheck disable=SC2016
+oauth_mock='
+  source ./install.sh; set +e
+  MAIL_HOSTNAME=mail.a.fr WEBMAIL_PORT=443 ADMIN_EMAIL=zoe@a.fr ADMIN_EMAIL_PASSWORD=p API_URL=http://x
+  auth=$(mktemp) tok=$(mktemp)
+  curl() { local url=${*: -1}
+    case $url in
+      */api/auth) cat >"$auth"; local s; s=$(jq -r .query "$auth" | tr "&" "\n" | sed -n "s/^state=//p")
+        [[ -z ${BAD_STATE:-} ]] || s=autre
+        printf "{\"type\":\"authenticated\",\"location\":\"https://mail.a.fr?code=K0d3&state=%s&iss=https%%3A%%2F%%2Fmail.a.fr%%3A8443\"}" "$s" ;;
+      */auth/token) cat >"$tok"; printf 200 ;;
+    esac; }'
+# shellcheck disable=SC2016
+t "oauth_login_ok : corps authCode 1.0, code lu dans location" bash -c "$oauth_mock"'
+  oauth_login_ok || exit 1
+  jq -e ".type == \"authCode\" and .accountName == \"zoe@a.fr\" and .accountSecret == \"p\" and .consent == true" "$auth" >/dev/null || exit 1
+  q=$(jq -r .query "$auth")
+  for p in client_id=stalmail-web response_type=code state= code_challenge_method=S256 \
+      "scope=urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Amail%20urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Acontacts"; do
+    [[ "&$q" == *"&$p"* ]] || { echo "    absent : $p"; exit 1; }
+  done
+  grep -q "code=K0d3&" "$tok"'
+# shellcheck disable=SC2016
+t "oauth_login_ok : state différent dans location → échec" bash -c "$oauth_mock"'
+  BAD_STATE=1 oauth_login_ok && exit 1; [[ ! -s $tok ]]'
+# shellcheck disable=SC2016
+t "stalwart_api : notCreated d'un x:Action/set → rc 1 et extrait" bash -c '
+  source ./install.sh; set +e
+  API_URL=http://x API_AUTH=a:b
+  curl() { cat >/dev/null; printf "%s\n200" "{\"methodResponses\":[[\"x:Action/set\",{\"notCreated\":{\"r\":{\"type\":\"validationFailed\"}}},\"r\"]]}"; }
+  out=$(echo "[]" | stalwart_api 2>&1 >/dev/null); rc=$?
+  [[ $rc == 1 && $out == *validationFailed* ]] || { echo "    rc=$rc sortie : $out"; exit 1; }'
+# shellcheck disable=SC2016
+t "stalwart_api : warnings d'un x:Action/set affichés, rc 0" bash -c '
+  source ./install.sh; set +e
+  API_URL=http://x API_AUTH=a:b
+  curl() { cat >/dev/null; printf "%s\n200" "{\"methodResponses\":[[\"x:Action/set\",{\"created\":{\"r\":{\"id\":\"i\",\"warnings\":{\"DANE désactivé\":true}}}},\"r\"]]}"; }
+  out=$(echo "[]" | stalwart_api 2>&1 >/dev/null); rc=$?
+  [[ $rc == 0 && $out == *"DANE désactivé"* ]]'
+# Review Focus 4 : mot de passe refusé par la règle de robustesse de Stalwart 1.0 (réponse réelle de la 1.0.1)
+ensure_refused() { # PROPRIÉTÉS DESCRIPTION → sortie de ensure Account
+  local fake_props=$1 fake_desc=$2
+  (stalwart_api() { local r; r=$(cat)
+     case $r in
+       *Account/query*) echo '{"methodResponses":[["q",{"ids":[]},"q"]]}' ;;
+       *) jq -cn --argjson p "$fake_props" --arg d "$fake_desc" \
+            '{methodResponses: [["x:Account/set", {created: null, notCreated: {n: {type: "invalidProperties", description: $d, properties: $p}}}, "s"]]}' ;;
+     esac; }
+   ensure Account '{"name":"zoe"}' <<<'{"name":"zoe"}') 2>&1
+}
+t "ensure Account : mot de passe trop faible → consigne claire" eq "$(ensure_refused '["secret"]' 'Password is too weak.')" \
+  "Erreur : mot de passe refusé par le serveur (Password is too weak.) : choisissez-en un plus long ou moins prévisible, puis relancez ./install.sh"
+t "ensure Account : autre refus → description brute" eq "$(ensure_refused '["email"]' 'Duplicate')" \
+  "Erreur : création impossible : Account (Duplicate)"
+# dns_wait sur Stalwart 1.0 : Retry (transitoire, réessayé sans fin), Stalled, Failed
+dns_wait_with() { # TÂCHES_JSON BEFORE → sortie puis rc
+  local fake_tasks=$1
+  (dns_tasks() { printf '%s\n' "$fake_tasks"; }; sleep() { :; }; dns_wait d "$2"; echo "rc=$?") 2>&1
+}
+task() { jq -cn --arg i "$1" --argjson s "$2" '{id: $i, domainId: "d", status: $s}'; }
+t "dns_wait : nouvelle tâche en Retry (2e essai) → raison, rc 1" eq \
+  "$(dns_wait_with "[$(task t1 '{"@type":"Retry","attemptNumber":2,"failureReason":"Cloudflare 403"}')]" '[]')" $'Cloudflare 403\nrc=1'
+t "dns_wait : Retry au 1er essai → on attend encore (rc 3)" eq \
+  "$(dns_wait_with "[$(task t1 '{"@type":"Retry","attemptNumber":1,"failureReason":"5xx"}')]" '[]')" "rc=3"
+t "dns_wait : Stalled → rc 1" eq \
+  "$(dns_wait_with "[$(task t1 '{"@type":"Stalled","failureReason":"bloquée"}')]" '[]' | tail -1)" "rc=1"
+t "dns_wait : ancienne tâche en échec ignorée → succès" eq \
+  "$(dns_wait_with "[$(task t0 '{"@type":"Retry","attemptNumber":9,"failureReason":"vieux"}')]" '["t0"]')" "rc=0"
 
 # Version du produit (spec §10) : VERSION et web/package.json identiques (la release les vérifie contre le tag).
 t "VERSION = version de web/package.json" eq "$(jq -r .version "$ROOT/web/package.json")" "$(cat "$ROOT/VERSION")"
