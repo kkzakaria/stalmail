@@ -287,6 +287,7 @@ describe('correctifs de revue', () => {
 
   it.each([
     ['redirect', { type: 'redirect', location: `${ORIGIN}?error=invalid_scope&error_description=x` }, 'invalid_scope'],
+    ['redirect mal formé', { type: 'redirect', location: 'http://[' }, 'location'],
     ['consentRequired', { type: 'consentRequired', token: 't' }, 'consentRequired'],
     ['expired', { type: 'expired' }, 'password-expired'],
   ])('réponse %s : erreur', async (_n, json, message) => {
