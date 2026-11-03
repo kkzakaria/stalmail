@@ -38,7 +38,7 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 | `docker compose logs stalwart` | Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC |
 | `./install.sh upgrade <version>` ou `upgrade latest` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec. Les versions intermédiaires obligatoires sont passées automatiquement, avec une seule confirmation ; en cas d'échec, l'installation s'arrête sur la dernière version saine |
 
-`upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`. Depuis une version antérieure à 0.4.2, tapez d'abord une fois `./install.sh upgrade 0.4.2`.
+`upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`. **Installation en 0.4.1 ou avant : tapez d'abord `./install.sh upgrade 0.4.2`**, puis `./install.sh upgrade latest` (la 1.0.0 migre vers Stalwart 1.0 ; lisez ses notes dans `CHANGELOG.md`).
 
 Depuis 0.4.2, `upgrade` n'installe que des versions signées par une clé listée dans le fichier `release-signers` de la version installée, et refuse les autres avant tout changement (il faut `ssh-keygen` et git 2.34 ou plus). La 0.4.2 elle-même est installée par l'ancien script, qui ne vérifie pas les signatures. Si vous suivez votre propre copie du dépôt et signez vos versions, mettez-y votre clé publique.
 
@@ -110,6 +110,8 @@ Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright cont
 4. Videz `STALWART_RECOVERY_ADMIN` et refaites l'étape 2.
 
 **Volumes de Stalwart effacés** (`docker compose down -v`) alors que `.env` est encore rempli : `./install.sh` s'arrête en indiquant que Stalwart ne reconnaît plus l'administrateur. Videz `STALWART_ADMIN` dans `.env` et relancez `./install.sh` : un nouveau bootstrap est effectué (les anciennes données sont perdues ; restaurez une sauvegarde si besoin).
+
+**Sauvegarde d'avant la 1.0.0** : elle se restaure avec la 0.4.2 (`git checkout v0.4.2`), jamais sur une installation déjà migrée. Si une mise à jour échoue après la bascule, ne restaurez rien : suivez le message affiché ; `backups/migration.log` garde le résultat si votre connexion SSH est tombée.
 
 ## Données personnelles (RGPD)
 

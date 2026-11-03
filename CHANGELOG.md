@@ -5,6 +5,26 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-03
+
+### Modifié
+- Stalwart 1.0 (depuis v0.16.27), version v1.0.1. Une installation neuve démarre directement dessus ; une installation existante est migrée par `./install.sh upgrade latest`, sans perte de courrier.
+- Webmail : après la migration, reconnectez-vous une fois. Les messages d'erreur de connexion distinguent désormais un mot de passe expiré d'un refus du serveur.
+
+### Retiré
+- `./install.sh bans` et sa ligne de crontab : Stalwart 1.0.1 a corrigé le bogue des bannissements expirés. La ligne de crontab est retirée automatiquement.
+
+### Migration
+- Depuis la 0.4.1 ou avant : tapez d'abord `./install.sh upgrade 0.4.2`, puis `./install.sh upgrade latest`.
+- Prévoyez une coupure de quelques minutes, de préférence le soir : les serveurs expéditeurs réessaient, aucun courrier entrant n'est perdu. Le disque doit avoir assez de place pour une seconde copie des données (le script vérifie avant la confirmation), et Docker Compose 2.17 ou plus récent est exigé (vérifié aussi avant la confirmation).
+- Tant que la 1.0 n'a pas été ouverte au monde, un échec ramène automatiquement la 0.16.
+- Si la connexion SSH tombe pendant la mise à jour, le résultat est écrit dans `backups/migration.log` : lisez-le avant de faire quoi que ce soit.
+- Si le serveur a perdu le courant pendant la mise à jour, relancez la même commande. Si Stalwart 1.0 tourne mais que le courrier n'arrive pas, lancez `docker compose up -d` (dans le dossier stalmail) puis `./install.sh upgrade 1.0.0`.
+- Si un échec survient juste après la bascule, ne restaurez jamais de sauvegarde : suivez le message affiché (`./install.sh upgrade 1.0.0`).
+- Après la migration : la recherche est incomplète un moment (réindexation) ; les agendas et contacts se resynchronisent dans vos applis ; l'appli Mail du téléphone continue avec le même mot de passe ; la console d'administration se télécharge au premier démarrage et peut mettre une minute à apparaître.
+- Les anciennes données de Stalwart 0.16 restent jusqu'à la mise à jour suivante, qui les supprime une fois la 1.0 en service ; `./install.sh status` en indique la taille en attendant.
+- Ne restaurez jamais une sauvegarde d'avant la 1.0.0 sur une installation migrée : elle ne se restaure qu'avec la 0.4.2, et ce qui a été reçu depuis serait perdu.
+
 ## [0.4.2] - 2026-11-01
 
 ### Ajouté
