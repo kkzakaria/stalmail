@@ -319,7 +319,8 @@ bootstrap_request() {
   API_AUTH=$STALWART_RECOVERY_ADMIN
   : >"$BOOTSTRAP_RESPONSE" # umask 077 : 0600, créé avant l'appel
   HOST=$MAIL_HOSTNAME DOM=$MAIL_DOMAIN jq -cn '[["x:Bootstrap/set",
-      {update: {singleton: {serverHostname: env.HOST, defaultDomain: env.DOM, requestTlsCertificate: false}}}, "b"]]' \
+      {update: {singleton: {defaultHostname: env.HOST, defaultDomain: env.DOM, requestTlsCertificate: false,
+        tracer: {"@type": "Log", path: "/var/log/stalwart/", prefix: "stalwart", ansi: false, rotate: "daily", level: "info"}}}}, "b"]]' \
     | stalwart_api >"$BOOTSTRAP_RESPONSE"
 }
 
@@ -408,7 +409,7 @@ proxy_listener_ensure() {
     | jq '.methodResponses[0][1].ids | length') || return 1
   ((n == 0)) || return 0
   jq -cn '[["x:NetworkListener/set", {create: {l: {name: "http-proxy", bind: {"[::]:8081": true},
-      protocol: "http", useTls: false, tlsImplicit: false,
+      protocol: "http", useTls: false, implicitTls: false,
       overrideProxyTrustedNetworks: {"10.0.0.0/8": true, "172.16.0.0/12": true, "192.168.0.0/16": true, "fd00::/8": true}}}}, "s"]]' \
     | stalwart_api | jq -e '.methodResponses[0][1].created.l' >/dev/null || return 1
   info "  Listener http-proxy (8081, protocole PROXY) : créé" >&2
@@ -538,7 +539,7 @@ provision_relay() {
     fi
     return 0
   fi
-  body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{address: env.H, port: (env.P | tonumber),
+  body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{host: env.H, port: (env.P | tonumber),
       implicitTls: (env.P == "465")}
     + (if env.U == "" then {authUsername: null, authSecret: {"@type": "None"}}
        else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')

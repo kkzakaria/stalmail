@@ -15,7 +15,7 @@ api() { jq -c '{using: ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], metho
 
 docker compose -f compose.dev.yml up -d --wait >/dev/null
 if api <<<'[["x:Domain/query",{},"q"]]' | jq -e '.methodResponses[0][0] == "error"' >/dev/null; then
-  api <<<'[["x:Bootstrap/set",{"update":{"singleton":{"serverHostname":"mail.example.test","defaultDomain":"example.test","requestTlsCertificate":false}}},"b"]]' >/dev/null
+  api <<<'[["x:Bootstrap/set",{"update":{"singleton":{"defaultHostname":"mail.example.test","defaultDomain":"example.test","requestTlsCertificate":false}}},"b"]]' >/dev/null
   docker compose -f compose.dev.yml up -d --force-recreate --wait >/dev/null
 fi
 did=$(api <<<'[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | jq -r '.methodResponses[0][1].ids[0]')
@@ -23,7 +23,7 @@ did=$(api <<<'[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | jq 
 ensure_user() { # nom mot_de_passe [otpauth]
   if [[ $(jq -cn --arg n "$1" '[["x:Account/query",{filter:{name:$n}},"q"]]' | api | jq '.methodResponses[0][1].ids | length') == 0 ]]; then
     N=$1 P=$2 O=${3:-} D=$did jq -cn '[["x:Account/set",{create:{a:{"@type":"User",name:env.N,domainId:env.D,
-      credentials:{"0":({"@type":"Password",secret:env.P} + (if env.O == "" then {} else {otpAuth:env.O} end))}}}},"c"]]' | api >/dev/null
+      credentials:{"0":({"@type":"Password",secret:env.P} + (if env.O == "" then {} else {otpUrl:env.O} end))}}}},"c"]]' | api >/dev/null
   fi
 }
 ensure_user alice alice-dev-password

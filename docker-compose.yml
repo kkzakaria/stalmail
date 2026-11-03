@@ -19,7 +19,9 @@ services:
     logging: *logging
 
   stalwart:
-    image: stalwartlabs/stalwart:v0.16.27@sha256:c429b311c93db5606598abc1c68225a85a6953183848ae01bee9c6a98885836c
+    image: stalwartlabs/stalwart:v1.0.1@sha256:b9da4df8b4efc06bc926dd6e990bdeb0ad7b9261a7c3893d74b0461a00bb389b
+    # Recommandé par Stalwart 1.0 : un init (tini) en PID 1 relaie les signaux et récolte les processus.
+    init: true
     restart: unless-stopped
     depends_on:
       stalwart-logs-init:
@@ -47,7 +49,8 @@ services:
       # Hors sauvegarde : l'historique survit aux recréations du conteneur, sans purge (~0,2 Mo par jour).
       - stalwart-logs:/var/log/stalwart
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/.well-known/jmap >/dev/null 2>&1 || curl -fsS -o /dev/null http://localhost:8080/.well-known/jmap || exit 1"]
+      # L'image 1.0 n'a pas wget ; /healthz/ready : 200 quand le data store répond.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz/ready"]
       interval: 5s
       timeout: 3s
       retries: 30

@@ -23,9 +23,9 @@ cd "$W"
 git tag -l | xargs -r git tag -d >/dev/null # pas de collision avec des tags hérités
 git checkout -q -B e2e-main # branche nommée : le rollback doit la restaurer (détaché → détaché serait vide de sens)
 rm -rf .env .bootstrap-response.json backups
-# Installation initiale sur le correctif précédent de Stalwart : l'upgrade vers v90.0.1 change réellement d'image.
+# Installation initiale sur le correctif précédent de Stalwart (1.0.0) : l'upgrade vers v90.0.1 change réellement d'image.
 STALWART_PIN=$(grep -oE 'stalwartlabs/stalwart:v[^ ]+' docker-compose.yml | head -n 1)
-sed -i -E 's#stalwartlabs/stalwart:v[0-9.]+@sha256:[0-9a-f]{64}#stalwartlabs/stalwart:v0.16.26@sha256:254ce5d7f3dbe4bb628ce2c7912e664ecb1c3466db79907f4a44d9a00117776b#' docker-compose.yml
+sed -i -E 's#stalwartlabs/stalwart:v[0-9.]+@sha256:[0-9a-f]{64}#stalwartlabs/stalwart:v1.0.0@sha256:baafeacd6cbde77acdd94af49972d41c6709e54a376df48e18a9fe3f445eb3d5#' docker-compose.yml
 # Versions de test signées par une clé jetable, seule clé de confiance de l'instantané.
 ssh-keygen -q -t ed25519 -N "" -f "$TMPDIR/e2e-signing-key" -C e2e
 echo "e2e@example.test $(cut -d' ' -f1,2 "$TMPDIR/e2e-signing-key.pub")" >release-signers
@@ -313,12 +313,12 @@ run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t
 t "relais : route créée" test "$(relay_routes)" = 1
 t "relais : stratégie sortante → relay" test "$(strategy_else)" = "'relay'"
 t "relais : mot de passe conservé littéralement" test "$(envv RELAY_PASS)" = 's3cr$t #1'
-relay_route() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","address","port"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")]'; }
+relay_route() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","host","port"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")]'; }
 id1=$(relay_route | jq -r '.[0].id')
 run out-relay2.txt env RELAY_HOST=smtp2.relay.test RELAY_PORT=465 RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
 t "relais : une seule route après changement" test "$(relay_route | jq length)" = 1
 t "relais : mise à jour en place (même id)" test "$(relay_route | jq -r '.[0].id')" = "$id1"
-t "relais : nouvelle adresse et port" test "$(relay_route | jq -r '.[0] | "\(.address):\(.port)"')" = "smtp2.relay.test:465"
+t "relais : nouvelle adresse et port" test "$(relay_route | jq -r '.[0] | "\(.host):\(.port)"')" = "smtp2.relay.test:465"
 bash -c 'source ./install.sh; env_set RELAY_HOST ""; env_set RELAY_USER ""; env_set RELAY_PASS ""'
 run out-norelay.txt ./install.sh
 t "sans relais : stratégie sortante → mx" test "$(strategy_else)" = "'mx'"
@@ -384,7 +384,7 @@ webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$C
 TAG_INSTALL_SED="s#^cmd_post_upgrade\\(\\) \\{#&\\n  touch '$CRON_DIR/post-upgrade-cible'#" \
   make_tag 90.0.1 -e "s#stalwartlabs/stalwart:v[^ ]+#$STALWART_PIN#"
 stalwart_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalwart)"; }
-t "upgrade réel : départ sur Stalwart v0.16.26" bash -c '[[ $1 == stalwartlabs/stalwart:v0.16.26@* ]]' _ "$(stalwart_image)"
+t "upgrade réel : départ sur Stalwart v1.0.0" bash -c '[[ $1 == stalwartlabs/stalwart:v1.0.0@* ]]' _ "$(stalwart_image)"
 before=$(nb_archives)
 if env STALMAIL_VERSION=9.9.9 ./install.sh upgrade 90.0.1 >out-upgrade-ok.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-ok.txt; fi
 t "upgrade réel : réussi" test "$rc" = 0
@@ -430,7 +430,7 @@ prev=$(git rev-parse HEAD)
 branch=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 t "rollback : départ sur une branche nommée" test "$branch" = e2e-main
 before=$(nb_archives)
-make_tag 90.0.3 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
+make_tag 90.0.3 -e 's#test: \["CMD", "curl", [^]]*/healthz/ready"\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
 if ./install.sh upgrade 90.0.3 >out-rollback2.txt 2>&1; then rc=0; else rc=$?; fi
 t "rollback : upgrade signalé en échec" test "$rc" != 0
 t "rollback : annonce de restauration" grep -q "version $cur restaurée" out-rollback2.txt
@@ -460,7 +460,7 @@ cur=91.0.2
 # --- enchaînement : échec de la 2ᵉ étape → arrêt sain sur la 1ʳᵉ ---
 git checkout -q -B e2e-main
 make_tag 92.0.1
-TAG_STOPS=92.0.1 make_tag 92.0.2 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
+TAG_STOPS=92.0.1 make_tag 92.0.2 -e 's#test: \["CMD", "curl", [^]]*/healthz/ready"\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
 if ./install.sh upgrade 92.0.2 >out-chain-ko.txt 2>&1; then rc=0; else rc=$?; fi
 t "enchaînement en échec : signalé" test "$rc" != 0
 t "enchaînement en échec : arrêt annoncé" grep -q "mise à jour arrêtée en 92.0.1 (installation saine)" out-chain-ko.txt

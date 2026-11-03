@@ -488,6 +488,39 @@ t "relais : notUpdated → die, jamais relay" bash -c '
   ( provision_relay ) >/dev/null 2>&1; rc=$?
   [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
 
+# Noms d'API de Stalwart 1.0 (serverHostname, tlsImplicit et address y sont refusés : invalidPatch)
+# shellcheck disable=SC2016
+t "bootstrap 1.0 : defaultHostname et journaux sans couleurs" bash -c '
+  source ./install.sh; set +e
+  BOOTSTRAP_RESPONSE=$(mktemp) MAIL_HOSTNAME=mail.a.fr MAIL_DOMAIN=a.fr STALWART_RECOVERY_ADMIN=admin:x
+  req=$(mktemp); stalwart_api() { cat >"$req"; }
+  bootstrap_request
+  jq -e ".[0][1].update.singleton | .defaultHostname == \"mail.a.fr\" and (has(\"serverHostname\") | not)
+    and .tracer == {\"@type\":\"Log\",path:\"/var/log/stalwart/\",prefix:\"stalwart\",ansi:false,rotate:\"daily\",level:\"info\"}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "listener http-proxy 1.0 : implicitTls" bash -c '
+  source ./install.sh; set +e
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *NetworkListener/query*) echo "{\"methodResponses\":[[\"q\",{\"ids\":[]},\"q\"]]}" ;;
+      *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"created\":{\"l\":{\"id\":\"x\"}}},\"s\"]]}" ;;
+    esac; }
+  proxy_listener_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][1].create.l | .implicitTls == false and (has(\"tlsImplicit\") | not)" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "relais 1.0 : host au lieu de address" bash -c '
+  source ./install.sh; set +e
+  RELAY_HOST=smtp.a.fr RELAY_PORT=587 RELAY_USER=u RELAY_PASS=p
+  req=$(mktemp); set_outbound() { :; }
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *MtaRoute/get*) echo "{\"methodResponses\":[[\"x:MtaRoute/get\",{\"list\":[]},\"g\"]]}" ;;
+      *MtaRoute/set*) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"created\":{\"r\":{\"id\":\"r1\"}}},\"c\"]]}" ;;
+    esac; }
+  provision_relay 2>/dev/null || exit 1
+  jq -e ".[0][1].create.r | .host == \"smtp.a.fr\" and (has(\"address\") | not)" "$req" >/dev/null'
+
 # Version du produit (spec §10) : VERSION et web/package.json identiques (la release les vérifie contre le tag).
 t "VERSION = version de web/package.json" eq "$(jq -r .version "$ROOT/web/package.json")" "$(cat "$ROOT/VERSION")"
 
