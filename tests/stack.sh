@@ -74,7 +74,7 @@ t "compose : MTA_STS et AUTOCONFIG à off sans clé dans .env" \
   bash -c 'docker compose -p '"$P"' --env-file "$1" config | grep -qE "MTA_STS: .?off" && docker compose -p '"$P"' --env-file "$1" config | grep -qE "AUTOCONFIG: .?off"' _ "$ENVF"
 # 1.0.0 : la migration démarre d'abord la 1.0 sans aucun port public (STALMAIL_BIND), et l'outil n'existe que sous son profil
 t "STALMAIL_BIND=127.0.0.1 → aucun port sur 0.0.0.0" \
-  bash -c '! STALMAIL_BIND=127.0.0.1 docker compose -p '"$P"' --env-file "$1" config --format json | jq -e "[.services[].ports[]?.host_ip] | any(. != \"127.0.0.1\")" >/dev/null' _ "$ENVF"
+  bash -c 'STALMAIL_BIND=127.0.0.1 docker compose -p '"$P"' --env-file "$1" config --format json | jq -e "[.services[].ports[]?.host_ip] | length > 0 and all(. == \"127.0.0.1\")" >/dev/null' _ "$ENVF"
 t "sans STALMAIL_BIND : ports publics sur 0.0.0.0" \
   bash -c 'docker compose -p '"$P"' --env-file "$1" config --format json | jq -e "[.services.stalwart.ports[].host_ip] | index(\"0.0.0.0\")" >/dev/null' _ "$ENVF"
 t "service stalwart-migrate absent sans profil" \

@@ -351,17 +351,19 @@ run out-upgrade.txt ./install.sh upgrade "$cur"
 t "upgrade même version : terminé" grep -q "Mise à jour vers $cur terminée" out-upgrade.txt
 t "upgrade même version : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 
-# --- upgrade refusé si l'installation actuelle échoue au contrôle de santé (pas de rollback destructeur) ---
+# --- même version, installation qui échoue au contrôle de santé : réparation tentée (1.0.0 : voie de réparation après une
+# bascule inachevée), puis retour arrière sur la sauvegarde qu'elle vient de prendre ; une autre version est refusée avant
+# toute sauvegarde (tests/unit.sh) ---
 nb_archives() { find backups -maxdepth 1 -name '*.tar.gz' | wc -l; }
 good_pass=$(envv ADMIN_EMAIL_PASSWORD)
 before=$(nb_archives)
 bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD faux-mot-de-passe'
 if ./install.sh upgrade "$cur" >out-preflight.txt 2>&1; then rc=0; else rc=$?; fi
 bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD "$1"' _ "$good_pass"
-t "pré-contrôle : upgrade refusé" test "$rc" != 0
-t "pré-contrôle : message explicite" grep -q "l'installation actuelle ne passe pas le contrôle de santé" out-preflight.txt
-t "pré-contrôle : aucune sauvegarde créée" test "$(nb_archives)" = "$before"
-t "pré-contrôle : pile toujours saine" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+t "réparation même version : échec signalé" test "$rc" != 0
+t "réparation même version : avertissement" grep -q "l'installation actuelle ne passe pas le contrôle de santé : réinstallation de la version $cur" out-preflight.txt
+t "réparation même version : sauvegarde prise avant" test "$(nb_archives)" = "$((before + 1))"
+t "réparation même version : pile toujours saine" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 
 # make_tag VERSION [expressions sed sur docker-compose.yml] : commit + tag v<VERSION> depuis HEAD, puis retour à HEAD
 # TAG_INSTALL_SED : expression sed sur install.sh ; TAG_STOPS : versions obligatoires (séparées par des espaces) de upgrade-stops
