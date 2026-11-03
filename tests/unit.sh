@@ -589,13 +589,19 @@ t "stalwart_api : notCreated d'un x:Action/set → rc 1 et extrait" bash -c '
 t "stalwart_api : warnings d'un x:Action/set affichés, rc 0" bash -c '
   source ./install.sh; set +e
   API_URL=http://x API_AUTH=a:b
-  curl() { cat >/dev/null; printf "%s\n200" "{\"methodResponses\":[[\"x:Action/set\",{\"created\":{\"r\":{\"id\":\"i\",\"warnings\":{\"DANE désactivé\":true}}}},\"r\"]]}"; }
+  fake_w="{\"DnsResolver: The configured DNS resolver cannot validate DNSSEC. DANE has been disabled.\":true,\"Pyzor: sans réseau\":true,\"Autre\":true}"
+  curl() { cat >/dev/null; printf "%s\n200" "{\"methodResponses\":[[\"x:Action/set\",{\"created\":{\"r\":{\"id\":\"i\",\"warnings\":$fake_w}}},\"r\"]]}"; }
   out=$(echo "[]" | stalwart_api 2>&1 >/dev/null); rc=$?
-  [[ $rc == 0 && $out == *"DANE désactivé"* ]]'
+  [[ $rc == 0 && $out == "Attention : Stalwart : Autre
+Attention : Stalwart : DANE désactivé : le résolveur DNS ne valide pas DNSSEC
+Attention : Stalwart : Pyzor: sans réseau" ]] || { printf "    rc=%s sortie :\n%s\n" "$rc" "$out"; exit 1; }'
 # Review Focus 4 : mot de passe refusé par la règle de robustesse de Stalwart 1.0 (réponse réelle de la 1.0.1)
-ensure_refused() { # PROPRIÉTÉS DESCRIPTION → sortie de ensure Account
+refused_env=$(mktemp -p "$WORKDIR")
+ensure_refused() { # PROPRIÉTÉS DESCRIPTION → sortie de ensure Account (.env de test : refused_env)
   local fake_props=$1 fake_desc=$2
-  (stalwart_api() { local r; r=$(cat)
+  printf "%s\n" "MAIL_DOMAIN='a.fr'" "ADMIN_EMAIL_PASSWORD='faible'" >"$refused_env"
+  (ENV_FILE=$refused_env
+   stalwart_api() { local r; r=$(cat)
      case $r in
        *Account/query*) echo '{"methodResponses":[["q",{"ids":[]},"q"]]}' ;;
        *) jq -cn --argjson p "$fake_props" --arg d "$fake_desc" \
@@ -604,7 +610,10 @@ ensure_refused() { # PROPRIÉTÉS DESCRIPTION → sortie de ensure Account
    ensure Account '{"name":"zoe"}' <<<'{"name":"zoe"}') 2>&1
 }
 t "ensure Account : mot de passe trop faible → consigne claire" eq "$(ensure_refused '["secret"]' 'Password is too weak.')" \
-  "Erreur : mot de passe refusé par le serveur (Password is too weak.) : choisissez-en un plus long ou moins prévisible, puis relancez ./install.sh"
+  "Erreur : mot de passe refusé par le serveur (Password is too weak.). Relancez ./install.sh : un mot de passe robuste sera généré (ou choisissez-en un plus long ou moins prévisible avec ADMIN_EMAIL_PASSWORD=… ./install.sh)"
+# Une relance simple ne doit pas reprendre le mot de passe refusé : la clé quitte .env, les autres restent.
+t "ensure Account : mot de passe refusé retiré de .env" eq "$(cat "$refused_env")" "MAIL_DOMAIN='a.fr'"
+t "ensure Account : autre refus → .env intact" eq "$(ensure_refused '["email"]' 'Duplicate' >/dev/null; grep -c ADMIN_EMAIL_PASSWORD "$refused_env")" "1"
 t "ensure Account : autre refus → description brute" eq "$(ensure_refused '["email"]' 'Duplicate')" \
   "Erreur : création impossible : Account (Duplicate)"
 # dns_wait sur Stalwart 1.0 : Retry (transitoire, réessayé sans fin), Stalled, Failed
@@ -619,6 +628,8 @@ t "dns_wait : Retry au 1er essai → on attend encore (rc 3)" eq \
   "$(dns_wait_with "[$(task t1 '{"@type":"Retry","attemptNumber":1,"failureReason":"5xx"}')]" '[]')" "rc=3"
 t "dns_wait : Stalled → rc 1" eq \
   "$(dns_wait_with "[$(task t1 '{"@type":"Stalled","failureReason":"bloquée"}')]" '[]' | tail -1)" "rc=1"
+t "dns_wait : Stalled sans raison → « tâche bloquée par Stalwart »" eq \
+  "$(dns_wait_with "[$(task t1 '{"@type":"Stalled"}')]" '[]')" $'tâche bloquée par Stalwart\nrc=1'
 t "dns_wait : ancienne tâche en échec ignorée → succès" eq \
   "$(dns_wait_with "[$(task t0 '{"@type":"Retry","attemptNumber":9,"failureReason":"vieux"}')]" '["t0"]')" "rc=0"
 

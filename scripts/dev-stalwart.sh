@@ -12,12 +12,12 @@ netrc=$(mktemp); trap 'rm -f "$netrc"' EXIT
 printf 'machine 127.0.0.1 login %s password %s\n' "${ADMIN%%:*}" "${ADMIN#*:}" >"$netrc"
 api() { jq -c '{using: ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], methodCalls: .}' \
   | curl -fsS --netrc-file "$netrc" -H 'Content-Type: application/json' --data @- "$URL/jmap/"; }
-# api, puis arrêt si l'écriture est refusée (notCreated/notUpdated : mot de passe trop faible pour Stalwart 1.0…).
+# api, puis arrêt si l'écriture est refusée (erreur de méthode, notCreated/notUpdated : mot de passe trop faible pour Stalwart 1.0…).
 api_set() {
   local resp
   resp=$(api)
-  jq -e '.methodResponses[0][1] | ((.notCreated // {}) + (.notUpdated // {})) == {}' <<<"$resp" >/dev/null \
-    || { echo "Erreur : $1 refusé par Stalwart : $(jq -c '.methodResponses[0][1] | .notCreated // .notUpdated' <<<"$resp")" >&2; exit 1; }
+  jq -e '.methodResponses[0] | .[0] != "error" and ((.[1].notCreated // {}) + (.[1].notUpdated // {})) == {}' <<<"$resp" >/dev/null \
+    || { echo "Erreur : $1 refusé par Stalwart : $(jq -c '.methodResponses[0][1] | .notCreated // .notUpdated // .' <<<"$resp")" >&2; exit 1; }
 }
 
 docker compose -f compose.dev.yml up -d --wait >/dev/null

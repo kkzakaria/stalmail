@@ -295,7 +295,7 @@ make_netrc() {
 }
 
 stalwart_api() {
-  local netrc resp code refused warnings
+  local netrc resp code refused warnings w
   netrc=$(make_netrc "${API_AUTH:?API_AUTH non défini}")
   resp=$(jq -c '{using: ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], methodCalls: .}' \
     | curl -sS --netrc-file "$netrc" -H 'Content-Type: application/json' --data @- \
@@ -310,9 +310,16 @@ stalwart_api() {
   refused=$(jq -c '[.methodResponses[] | select(.[0] == "x:Action/set") | .[1] | (.notCreated // {}) + (.notUpdated // {})
       | select(length > 0)] | if length > 0 then . else empty end' <<<"$resp")
   if [[ -n $refused ]]; then warn "API Stalwart : action refusée : ${refused:0:300}"; return 1; fi
-  warnings=$(jq -c '[.methodResponses[] | select(.[0] == "x:Action/set") | .[1].created // {} | .[] | .warnings // empty
-      | select(length > 0)] | if length > 0 then . else empty end' <<<"$resp")
-  [[ -z $warnings ]] || warn "Stalwart : ${warnings:0:300}"
+  # Avertissements : un par ligne ; celui du résolveur sans DNSSEC (fréquent, sans gravité) est traduit.
+  warnings=$(jq -r '.methodResponses[] | select(.[0] == "x:Action/set") | .[1].created // {} | .[] | .warnings // {}
+      | if type == "object" then keys[] elif type == "array" then .[] else empty end' <<<"$resp")
+  while IFS= read -r w; do
+    case $w in
+      "") ;;
+      DnsResolver:*DNSSEC*) warn "Stalwart : DANE désactivé : le résolveur DNS ne valide pas DNSSEC" ;;
+      *) warn "Stalwart : ${w:0:300}" ;;
+    esac
+  done <<<"$warnings"
   printf '%s\n' "$resp"
 }
 
@@ -378,7 +385,9 @@ ensure() {
     desc=$(jq -r '.methodResponses[0][1].notCreated.n.description // empty' <<<"$resp")
     if jq -e '.methodResponses[0][1].notCreated.n.properties // [] | any(.[]; . == "secret" or startswith("credentials"))' \
         <<<"$resp" >/dev/null; then
-      die "mot de passe refusé par le serveur ($desc) : choisissez-en un plus long ou moins prévisible, puis relancez ./install.sh"
+      # Seul mot de passe créé par ensure : celui du premier utilisateur. Retiré de .env : une relance simple en génère un robuste.
+      sed -i '/^ADMIN_EMAIL_PASSWORD=/d' "$ENV_FILE"
+      die "mot de passe refusé par le serveur ($desc). Relancez ./install.sh : un mot de passe robuste sera généré (ou choisissez-en un plus long ou moins prévisible avec ADMIN_EMAIL_PASSWORD=… ./install.sh)"
     fi
     die "création impossible : $obj${desc:+ ($desc)}"
   fi
@@ -824,7 +833,7 @@ dns_wait() {
     tasks=$(dns_tasks "$did") || return 2
     reason=$(jq -r --argjson b "$before" '[.[] | select((.id | IN($b[])) | not) | .status
         | select(.["@type"] == "Failed" or .["@type"] == "Stalled" or (.["@type"] == "Retry" and (.attemptNumber // 0) >= 2))][0]
-      // empty | .failureReason // "tâche \(.["@type"])"' <<<"$tasks")
+      // empty | .failureReason // "tâche bloquée par Stalwart"' <<<"$tasks")
     if [[ -n $reason ]]; then printf '%s\n' "$reason"; return 1; fi
     jq -e --argjson b "$before" 'all(.[]; .id | IN($b[]))' <<<"$tasks" >/dev/null && return 0
     sleep 3
