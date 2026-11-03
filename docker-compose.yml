@@ -35,17 +35,19 @@ services:
       STALWART_PUBLIC_URL: https://${MAIL_HOSTNAME:?MAIL_HOSTNAME manquant dans .env}:${ADMIN_PORT:-8443}
     # IPv4 seulement (audit F1) : sans IPv6 sur le réseau compose, Docker relaie l'IPv6 en espace utilisateur et
     # Stalwart verrait tous ces clients sous l'adresse de la passerelle, qu'un seul abus ferait bannir.
+    # STALMAIL_BIND=127.0.0.1 (migration, avant la bascule) : contrôle complet sans rien accepter de l'extérieur.
     ports:
-      - "0.0.0.0:25:25"
-      - "0.0.0.0:465:465"
-      - "0.0.0.0:993:993"
-      - "0.0.0.0:4190:4190"
-      - "0.0.0.0:${ADMIN_PORT:-8443}:443"
+      - "${STALMAIL_BIND:-0.0.0.0}:25:25"
+      - "${STALMAIL_BIND:-0.0.0.0}:465:465"
+      - "${STALMAIL_BIND:-0.0.0.0}:993:993"
+      - "${STALMAIL_BIND:-0.0.0.0}:4190:4190"
+      - "${STALMAIL_BIND:-0.0.0.0}:${ADMIN_PORT:-8443}:443"
       # API d'administration pour install.sh : boucle locale uniquement.
       - "127.0.0.1:${STALWART_API_PORT:-18080}:8080"
     volumes:
-      - stalwart-etc:/etc/stalwart
-      - stalwart-data:/var/lib/stalwart
+      # Données de Stalwart 1.0 ; stalwart-etc et stalwart-data (0.16) ne servent plus que de source à la migration.
+      - stalwart-v1-etc:/etc/stalwart
+      - stalwart-v1-data:/var/lib/stalwart
       # Hors sauvegarde : l'historique survit aux recréations du conteneur, sans purge (~0,2 Mo par jour).
       - stalwart-logs:/var/log/stalwart
     healthcheck:
@@ -75,8 +77,8 @@ services:
       MTA_STS: ${MTA_STS:-off}
       AUTOCONFIG: ${AUTOCONFIG:-off}
     ports:
-      - "0.0.0.0:80:80"
-      - "0.0.0.0:${WEBMAIL_PORT:-443}:${WEBMAIL_PORT:-443}"
+      - "${STALMAIL_BIND:-0.0.0.0}:80:80"
+      - "${STALMAIL_BIND:-0.0.0.0}:${WEBMAIL_PORT:-443}:${WEBMAIL_PORT:-443}"
     volumes:
       - caddy-data:/data
       - caddy-config:/config
@@ -87,9 +89,26 @@ services:
       retries: 30
     logging: *logging
 
+  # Migration de Stalwart 0.16 vers 1.0 (./install.sh upgrade) : outil officiel, lancé seulement par
+  # « compose --profile migrate run ». Lit la 0.16, écrit la 1.0 et l'état de la migration ; aucun réseau.
+  stalwart-migrate:
+    image: stalwartlabs/stalwart-migrate:1.0.5@sha256:37c2aaea4c4500d9cc9f39d67dbdbd5ccab42c4ea89a26f064f4f53941f58dd6
+    profiles: [migrate]
+    network_mode: none
+    volumes:
+      - stalwart-etc:/etc/stalwart:ro
+      - stalwart-data:/var/lib/stalwart
+      - stalwart-v1-etc:/etc/stalwart-v1
+      - stalwart-v1-data:/var/lib/stalwart-v1
+      - stalwart-migrate:/var/lib/stalwart-migrate
+    logging: *logging
+
 volumes:
   stalwart-etc:
   stalwart-data:
+  stalwart-v1-etc:
+  stalwart-v1-data:
+  stalwart-migrate:
   stalwart-logs:
   caddy-data:
   caddy-config:

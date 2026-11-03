@@ -265,8 +265,8 @@ t "refus : retour à une mineure antérieure" eq "$(upgrade_refusal_msg v0.16.24
   "retour de Stalwart v0.16.24 à v0.15.9 non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)"
 t "refus : retour à un correctif antérieur" eq "$(upgrade_refusal_msg v0.16.27 v0.16.24)" \
   "retour de Stalwart v0.16.27 à v0.16.24 non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)"
-t "refus : changement de majeure" eq "$(upgrade_refusal_msg v0.16.27 v1.0.1)" \
-  "Stalwart v0.16.27 → v1.0.1 change de version majeure : ./install.sh upgrade ne s'en charge pas, suivez la migration décrite dans le CHANGELOG de la version cible"
+t "refus : changement de majeure" eq "$(upgrade_refusal_msg v1.0.1 v2.0.0)" \
+  "Stalwart v1.0.1 → v2.0.0 change de version majeure : ./install.sh upgrade ne s'en charge pas, suivez la migration décrite dans le CHANGELOG de la version cible"
 
 # shellcheck disable=SC2016
 # STALMAIL_VERSION exportée par l'opérateur : ignorée
@@ -770,5 +770,246 @@ out=$( (STALMAIL_DIR=$(mktemp -d); stalwart_api() { jq -cn --argjson l "$many" '
 t "bans_status : nombreux récidivistes → pas d'arrêt (SIGPIPE)" grep -q "rc=0" <<<"$out"
 t "bans_status : cinq récidivistes au plus" test "$(grep -c "bannie plusieurs fois" <<<"$out")" = 5
 t "recidivists : adresses bannies au moins deux fois" eq "$(recidivists <<<'[{"address":"1.2.3.4"},{"address":"5.6.7.8"},{"address":"1.2.3.4"},{"address":"9.9.9.9"},{"address":"9.9.9.9"},{"address":"9.9.9.9"}]')" $'9.9.9.9 (3)\n1.2.3.4 (2)'
+# ---------- 1.0.0 : migration Stalwart 0.16.27 → 1.0 ----------
+t "migration : v0.16.27 → v1.0.1 admise" stalwart_step_allowed v0.16.27 v1.0.1
+t "migration : v0.16.27 → v1.0.2 admise" stalwart_step_allowed v0.16.27 v1.0.2
+t "migration : v0.16.27 → v1.0.9 admise" stalwart_step_allowed v0.16.27 v1.0.9
+t "migration : v0.16.26 → v1.0.1 refusée" eq "$(stalwart_step_allowed v0.16.26 v1.0.1; echo $?)" 1
+t "migration : v0.16.27 → v1.1.0 refusée" eq "$(stalwart_step_allowed v0.16.27 v1.1.0; echo $?)" 1
+t "migration : v1.0.1 → v0.16.27 refusée" eq "$(stalwart_step_allowed v1.0.1 v0.16.27; echo $?)" 1
+t "migration : v1.0.1 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.0.1 v2.0.0; echo $?)" 1
+t "1.0 : v1.0.1 → v1.0.2 admise" stalwart_step_allowed v1.0.1 v1.0.2
+t "0.x inchangé : +1 mineure admise" stalwart_step_allowed v0.16.24 v0.17.0
+t "0.x inchangé : +2 mineures refusées" eq "$(stalwart_step_allowed v0.16.24 v0.18.0; echo $?)" 1
+t "refus : 0.16 antérieure à 0.16.27 → stalmail 0.4.2 d'abord" has "$(upgrade_refusal_msg v0.16.26 v1.0.1)" "./install.sh upgrade 0.4.2"
+# shellcheck disable=SC2016
+t "migration : seulement de 0.x vers 1.x" bash -c 'source ./install.sh; stalwart_migrates v0.16.27 v1.0.1 && ! stalwart_migrates v1.0.1 v1.0.2 && ! stalwart_migrates v0.16.24 v0.16.27'
+
+# migration_prereqs (Review Focus 1) : docker et df simulés. $1 : DockerRootDir (vide : df en échec), $2/$3 : Kio libres
+# sur DockerRootDir et sur « . », $4 : taille de stalwart-data (Kio), $5 : version de l'outil.
+prereqs() {
+  ROOT_FREE=$2 DOT_FREE=$3 SIZE=$4 TOOL=$5 DROOT=$1 bash -c '
+    source ./install.sh; set +e; PROJECT=p STALMAIL_DIR=$PWD
+    git() { [[ $2 == v1.0.0:docker-compose.yml ]] && echo "    image: stalwartlabs/stalwart-migrate:1.0.5@sha256:abc"; }
+    docker() {
+      case "$*" in
+        info*) echo "$DROOT" ;;
+        *"p_stalwart-data:/v:ro"*"du -sk /v") printf "%s\t/v\n" "$SIZE" ;;
+        *"stalwart-migrate:1.0.5@sha256:abc --version") echo "stalwart-migrate $TOOL" ;;
+        *) echo "docker inattendu : $*" >&2; return 1 ;;
+      esac; }
+    df() { case $2 in /docker) echo h; echo "x 1 1 $ROOT_FREE 1% /docker" ;; .) echo h; echo "x 1 1 $DOT_FREE 1% /" ;; *) return 1 ;; esac; }
+    ( migration_prereqs v1.0.0 ); echo "rc=$?"' 2>&1
+}
+t "prérequis : espace suffisant → admis" has "$(prereqs /docker 5000000 5000000 100000 1.0.5)" "rc=0"
+out=$(prereqs /docker 1200000 5000000 100000 1.0.5)
+t "prérequis : DockerRootDir < 2 × taille + 1 Gio → refus" has "$out" "rc=1"
+t "prérequis : place nécessaire indiquée (1220 Mo)" has "$out" "1220 Mo"
+out=$(prereqs /docker 5000000 50000 100000 1.0.5)
+t "prérequis : « . » < taille (archive) → refus" has "$out" "rc=1"
+t "prérequis : place de la sauvegarde indiquée (98 Mo)" has "$out" "98 Mo"
+out=$(prereqs "" 0 5000000 100000 1.0.5)
+t "prérequis : df en échec sur DockerRootDir → avertissement" has "$out" "Attention : "
+t "prérequis : df en échec sur DockerRootDir → mesure sur « . »" has "$out" "rc=0"
+t "prérequis : df en échec et « . » trop petit → refus" has "$(prereqs "" 0 1100000 100000 1.0.5)" "rc=1"
+out=$(prereqs /docker 5000000 5000000 100000 1.0.4)
+t "prérequis : outil 1.0.4 → refus" has "$out" "rc=1"
+t "prérequis : outil trop ancien nommé" has "$out" "1.0.5"
+# shellcheck disable=SC2016
+t "check-upgrade : prérequis seulement pour l'étape qui migre" bash -c '
+  source ./install.sh; set +e
+  git() { case $2 in a:*) echo "image: stalwartlabs/stalwart:v0.16.27@x" ;; b:*) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; c:*) echo "image: stalwartlabs/stalwart:v1.0.2@x" ;; esac; }
+  migration_prereqs() { echo "PREREQS $*"; }
+  [[ $(cmd_check_upgrade a b) == "PREREQS b" && -z $(cmd_check_upgrade b c) ]]'
+
+# cmd_apply_upgrade d'une étape qui migre : migrate_stalwart, jamais le compose up ordinaire ni le trap rollback_upgrade
+apply_migrating() {
+  CHECKED=$1 FROM=$2 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
+    load_env() { STALMAIL_VERSION=0.4.2; }; health_check() { echo "santé-nouvelle" >>"$calls"; }
+    git() { case $1 in
+        show) case $2 in HEAD:docker-compose.yml) echo "image: stalwartlabs/stalwart:$FROM@x" ;; *:docker-compose.yml) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; esac ;;
+        rev-parse) echo abc ;; symbolic-ref) echo main ;; *) echo "git $*" >>"$calls" ;; esac; }
+    bash() { echo "bash $*" >>"$calls"; }
+    compose() { echo "compose $*" >>"$calls"; }
+    do_backup() { echo "do_backup $*" >>"$calls"; echo backups/a.tar.gz; }
+    cmd_post_upgrade() { echo "post-upgrade" >>"$calls"; }
+    migrate_stalwart() { echo "migrate_stalwart archive=$archive $(trap -p INT TERM HUP | grep -c rollback_upgrade)" >>"$calls"; }
+    STALMAIL_HEALTH_CHECKED=$CHECKED cmd_apply_upgrade 0.4.2 1.0.0 >/dev/null 2>&1; echo "rc=$?" >>"$calls"
+    cat "$calls"'
+}
+out=$(apply_migrating 1 v0.16.27)
+t "apply-upgrade qui migre : migrate_stalwart appelé" has "$out" "migrate_stalwart archive=backups/a.tar.gz 0"
+t "apply-upgrade qui migre : sauvegarde des volumes 0.16" has "$out" "do_backup stalwart-etc stalwart-data"
+t "apply-upgrade qui migre : outil téléchargé" has "$out" "pull -q stalwart stalwart-migrate"
+# shellcheck disable=SC2016
+t "apply-upgrade qui migre : aucun compose up ordinaire" bash -c '! grep -q "compose up" <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "apply-upgrade qui migre : santé déjà contrôlée, non refaite" bash -c '! grep -q "health-check\|santé-nouvelle" <<<"$1"' _ "$out"
+out=$(apply_migrating "" v0.16.27)
+# shellcheck disable=SC2016
+t "apply-upgrade qui migre : santé de départ par install.sh sur le disque" bash -c 'grep -q "^bash .*/install.sh health-check$" <<<"$1" && ! grep -q santé-nouvelle <<<"$1"' _ "$out"
+out=$(apply_migrating "" v1.0.1)
+# shellcheck disable=SC2016
+t "apply-upgrade sans migration (1.0 → 1.0) : voie ordinaire" bash -c 'grep -q "compose up -d --no-build --force-recreate --wait" <<<"$1" && grep -q santé-nouvelle <<<"$1" && ! grep -q migrate_stalwart <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "apply-upgrade 1.0.0 1.0.0 : voie ordinaire, sans migration" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
+  load_env() { STALMAIL_VERSION=1.0.0; }; health_check() { :; }
+  git() { case $1 in show) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
+  compose() { echo "compose $*" >>"$calls"; }; do_backup() { echo a.tar.gz; }; cmd_post_upgrade() { :; }
+  migrate_stalwart() { echo MIGRATE >>"$calls"; }
+  STALMAIL_HEALTH_CHECKED=1 cmd_apply_upgrade 1.0.0 1.0.0 >/dev/null 2>&1
+  grep -q "compose up" "$calls" && ! grep -q MIGRATE "$calls"'
+
+# migrate_stalwart : séquence complète (compose et docker simulés), $MIGFAIL : motif de la commande qui échoue
+migrate_run() {
+  MIGFAIL=${1:-} REPORT=${2:-[]} HEALTH=${3:-0} bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls; mkdir backups; PROJECT=p
+    cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=backups/a.tar.gz STALWART_ADMIN=admin:x
+    log() { echo "$*" >>"$calls"; }
+    compose() { local c="compose ${STALMAIL_BIND:+STALMAIL_BIND=$STALMAIL_BIND }$*"; log "$c"; [[ -n $MIGFAIL && $c == *$MIGFAIL* ]] && return 1
+      case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "$REPORT" ;; esac; return 0; }
+    docker() { log "docker $*"; return 0; }
+    env_set() { log "env_set $*"; }
+    oauth_scopes_ensure() { log "oauth_scopes_ensure API_AUTH=$API_AUTH"; return 2; }
+    cmd_post_upgrade() { log post-upgrade; }
+    health_check() { log health_check; ((HEALTH == 0)); }
+    sleep() { log "sleep $*"; }
+    migration_abort() { log "ABORT $1 | ${2:-}"; exit 1; }
+    ( migrate_stalwart ) >/dev/null 2>"$PWD/err"; log "rc=$?"
+    cat "$calls" "$PWD/err"'
+}
+out=$(migrate_run)
+order=$(grep -oE 'docker ps -aq|docker volume rm [^ ]*_stalwart-v1-etc|stalwart-migrate --version|docker run --rm -i|stalwart-migrate prepare|stalwart-migrate run --log-format text --source|compose stop stalwart|run --log-format text --final|stalwart-migrate verify|stalwart-migrate report|env_set STALMAIL_VERSION 1.0.0|STALMAIL_BIND|oauth_scopes_ensure|post-upgrade|compose up -d --no-build --force-recreate --wait --wait-timeout 300$|health_check|rc=0' <<<"$out" | paste -sd'>' -)
+t "migrate_stalwart : ordre des points 1 à 8" eq "$order" \
+  "docker ps -aq>docker volume rm p_stalwart-v1-etc>stalwart-migrate --version>docker run --rm -i>stalwart-migrate prepare>stalwart-migrate run --log-format text --source>compose stop stalwart>run --log-format text --final>stalwart-migrate verify>stalwart-migrate report>env_set STALMAIL_VERSION 1.0.0>STALMAIL_BIND>oauth_scopes_ensure>post-upgrade>compose up -d --no-build --force-recreate --wait --wait-timeout 300>health_check>rc=0"
+# shellcheck disable=SC2016
+t "migrate_stalwart : chaque commande de l'outil par compose run --rm -T" bash -c '! grep "stalwart-migrate [a-z-]" <<<"$1" | grep -v "^docker" | grep -qv "compose --profile migrate run --rm -T stalwart-migrate"' _ "$out"
+# shellcheck disable=SC2016
+t "migrate_stalwart : finale avec file et tâches, sans options dangereuses" bash -c 'grep -- "--final" <<<"$1" | grep -q -- "--yes --include queue,tasks" && ! grep -qE -- "--allow-mass-removal|--force-after-final|--allow-errors" <<<"$1"' _ "$out"
+t "migrate_stalwart : options de l'essai (cible, state, path-map)" has "$out" "--source /etc/stalwart/config.json --target /etc/stalwart-v1/config.json --state /var/lib/stalwart-migrate --target-path-map /var/lib/stalwart=/var/lib/stalwart-v1"
+t "migrate_stalwart : ports sur 127.0.0.1 avant la bascule" has "$out" "compose STALMAIL_BIND=127.0.0.1"
+t "migrate_stalwart : scopes OAuth avec l'admin" has "$out" "oauth_scopes_ensure API_AUTH=admin:x"
+# shellcheck disable=SC2016
+t "migrate_stalwart : fichiers 0600 et 2000:2000" bash -c 'grep -q "chown 2000:2000 /e /d /m" <<<"$1" && grep -q "chmod 600 /e/config.json /m/answers.toml" <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "migrate_stalwart : volumes v1 et state supprimés s'ils existent" bash -c 'grep -q "volume rm p_stalwart-v1-data" <<<"$1" && grep -q "volume rm p_stalwart-migrate" <<<"$1"' _ "$out"
+for p in "--version:préparation de l'outil" "prepare:préparation" "--source /etc/stalwart/config.json --target:copie à chaud" "stop stalwart:arrêt" "verify:vérification" "STALMAIL_BIND:démarrage"; do
+  t "migrate_stalwart : échec « ${p%%:*} » → migration_abort (${p#*:})" has "$(migrate_run "${p%%:*}")" "ABORT ${p#*:}"
+done
+# shellcheck disable=SC2016
+t "migrate_stalwart : prepare en échec → rien d'arrêté" bash -c '! grep -q "compose stop" <<<"$1"' _ "$(migrate_run prepare)"
+out=$(migrate_run "" '[{"object":"Email","category":"failed","message":"blob perdu"}]')
+t "migrate_stalwart : rapport avec erreurs → annulation, erreurs reprises" has "$out" "ABORT rapport de migration | erreurs de l'outil de migration : blob perdu"
+t "migrate_stalwart : rapport avec erreurs → signaler le problème" has "$out" "signalez le problème"
+# Ruling --allow-errors : finale en échec dont toutes les erreurs sont des échantillons antispam → relancée une fois
+spam='[{"object":"SpamTrainingSample","category":"failed","message":"blob absent"}]'
+out=$(migrate_run "--final --yes --include queue,tasks --source" "$spam")
+t "allow-errors : échantillons antispam seuls → finale relancée avec --allow-errors" has "$out" "--final --yes --include queue,tasks --allow-errors"
+t "allow-errors : la sortie le dit" has "$out" "antispam"
+t "allow-errors : migration menée à son terme" has "$out" "rc=0"
+out=$(migrate_run "--final --yes --include queue,tasks --source" '[{"object":"SpamTrainingSample","category":"failed","message":"a"},{"object":"Email","category":"failed","message":"b"}]')
+# shellcheck disable=SC2016
+t "allow-errors : autre erreur → annulation, sans --allow-errors" bash -c 'grep -q "ABORT copie finale | erreurs de l.outil de migration : b ;" <<<"$1" && ! grep -q -- --allow-errors <<<"$1"' _ "$out"
+t "allow-errors : finale en échec sans rapport d'erreurs → annulation" has "$(migrate_run "--final --yes --include queue,tasks --source")" "ABORT copie finale"
+# Review Focus 6 : échec persistant après la bascule → 3 contrôles à 10 s, message autonome, rc 1, sans annulation
+out=$(migrate_run "" "[]" 1)
+# shellcheck disable=SC2016
+t "bascule : santé refaite 3 fois à 10 s" bash -c '[[ $(grep -c ^health_check <<<"$1") == 3 && $(grep -c "^sleep 10" <<<"$1") == 2 ]]' _ "$out"
+# shellcheck disable=SC2016
+t "bascule : échec persistant → rc 1, sans annulation" bash -c 'grep -q rc=1 <<<"$1" && ! grep -q ABORT <<<"$1"' _ "$out"
+t "bascule : échec persistant → message de la 1.0.0" has "$out" "Ne restaurez aucune sauvegarde"
+msg=$(migration_post_switch_msg 1.0.0 2>&1)
+# shellcheck disable=SC2016
+t "message post-bascule : Stalwart 1.0 en service, données migrées" bash -c 'grep -q "Stalwart 1.0 est en service" <<<"$1" && grep -q "données sont migrées" <<<"$1"' _ "$msg"
+t "message post-bascule : relancer upgrade 1.0.0, pas latest" has "$msg" "./install.sh upgrade 1.0.0 (pas « latest »)"
+t "message post-bascule : aucune sauvegarde à restaurer" has "$msg" "Ne restaurez aucune sauvegarde : elles datent d'avant la migration"
+t "message post-bascule : lignes « arrêtée en 0.4.2 » à ignorer" has "$msg" "« arrêtée en 0.4.2 »"
+
+# Review Focus 2 : Ctrl-C, kill ou coupure SSH pendant la finale → migration_abort ; trap retiré à la bascule
+sigtest() {
+  SIG=$1 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups
+    cur=0.4.2 target=1.0.0 prev_ref=main archive=a STALWART_ADMIN=a:b
+    compose() { case "$*" in *--final*) kill -"$SIG" "$me"; command sleep 0.2 ;; *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;;
+        *"up -d --no-build --force-recreate --wait --wait-timeout 300") echo "trap à la bascule : $(trap -p INT TERM HUP | grep -c migration_abort)" >&2 ;; esac; }
+    docker() { :; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }; health_check() { :; }
+    migration_abort() { echo "ABORT $1"; exit 1; }
+    ( me=$BASHPID; migrate_stalwart; echo "rc=$?" ); cat backups/migration.log 2>/dev/null' 2>&1
+}
+t "INT pendant la finale → migration_abort" has "$(sigtest INT)" "ABORT"
+t "TERM pendant la finale → migration_abort" has "$(sigtest TERM)" "ABORT"
+t "HUP (coupure SSH) pendant la finale → migration_abort" has "$(sigtest HUP)" "ABORT connexion coupée"
+# shellcheck disable=SC2016
+t "bascule : trap migration_abort retiré" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups
+  cur=0.4.2 target=1.0.0 prev_ref=main archive=a STALWART_ADMIN=a:b
+  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;;
+      *STALMAIL_BIND*) ;; *"up -d --no-build --force-recreate --wait --wait-timeout 300") trap -p INT TERM HUP >"$PWD/traps" ;; esac; }
+  docker() { :; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }; health_check() { :; }
+  migrate_stalwart >/dev/null 2>&1
+  [[ -e $PWD/traps ]] && ! grep -q migration_abort "$PWD/traps" && [[ -z $(trap -p INT) ]]'
+
+# migration_abort : ordre, options, messages
+abort_run() {
+  HEALTH=$1 UPFAIL=${2:-0} bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls; PROJECT=p
+    cur=0.4.2 target=1.0.0 prev_ref=main archive=backups/a.tar.gz
+    log() { echo "$*" >>"$calls"; }
+    docker() { log "docker $*"; [[ $1 == ps ]] && echo c1; return 0; }
+    git() { log "git $*"; }
+    env_set() { log "env_set $*"; }
+    compose() { log "compose $*"; [[ $1 == up ]] && return "$UPFAIL"; return 0; }
+    bash() { log "bash $*"; return "$HEALTH"; }
+    out=$( (migration_abort "copie finale") 2>&1 ); log "rc=$?"; log "$out"
+    cat "$calls"'
+}
+out=$(abort_run 0)
+order=$(grep -oE '^docker ps|^docker rm -f c1|^git checkout -q main|^env_set STALMAIL_VERSION 0.4.2|^compose up -d --no-build --force-recreate --wait --wait-timeout 300$|^bash .*install.sh health-check|^rc=1' <<<"$out" | sed 's|^bash .*/install.sh|bash install.sh|' | paste -sd'>' -)
+t "migration_abort : ordre (outil, checkout, version, up, santé)" eq "$order" \
+  "docker ps>docker rm -f c1>git checkout -q main>env_set STALMAIL_VERSION 0.4.2>compose up -d --no-build --force-recreate --wait --wait-timeout 300>bash install.sh health-check>rc=1"
+# shellcheck disable=SC2016
+t "migration_abort : jamais de down" bash -c '! grep -q "compose.* down" <<<"$1"' _ "$out"
+t "migration_abort : conteneur de l'outil cherché par labels du projet" has "$out" "docker ps -aq --filter label=com.docker.compose.project=p --filter label=com.docker.compose.service=stalwart-migrate"
+t "migration_abort : santé OK → « rien n'est perdu »" has "$out" "migration annulée à l'étape copie finale : version 0.4.2 restaurée, rien n'est perdu ("
+t "migration_abort : santé en échec → « ne répond pas »" has "$(abort_run 1)" "migration annulée, mais l'ancienne version ne répond pas : "
+t "migration_abort : up en échec → « ne répond pas »" has "$(abort_run 0 1)" "migration annulée, mais l'ancienne version ne répond pas : "
+# Second signal pendant l'annulation : consigne, jamais un état muet
+# shellcheck disable=SC2016
+t "migration_abort : second Ctrl-C → consigne d'intervention" bash -c '
+  source ./install.sh; set +e
+  cur=0.4.2 target=1.0.0 prev_ref=main archive=a STALMAIL_DIR=$PWD
+  docker() { :; }; git() { :; }; env_set() { :; }; bash() { :; }
+  compose() { [[ $1 == up ]] && { kill -INT "$BASHPID"; command sleep 0.2; }; return 0; }
+  out=$( (migration_abort "copie finale") 2>&1 )
+  [[ $out == *"annulation interrompue : la 0.16 et ses données sont intactes ; git checkout main puis docker compose up -d"* ]]'
+# shellcheck disable=SC2016
+t "migration_abort : HUP pendant l'annulation ignoré (l'annulation va au bout)" bash -c '
+  source ./install.sh; set +e
+  cur=0.4.2 target=1.0.0 prev_ref=main archive=a STALMAIL_DIR=$PWD
+  docker() { :; }; git() { :; }; env_set() { :; }; bash() { :; }
+  compose() { [[ $1 == up ]] && { kill -HUP "$BASHPID"; command sleep 0.2; }; return 0; }
+  out=$( (migration_abort "copie finale") 2>&1 )
+  [[ $out == *"rien n'"'"'est perdu"* ]]'
+# shellcheck disable=SC2016
+# Coupure SSH pendant la sauvegarde des volumes 0.16 : Stalwart redémarré (sinon la 0.16 resterait arrêtée)
+t "HUP pendant la sauvegarde : Stalwart redémarré" bash -c '
+  source ./install.sh; set +e
+  STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp)
+  compose() { echo "compose $*" >>"$calls"; }
+  docker() { kill -HUP "$BASHPID"; sleep 1; }
+  wait_http() { :; }
+  ( cd "$(mktemp -d)" && do_backup stalwart-etc stalwart-data ) >/dev/null 2>&1
+  grep -q "compose start stalwart" "$calls"'
+t "contrat : la santé de départ et d'annulation de l'étape qui migre est celle de la version de départ" \
+  bash -c 'sed -n "/^# Contrat inter-versions/,/^cmd_apply_upgrade()/p" install.sh | grep -q "migration_post_switch_msg"'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

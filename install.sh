@@ -131,6 +131,15 @@ upgrade_refusal_msg() {
     printf 'retour de Stalwart %s à %s non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)\n' "$1" "$2"
     return
   fi
+  # Stalwart 1.0 : la migration part de 0.16.27 exactement (stalmail 0.4.2) et aboutit en 1.0.x (stalmail 1.0.0).
+  if [[ $1 == v0.* && $2 == v1.* ]]; then
+    if [[ $1 == v0.16.27 ]]; then
+      printf "Stalwart %s → %s : installez d'abord stalmail 1.0.0 (./install.sh upgrade 1.0.0), puis relancez la mise à jour\n" "$1" "$2"
+    else
+      printf "Stalwart %s → %s : installez d'abord stalmail 0.4.2 (./install.sh upgrade 0.4.2), puis relancez la mise à jour\n" "$1" "$2"
+    fi
+    return
+  fi
   if [[ ${c%.*} != "${t%.*}" ]]; then
     printf "Stalwart %s → %s change de version majeure : ./install.sh upgrade ne s'en charge pas, suivez la migration décrite dans le CHANGELOG de la version cible\n" "$1" "$2"
     return
@@ -144,6 +153,13 @@ stalwart_upgrade_allowed() {
   cur=$(minor_of "$1"); tgt=$(minor_of "$2")
   ! version_lt "$1" "$2" && [[ ${cur%.*} == "${tgt%.*}" ]] && ((${tgt#*.} - ${cur#*.} <= 1))
 }
+
+# Étape admise par le garde-fou : règles 0.x (au plus une mineure), ou la migration de 0.16.27 vers toute 1.0.x
+# (stalwart-migrate cible le schéma de la 1.0, pas un correctif).
+stalwart_step_allowed() { stalwart_upgrade_allowed "$1" "$2" || [[ $1 == v0.16.27 && $2 =~ ^v1\.0\.[0-9]+$ ]]; }
+
+# Vrai si l'étape de Stalwart $1 → $2 (déjà admise) migre les données vers Stalwart 1.0.
+stalwart_migrates() { [[ $1 == v0.* && $2 == v1.* ]]; }
 
 changelog_between() {
   awk -v from="$2" -v to="$3" '
@@ -1242,24 +1258,25 @@ bans_status() {
 
 ALPINE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
 
+# Volumes de Stalwart $1 et $2 (par défaut ceux de la 1.0 ; la migration sauvegarde ceux de la 0.16).
 do_backup() {
-  local ts dir out
+  local etc=${1:-stalwart-v1-etc} data=${2:-stalwart-v1-data} ts dir out
   ts=$(date -u +%Y%m%dT%H%M%SZ) || die "date indisponible"
   mkdir -p backups || die "création de backups/ impossible"
   dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
   out=$(backup_path backups "$ts") || die "nom d'archive impossible"
   info "Sauvegarde : arrêt de Stalwart…" >&2
   # Armé avant l'arrêt (gracieux, plusieurs secondes) : compose start sur un conteneur actif ne fait rien.
-  trap 'compose start stalwart >/dev/null 2>&1; exit 130' INT TERM
-  compose stop stalwart >/dev/null || { trap - INT TERM; die "impossible d'arrêter Stalwart : sauvegarde annulée"; }
-  if ! docker run --rm -v "${PROJECT}_stalwart-etc:/v/etc:ro" -v "${PROJECT}_stalwart-data:/v/data:ro" "$ALPINE" \
+  trap 'compose start stalwart >/dev/null 2>&1; exit 130' INT TERM HUP
+  compose stop stalwart >/dev/null || { trap - INT TERM HUP; die "impossible d'arrêter Stalwart : sauvegarde annulée"; }
+  if ! docker run --rm -v "${PROJECT}_$etc:/v/etc:ro" -v "${PROJECT}_$data:/v/data:ro" "$ALPINE" \
       tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
     compose start stalwart >/dev/null
-    trap - INT TERM
+    trap - INT TERM HUP
     die "sauvegarde des volumes impossible"
   fi
-  compose start stalwart >/dev/null || { trap - INT TERM; die "Stalwart ne redémarre pas après la sauvegarde"; }
-  trap - INT TERM
+  compose start stalwart >/dev/null || { trap - INT TERM HUP; die "Stalwart ne redémarre pas après la sauvegarde"; }
+  trap - INT TERM HUP
   wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
   if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
     rm -f "$out.part"
@@ -1271,12 +1288,12 @@ do_backup() {
 }
 
 restore_backup() {
-  local archive=$1 dir
+  local archive=$1 etc=${2:-stalwart-v1-etc} data=${3:-stalwart-v1-data} dir
   dir=$(mktemp -d -p "$WORKDIR") || return 1
   { tar xzf "$archive" -C "$dir" && gzip -t "$dir/volumes.tar.gz" && tar tzf "$dir/volumes.tar.gz" >/dev/null && [[ -s $dir/env ]]; } 2>/dev/null \
     || die "sauvegarde $archive illisible : volumes non modifiés"
   compose stop stalwart >/dev/null 2>&1 || { warn "impossible d'arrêter Stalwart : volumes non modifiés"; return 1; }
-  docker run --rm -i -v "${PROJECT}_stalwart-etc:/v/etc" -v "${PROJECT}_stalwart-data:/v/data" "$ALPINE" \
+  docker run --rm -i -v "${PROJECT}_$etc:/v/etc" -v "${PROJECT}_$data:/v/data" "$ALPINE" \
     sh -c 'find /v/etc /v/data -mindepth 1 -delete && tar xzf - -C /v' <"$dir/volumes.tar.gz" \
     || { warn "restauration des volumes impossible"; return 1; }
   { cp "$dir/env" "$ENV_FILE" && chmod 600 "$ENV_FILE"; } || { warn "restauration de .env impossible"; return 1; }
@@ -1325,12 +1342,202 @@ rollback_upgrade() {
   die "mise à jour annulée, version $cur restaurée"
 }
 
+# ---------- Migration vers Stalwart 1.0 (stalmail 1.0.0) ----------
+# Outil officiel stalwart-migrate (service compose à profil migrate) : la 0.16 est lue dans stalwart-etc et stalwart-data,
+# la 1.0 écrite dans stalwart-v1-etc et stalwart-v1-data, l'état de la migration gardé dans stalwart-migrate.
+
+MIGRATE_STATE=/var/lib/stalwart-migrate
+# Configuration cible au même chemin que la 0.16, réécrit par --target-path-map (variante validée par l'essai du 2026-11-01).
+MIGRATE_OPTS=(--source /etc/stalwart/config.json --target /etc/stalwart-v1/config.json --state "$MIGRATE_STATE"
+  --target-path-map /var/lib/stalwart=/var/lib/stalwart-v1)
+
+# Une sous-commande de l'outil ; journaux en texte (une ligne JSON par message hors terminal, sinon).
+mig() { local c=$1; shift; compose --profile migrate run --rm -T stalwart-migrate "$c" --log-format text "$@"; }
+
+mib() { printf '%s Mo' $((($1 + 1023) / 1024)); }
+
+# Vrai si « stalwart-migrate X.Y.Z » ($1) est la 1.0.5 ou plus (corrige les faux VanishedEmail de verify).
+migrate_tool_ok() { local v; v=$(awk '{ print $2 }' <<<"$1"); [[ -n $v ]] && ! version_lt 1.0.5 "$v"; }
+
+# Prérequis de la migration vers la version $1 (référence git), avant la confirmation : outil ≥ 1.0.5, place pour une copie
+# des données (DockerRootDir : autre partition, ou disque d'une VM sous Docker Desktop) et pour la sauvegarde (dossier de stalmail).
+migration_prereqs() {
+  local img v size root free need
+  img=$(git show "$1:docker-compose.yml" | grep -oE 'stalwartlabs/stalwart-migrate:[^[:space:]"]+' | head -n 1)
+  v=$(docker run --rm --network none "$img" --version 2>/dev/null) || v=
+  migrate_tool_ok "$v" || die "outil de migration ${v:-introuvable} : la version 1.0.5 ou plus est requise"
+  size=$(docker run --rm -v "${PROJECT}_stalwart-data:/v:ro" "$ALPINE" du -sk /v | awk '{ print $1 }') || size=
+  [[ $size =~ ^[0-9]+$ ]] || die "taille des données du serveur mail illisible : migration impossible"
+  root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || root=
+  if ! free=$(df -Pk "$root" 2>/dev/null | awk 'NR == 2 { print $4 }') || [[ -z $free ]]; then
+    warn "espace libre de Docker (${root:-dossier inconnu}) non mesurable d'ici : mesuré sur le dossier de stalmail"
+    free=$(df -Pk . | awk 'NR == 2 { print $4 }')
+  fi
+  need=$((2 * size + 1024 * 1024))
+  ((free >= need)) || die "espace disque insuffisant pour la migration : $(mib "$need") nécessaires pour les données de Docker${root:+ ($root)}, $(mib "$free") libres"
+  free=$(df -Pk . | awk 'NR == 2 { print $4 }')
+  ((free >= size)) || die "espace disque insuffisant pour la sauvegarde d'avant la migration : $(mib "$size") nécessaires dans $STALMAIL_DIR, $(mib "$free") libres"
+}
+
+# Contrôle de santé du install.sh sur le disque : avant le git checkout de l'étape qui migre et après celui de son
+# annulation, c'est celui de la version de départ, qui parle le langage de Stalwart 0.16.
+health_check_on_disk() { STALMAIL_DIR=$STALMAIL_DIR bash ./install.sh health-check; }
+
+# Conteneurs de l'outil : « compose rm » et « compose down » ignorent ceux de « compose run », et un « compose run » tué
+# (Ctrl-C, coupure SSH) laisse le sien tourner ; il bloquerait la suppression des volumes à la tentative suivante.
+migrate_tool_rm() {
+  local ids
+  ids=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=stalwart-migrate) || return 1
+  # shellcheck disable=SC2086 # un identifiant par mot
+  [[ -z $ids ]] || docker rm -f $ids >/dev/null
+}
+
+# Point 1 : restes d'une tentative annulée (cible et état neufs à chaque tentative). La 1.0 n'y a jamais servi :
+# STALMAIL_VERSION est encore celle de départ, et un volume monté par un conteneur ne se supprime pas.
+migrate_reset() {
+  local v
+  migrate_tool_rm || return 1
+  for v in stalwart-v1-etc stalwart-v1-data stalwart-migrate; do
+    if docker volume inspect "${PROJECT}_$v" >/dev/null 2>&1; then docker volume rm "${PROJECT}_$v" >/dev/null || return 1; fi
+  done
+}
+
+# Point 2 : configuration de la cible et réponses de l'outil (validées par stalwart-migrate 1.0.5), 0600 et 2000:2000.
+migrate_files() {
+  docker run --rm -i -v "${PROJECT}_stalwart-v1-etc:/e" -v "${PROJECT}_stalwart-v1-data:/d" -v "${PROJECT}_stalwart-migrate:/m" \
+    "$ALPINE" sh -c 'chown 2000:2000 /e /d /m && printf "%s" "{\"@type\":\"RocksDb\",\"path\":\"/var/lib/stalwart/\"}" >/e/config.json &&
+      cat >/m/answers.toml && chown 2000:2000 /e/config.json /m/answers.toml && chmod 600 /e/config.json /m/answers.toml' <<'TOML'
+version = 1
+[global.categories]
+include = ["settings","principals","mail","calendars","contacts","files","sieve","identities","push_subscriptions","spam_samples","reports","archive","spam_model","queue","tasks","telemetry"]
+[instance.oauth_registration."x:OidcProvider"]
+action = "accept"
+[global.new_permissions]
+action = "grant"
+[global.changed_defaults]
+policy = "recommended"
+overrides = {}
+TOML
+}
+
+# Erreurs du rapport de l'outil (JSON), hors échantillons antispam admis par migrate_final.
+migrate_errors() {
+  mig report --state "$MIGRATE_STATE" --severity error --format json \
+    | jq -c '[.[] | select(.object != "SpamTrainingSample" or .category != "failed")]'
+}
+
+# Consigne d'annulation qui reprend les erreurs de l'outil ($1, JSON) ; rien sans erreur.
+migrate_problem() {
+  jq -e 'length > 0' <<<"$1" >/dev/null 2>&1 || return 0
+  printf "erreurs de l'outil de migration : %s ; signalez le problème avec ces lignes\n" "$(jq -r '.[:5][] | .message' <<<"$1" | paste -sd ';' -)"
+}
+
+# Point 6 : copie finale, file sortante et tâches comprises. Une finale en échec dont toutes les erreurs portent sur des
+# échantillons d'apprentissage antispam au fichier disparu (comportement documenté de l'outil) est relancée une fois
+# avec --allow-errors. Coût si ce tri se trompe : des échantillons antispam perdus, jamais un courrier.
+migrate_final() {
+  local errs
+  mig run --final --yes --include queue,tasks "${MIGRATE_OPTS[@]}" && return 0
+  errs=$(mig report --state "$MIGRATE_STATE" --severity error --category failed --format json) || return 1
+  jq -e 'length > 0 and all(.[]; .object == "SpamTrainingSample")' <<<"$errs" >/dev/null 2>&1 || return 1
+  warn "$(jq length <<<"$errs") échantillon(s) d'apprentissage antispam illisible(s) (fichier disparu) : copie finale relancée sans eux"
+  mig run --final --yes --include queue,tasks --allow-errors "${MIGRATE_OPTS[@]}"
+}
+
+# Après la bascule : Caddy et Stalwart viennent d'être recréés, le contrôle a droit à trois essais.
+migrate_switch_health() {
+  local i
+  for i in 1 2 3; do
+    health_check && return 0
+    ((i == 3)) || sleep 10
+  done
+  return 1
+}
+
+# Échec après la bascule (Review Focus 6) : l'orchestrateur de la version de départ parle ensuite à la 1.0 avec son ancien
+# contrôle de santé et conclut à tort « ne répond pas » ; ce message, imprimé avant, dit quoi faire.
+migration_post_switch_msg() {
+  warn "Stalwart 1.0 est en service et toutes vos données sont migrées (stalmail $1), mais le contrôle final a échoué.
+  Relancez ./install.sh upgrade $1 (pas « latest ») pour terminer.
+  Ne restaurez aucune sauvegarde : elles datent d'avant la migration, le courrier reçu depuis serait perdu.
+  Ignorez les lignes qui suivent (« arrêtée en ${cur:-0.4.2} », « ne répond pas ») : elles viennent du script de l'ancienne version."
+}
+
+# Annulation avant la bascule (variables de cmd_apply_upgrade) : la version de départ repart sur les volumes de la 0.16,
+# que la migration ne modifie pas. $1 = point atteint, $2 = consigne (défaut : relancer).
+migration_abort() {
+  local point=$1 advice=${2:-"relancez ./install.sh upgrade $target ; si l'échec se répète, signalez le problème"} manual down
+  manual="annulation interrompue : la 0.16 et ses données sont intactes ; git checkout $prev_ref puis docker compose up -d"
+  down="vos données sont intactes ; docker compose up -d, puis docker compose logs stalwart (sauvegarde d'avant la migration : $archive)"
+  # Second Ctrl-C : consigne de reprise. Coupure SSH (SIGHUP, souvent reçu deux fois) : ignorée, y compris par les
+  # commandes lancées ci-dessous, pour que l'annulation aille au bout.
+  trap 'trap - INT TERM HUP; die "$manual"' INT TERM
+  trap '' HUP
+  warn "migration interrompue ($point) : retour à la version $cur"
+  migrate_tool_rm || warn "conteneur de l'outil de migration non supprimé"
+  git checkout -q "$prev_ref" || die "$manual"
+  env_set STALMAIL_VERSION "$cur" || warn "STALMAIL_VERSION à remettre à $cur dans .env"
+  # Compose de départ revenu sur le disque : --force-recreate remplace les conteneurs de la 1.0 s'ils existent (pas de down).
+  STALMAIL_VERSION=$cur compose up -d --no-build --force-recreate --wait --wait-timeout 300 >/dev/null \
+    || die "migration annulée, mais l'ancienne version ne répond pas : $down"
+  health_check_on_disk || die "migration annulée, mais l'ancienne version ne répond pas : $down"
+  die "migration annulée à l'étape $point : version $cur restaurée, rien n'est perdu ($advice)"
+}
+
+# Étape qui migre Stalwart 0.16.27 → 1.0 (variables de cmd_apply_upgrade ; lancée après git checkout, téléchargement des
+# images, construction du webmail et sauvegarde des volumes 0.16). Tout échec avant la bascule → migration_abort.
+# Pas de mode recovery : il n'ouvre que l'API, ni Caddy ni IMAP n'y seraient contrôlés. La 1.0 démarre plutôt avec tous ses
+# ports liés à 127.0.0.1 : contrôle complet sans accepter de courrier. Coût : une annulation après ce démarrage peut faire
+# repartir un message de la file sortante migrée (déjà envoyé par la 1.0) et rejouer des tâches : un doublon, jamais une perte.
+migrate_stalwart() {
+  local v rc errs
+  trap 'migration_abort interruption' INT TERM
+  # Terminal perdu : les messages iraient nulle part (et leur échec arrêterait l'annulation).
+  trap 'exec >>"$STALMAIL_DIR/backups/migration.log" 2>&1 || exec >/dev/null 2>&1; migration_abort "connexion coupée"' HUP
+  info "Migration des données du serveur mail (coupure de quelques minutes)…"
+  # 1-2. Cible et état neufs ; volumes créés par compose run (pas create : il laisserait un conteneur).
+  migrate_reset || migration_abort "nettoyage d'une tentative précédente"
+  v=$(compose --profile migrate run --rm -T stalwart-migrate --version) || migration_abort "préparation de l'outil"
+  migrate_tool_ok "$v" || migration_abort "préparation de l'outil" "outil de migration trop ancien (${v:-version illisible}) ; signalez le problème"
+  migrate_files || migration_abort "préparation de l'outil"
+  # 3-4. Questions toutes répondues, puis copie à chaud (la 0.16 sert encore).
+  mig prepare --source /etc/stalwart/config.json --state "$MIGRATE_STATE" --non-interactive || migration_abort "préparation"
+  mig run "${MIGRATE_OPTS[@]}" || migration_abort "copie à chaud"
+  # 5-6. Coupure : plus rien n'écrit dans la 0.16 ; fin de la copie, vérification complète, rapport sans erreur.
+  compose stop stalwart >/dev/null || migration_abort "arrêt du serveur mail"
+  migrate_final || migration_abort "copie finale" "$(migrate_problem "$(migrate_errors 2>/dev/null)")"
+  mig verify --full "${MIGRATE_OPTS[@]}" || migration_abort "vérification"
+  errs=$(migrate_errors) || migration_abort "rapport de migration"
+  jq -e 'length == 0' <<<"$errs" >/dev/null || migration_abort "rapport de migration" "$(migrate_problem "$errs")"
+  # 7. La 1.0 sur 127.0.0.1 seulement : scopes du client OAuth migré, puis santé à travers Caddy, réglages, crontab.
+  env_set STALMAIL_VERSION "$target" || migration_abort "démarrage de la nouvelle version"
+  STALMAIL_BIND=127.0.0.1 STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait --wait-timeout 300 >/dev/null \
+    || migration_abort "démarrage de la nouvelle version"
+  rc=0; API_AUTH=$STALWART_ADMIN oauth_scopes_ensure || rc=$?
+  ((rc != 1)) || migration_abort "client OAuth du webmail"
+  cmd_post_upgrade || migration_abort "contrôle de la nouvelle version"
+  # 8. Bascule : ports publics, la 1.0 reçoit du courrier, plus d'annulation. Un signal ne laisse que la consigne.
+  trap 'trap - INT TERM HUP; migration_post_switch_msg "$target"; exit 1' INT TERM HUP
+  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait --wait-timeout 300 >/dev/null && migrate_switch_health; then
+    trap - INT TERM HUP
+    docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
+    info "Mise à jour vers $target terminée (sauvegarde d'avant la migration : $archive)"
+  else
+    trap - INT TERM HUP
+    migration_post_switch_msg "$target"
+    return 1
+  fi
+}
+
+# Version de Stalwart épinglée par la référence git $1.
+stalwart_of() { git show "$1:docker-compose.yml" | stalwart_version_in; }
+
 # Garde-fou Stalwart de la version $1 vers la version $2 (références git).
 stalwart_guard() {
   local from to
-  from=$(git show "$1:docker-compose.yml" | stalwart_version_in)
-  to=$(git show "$2:docker-compose.yml" | stalwart_version_in)
-  stalwart_upgrade_allowed "$from" "$to" || die "$(upgrade_refusal_msg "$from" "$to")"
+  from=$(stalwart_of "$1")
+  to=$(stalwart_of "$2")
+  stalwart_step_allowed "$from" "$to" || die "$(upgrade_refusal_msg "$from" "$to")"
 }
 
 # Étiquette $2 signée par une clé du release-signers de la version $1 : chaque version désigne les clés de la suivante.
@@ -1460,6 +1667,7 @@ cmd_health_check() {
 # Contrôle d'une étape de la version $1 vers la version $2 (références git), avant confirmation (sous-commande check-upgrade).
 cmd_check_upgrade() {
   stalwart_guard "$1" "$2"
+  if stalwart_migrates "$(stalwart_of "$1")" "$(stalwart_of "$2")"; then migration_prereqs "$2"; fi
 }
 
 # Une étape de mise à jour de $1 vers $2 (sans confirmation : l'orchestrateur cmd_upgrade l'a demandée).
@@ -1475,33 +1683,49 @@ cmd_check_upgrade() {
 #    une copie temporaire avec STALMAIL_DIR exporté ; code 0 = étape admise, sinon refus déjà affiché.
 #    Absente : l'orchestrateur applique son propre garde-fou Stalwart ;
 #  - STALMAIL_HEALTH_CHECKED=1 (environnement de apply-upgrade) : contrôle de santé de départ déjà fait.
+# L'étape qui migre vers Stalwart 1.0 juge la santé de départ et celle de son annulation avec le health-check de la version
+# de départ (install.sh sur le disque avant et après git checkout). Après la bascule, le bilan d'échec de l'orchestrateur
+# 0.4.2 parle à la 1.0 avec l'ancien contrat OAuth et conclut à tort « ne répond pas » : migration_post_switch_msg, imprimé
+# avant, le dit. rollback_upgrade n'y est jamais armé : il écrirait une archive de la 0.16 dans les volumes de la 1.0.
 # Une étiquette n'est exécutée que signée par une clé du fichier release-signers de la version qui la précède.
 cmd_apply_upgrade() {
-  local cur=$1 target=$2 ref prev prev_ref archive
+  local cur=$1 target=$2 ref prev prev_ref archive migrating=0
+  local -a pull=(pull -q stalwart) vols=()
   load_env
   prev=$(git rev-parse HEAD)
   prev_ref=$(git symbolic-ref -q --short HEAD || printf '%s' "$prev")
   if [[ $target == "$cur" ]]; then ref=HEAD; else ref="v$target"; fi
   stalwart_guard HEAD "$ref"
-  [[ ${STALMAIL_HEALTH_CHECKED:-} == 1 ]] || health_check || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
+  if stalwart_migrates "$(stalwart_of HEAD)" "$(stalwart_of "$ref")"; then
+    migrating=1 pull=(--profile migrate pull -q stalwart stalwart-migrate) vols=(stalwart-etc stalwart-data)
+  fi
+  if [[ ${STALMAIL_HEALTH_CHECKED:-} != 1 ]]; then
+    if ((migrating)); then health_check_on_disk; else health_check; fi \
+      || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
+  fi
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
   [[ $ref == HEAD ]] || git checkout -q "$ref" 2>/dev/null \
     || die "impossible de passer à la version $target : le dépôt contient des modifications locales (git status)"
-  # Ctrl-C : bash quitte après une substitution de commande interrompue sans exécuter son « || » ; seul un trap ramène au commit précédent.
+  # Ctrl-C ou coupure SSH : bash quitte après une substitution de commande interrompue sans exécuter son « || » ; seul un trap ramène au commit précédent.
   trap 'trap - INT TERM; git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
-    die "mise à jour interrompue : rien n'"'"'a été modifié"' INT TERM
+    die "mise à jour interrompue : rien n'"'"'a été modifié"' INT TERM HUP
   # Image du webmail étiquetée avec la version cible (l'environnement prime sur .env) : celle de $cur reste intacte.
-  if ! { compose pull -q stalwart && STALMAIL_VERSION=$target compose build -q; }; then
-    trap - INT TERM
+  if ! { compose "${pull[@]}" && STALMAIL_VERSION=$target compose build -q; }; then
+    trap - INT TERM HUP
     git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "téléchargement ou construction des images impossible : mise à jour annulée, rien n'a été modifié"
   fi
   # .env et volumes encore d'avant la mise à jour : la sauvegarde les capture tels quels.
-  archive=$(do_backup) || {
-    trap - INT TERM
+  archive=$(do_backup "${vols[@]}") || {
+    trap - INT TERM HUP
     git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
     die "sauvegarde impossible : mise à jour annulée"
   }
+  if ((migrating)); then
+    migrate_stalwart
+    return
+  fi
+  trap - HUP
   trap rollback_upgrade INT TERM
   env_set STALMAIL_VERSION "$target"
   # Après coup : listener PROXY et bans (une installation qui n'en a pas les reçoit), puis relais vérifié.
