@@ -27,7 +27,7 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
   did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
   D=$did O="otpauth://totp/stalmail:totp@example.test?secret='"$TOTP_SECRET"'&issuer=stalmail&algorithm=SHA1&digits=6&period=30" \
     jq -cn "[[\"x:Account/set\",{create:{t:{\"@type\":\"User\",name:\"totp\",domainId:env.D,
-      credentials:{\"0\":{\"@type\":\"Password\",secret:\"totp-e2e-password\",otpAuth:env.O}}}}},\"c\"]]" | stalwart_api >/dev/null'
+      credentials:{\"0\":{\"@type\":\"Password\",secret:\"totp-e2e-password\",otpUrl:env.O}}}}},\"c\"]]" | stalwart_api >/dev/null'
 
 # Compte « perf » du protocole de performance (spec §8.3) : courrier de masse, isolé des autres scénarios.
 bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
