@@ -28,6 +28,8 @@ export const t = {
     errTotp: 'Code de vérification incorrect.',
     errRateLimited: 'Trop de tentatives. Patientez quelques minutes avant de réessayer.',
     errNetwork: 'Connexion au serveur impossible. Vérifiez votre réseau et réessayez.',
+    errExpired: 'La tentative de connexion a expiré. Recommencez.',
+    errConfig: 'Le serveur a refusé la connexion (configuration). Contactez l’administrateur.',
   },
   common: { close: 'Fermer' },
   folders: { inbox: 'Boîte de réception', starred: 'Favoris', sent: 'Envoyés', drafts: 'Brouillons', archive: 'Archivés', junk: 'Indésirables', trash: 'Corbeille' },

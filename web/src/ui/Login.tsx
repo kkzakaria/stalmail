@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Auth, LoginResult } from '../jmap/auth';
 import { t } from '../strings';
 import { Icon } from './icons';
+import { loginErrorText } from './loginError';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 type Step = 'email' | 'password' | 'totp';
@@ -39,7 +40,7 @@ export function Login({ auth }: { auth: Pick<Auth, 'login'> }) {
         setError(t.login.errRateLimited);
         return;
       default:
-        setError(t.login.errNetwork);
+        setError(loginErrorText(r.message));
     }
   }
 
