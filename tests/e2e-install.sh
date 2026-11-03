@@ -128,14 +128,11 @@ t "F1 : les autres clients restent servis" bash -c 'grep -qi "^location: /jmap/s
 ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodResponses[0][1].list[].id]')
 echo "[[\"x:BlockedIp/set\",{\"destroy\":$ids},\"d\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadBlockedIps\"}}},\"r\"]]" | api >/dev/null
 
-# --- 0.3.4 : rechargement périodique des bannissements, crontab ---
-t "crontab : rechargement des bannissements programmé" test "$(grep -c 'stalmail-bans' "$CRON_DIR/crontab.txt")" = 1
+# --- Bannissements : plus de rechargement périodique (bug corrigé en Stalwart 1.0.1) ---
+t "crontab : aucune ligne stalmail-bans après l'installation" test "$(cat "$CRON_DIR/crontab.txt" 2>/dev/null | grep -c stalmail-bans || true)" = 0
 # Aucune adresse exemptée : sur un hôte où Docker relaie en espace utilisateur, la passerelle porte tout le trafic externe.
 t "aucune exemption de bannissement posée par stalmail" test "$(echo '[["x:AllowedIp/get",{"ids":null},"a"]]' | api | jq '.methodResponses[0][1].list | length')" = 0
-run out-bans.txt ./install.sh bans
-t "bans : rechargement réussi" grep -q '^ok ' .bans-state
-t "bans : fichier d'état en 0600" test "$(stat -c %a .bans-state)" = 600
-# Bug Stalwart contourné : après expiration d'un ban, une IP qui récidive n'est rebloquée qu'après un rechargement.
+# Récidive : après expiration d'un ban, le 2e ban de la même IP doit s'appliquer sans aucun rechargement.
 setban() { echo "[[\"x:Security/set\",{\"update\":{\"singleton\":{\"scanBanPeriod\":$1}}},\"s\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadSettings\"}}},\"r\"]]" | api >/dev/null; }
 setban 10000
 docker run -d --name stalmail-e2e-probe --network "${COMPOSE_PROJECT_NAME}_default" --entrypoint sleep "$STALWART_IMG" 600 >/dev/null
@@ -144,9 +141,8 @@ probe /jmap/x.php >/dev/null
 t "récidive : 1er ban appliqué" test "$(probe /.well-known/jmap)" != 307
 sleep 15
 t "récidive : ban expiré, sonde de nouveau servie" test "$(probe /.well-known/jmap)" = 307
-run out-bans2.txt ./install.sh bans
 probe /jmap/y.php >/dev/null
-t "récidive : 2e ban appliqué après rechargement" test "$(probe /.well-known/jmap)" != 307
+t "récidive : 2e ban appliqué sans rechargement" test "$(probe /.well-known/jmap)" != 307
 setban 86400000
 docker rm -f stalmail-e2e-probe >/dev/null
 ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodResponses[0][1].list[].id]')
@@ -160,7 +156,7 @@ t "2e passage : aucun secret réaffiché" test "$(grep -c 'affiché une seule fo
 t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
 t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
 t "2e passage : listener http-proxy non recréé" test "$(listener_count)" = 1
-t "2e passage : crontab sans doublon" test "$(grep -c 'stalmail-bans' "$CRON_DIR/crontab.txt")" = 1
+t "2e passage : toujours aucune ligne stalmail-bans" test "$(cat "$CRON_DIR/crontab.txt" 2>/dev/null | grep -c stalmail-bans || true)" = 0
 
 # --- DNS automatique (spec 2026-10-13) : BIND local, mises à jour RFC 2136 signées TSIG ---
 NET=${COMPOSE_PROJECT_NAME}_default
