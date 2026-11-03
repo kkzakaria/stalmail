@@ -319,7 +319,7 @@ t "INT pendant la sauvegarde de upgrade : retour au commit précédent" bash -c 
   load_env() { STALMAIL_VERSION=1.0.0; }
   git() { echo "git $*" >>"$calls"; case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
   stalwart_upgrade_allowed() { :; }; changelog_between() { :; }
-  health_check() { :; }; confirm() { :; }; wait_http() { :; }
+  old_volumes_cleanup() { :; }; health_check() { :; }; confirm() { :; }; wait_http() { :; }
   compose() { echo "compose $*" >>"$calls"; }
   ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_apply_upgrade 1.0.0 2.0.0 ) >/dev/null 2>&1
   tail -n 1 "$calls" | grep -q "^git checkout -q main$"'
@@ -414,7 +414,7 @@ t "signatures : outils présents acceptés" bash -c 'source ./install.sh; signat
 # shellcheck disable=SC2016
 t "apply-upgrade : santé de départ non refaite si déjà contrôlée" bash -c '
   source ./install.sh; set +e
-  load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check() { echo santé; }
+  old_volumes_cleanup() { :; }; load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check() { echo santé; }
   git() { [[ $1 == checkout ]] && return 1; echo main; }
   a=$( ( STALMAIL_HEALTH_CHECKED=1; cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 ); b=$( ( cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 )
   [[ $a != *santé* && $a == *"impossible de passer"* && $b == *santé* ]]'
@@ -864,6 +864,48 @@ t "apply-upgrade 1.0.0 1.0.0 : voie ordinaire, sans migration" bash -c '
   migrate_stalwart() { echo MIGRATE >>"$calls"; }
   STALMAIL_HEALTH_CHECKED=1 cmd_apply_upgrade 1.0.0 1.0.0 >/dev/null 2>&1
   grep -q "compose up" "$calls" && ! grep -q MIGRATE "$calls"'
+
+# Nettoyage des données 0.16 : seulement sur une mise à jour ordinaire (1.0 → 1.0) en bonne santé
+cleanup_run() {
+  CUR=$1 TGT=$2 HEALTHRC=$3 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
+    load_env() { STALMAIL_VERSION=$CUR; }; health_check() { return "$HEALTHRC"; }
+    git() { case $1 in show) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
+    compose() { :; }; do_backup() { echo "do_backup" >>"$calls"; echo a.tar.gz; }; cmd_post_upgrade() { :; }
+    old_volumes_cleanup() { echo CLEANUP >>"$calls"; }; migrate_stalwart() { :; }
+    cmd_apply_upgrade "$CUR" "$TGT" >/dev/null 2>&1; touch "$calls"; cat "$calls"'
+}
+out=$(cleanup_run 1.0.0 1.0.1 0)
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : appelé avant la sauvegarde (1.0.0 → 1.0.1)" bash -c '[[ $(head -n 1 <<<"$1") == CLEANUP && $1 == *do_backup* ]]' _ "$out"
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais si la santé échoue" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.1 1)"
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais en réparation (cur == cible)" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.0 0)"
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais à l'étape qui migre" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(apply_migrating 1 v0.16.27)"
+
+# old_volumes_size / cmd_status : volumes absents ou vides → rien
+size_run() {
+  EXIST=$1 OUT=$2 bash -c '
+    source ./install.sh; PROJECT=p
+    docker() { case $1 in volume) [[ " $EXIST " == *" ${3#p_} "* ]] ;; run) echo "$OUT" ;; esac; }
+    old_volumes_size'
+}
+t "old_volumes_size : volumes absents → vide" test -z "$(size_run "" "1.2M")"
+t "old_volumes_size : volumes présents → taille" test "$(size_run "stalwart-etc stalwart-data" "1.2M")" = 1.2M
+t "old_volumes_size : volumes vides (sortie vide) → vide" test -z "$(size_run "stalwart-etc" "")"
+status_old() {
+  OLD=$1 bash -c '
+    source ./install.sh; set +e
+    load_env() { MAIL_HOSTNAME=localhost WEBMAIL_PORT=1 ADMIN_PORT=2; }; compose() { :; }; df() { :; }; cert_expiry() { :; }; dns_status() { :; }
+    services_status() { :; }; bans_status() { :; }; old_volumes_size() { printf "%s" "$OLD"; }
+    cmd_status 2>&1'
+}
+t "status : anciennes données non vides → ligne" has "$(status_old 3,4G)" "Anciennes données (avant Stalwart 1.0) : 3,4G, supprimées à la prochaine mise à jour"
+# shellcheck disable=SC2016
+t "status : aucune ancienne donnée → aucune ligne" bash -c '[[ $1 != *Anciennes* ]]' _ "$(status_old "")"
 
 # migrate_stalwart : séquence complète (compose et docker simulés), $MIGFAIL : motif de la commande qui échoue
 migrate_run() {

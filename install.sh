@@ -733,6 +733,7 @@ cert_expiry() {
 }
 
 cmd_status() {
+  local old
   load_env
   compose ps || warn "impossible de lister les conteneurs (la pile est-elle démarrée ?)"
   info ""
@@ -744,6 +745,8 @@ cmd_status() {
   dns_status
   services_status
   bans_status
+  old=$(old_volumes_size) || old=
+  [[ -z $old ]] || info "Anciennes données (avant Stalwart 1.0) : $old, supprimées à la prochaine mise à jour"
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability batch; fi
 }
 
@@ -1397,6 +1400,35 @@ migrate_tool_rm() {
   [[ -z $ids ]] || docker rm -f $ids >/dev/null
 }
 
+# Volumes de la 0.16 qui existent (point de départ de la migration).
+old_volumes() {
+  local v
+  for v in stalwart-etc stalwart-data; do
+    if docker volume inspect "${PROJECT}_$v" >/dev/null 2>&1; then echo "${PROJECT}_$v"; fi
+  done
+}
+
+# Taille lisible des anciennes données ; vide s'il n'y en a pas ou si elles sont vides (compose peut recréer des volumes vides).
+old_volumes_size() {
+  local v out
+  local -a mounts=()
+  for v in $(old_volumes); do mounts+=(-v "$v:/v/$v:ro"); done
+  ((${#mounts[@]})) || return 0
+  out=$(docker run --rm "${mounts[@]}" "$ALPINE" sh -c 'find /v -mindepth 2 | head -n 1 | grep -q . && du -shc /v/* | tail -n 1 | cut -f1') || return 0
+  printf '%s' "$out"
+}
+
+# Supprime les anciennes données et l'outil de migration. « compose rm » ignore les conteneurs de « compose run » : migrate_tool_rm d'abord.
+old_volumes_cleanup() {
+  local v
+  migrate_tool_rm || warn "conteneur de l'outil de migration non supprimé"
+  compose --profile migrate rm -sf stalwart-migrate >/dev/null 2>&1 || true
+  for v in $(old_volumes) "${PROJECT}_stalwart-migrate"; do
+    if docker volume inspect "$v" >/dev/null 2>&1; then docker volume rm "$v" >/dev/null || warn "volume $v non supprimé"; fi
+  done
+  return 0
+}
+
 # Fichier posé dans stalwart-v1-etc juste avant la bascule : ces volumes ont reçu du courrier, ne jamais les effacer.
 V1_SERVED=stalmail-en-service
 
@@ -1769,6 +1801,8 @@ cmd_apply_upgrade() {
     if ((migrating)); then health_check_on_disk; else health_check; fi \
       || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   fi
+  # Mise à jour ordinaire d'une installation en 1.0 en bonne santé : les données de la 0.16 ne servent plus (jamais lors d'une réparation).
+  ((migrating)) || [[ $target == "$cur" ]] || old_volumes_cleanup
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
   # Étape qui migre : marqueur posé avant le git checkout (coupure de courant d'ici à la bascule → consigne de retour).
   if ((migrating)); then
