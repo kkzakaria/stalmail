@@ -319,7 +319,7 @@ t "INT pendant la sauvegarde de upgrade : retour au commit précédent" bash -c 
   load_env() { STALMAIL_VERSION=1.0.0; }
   git() { echo "git $*" >>"$calls"; case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
   stalwart_upgrade_allowed() { :; }; changelog_between() { :; }
-  old_volumes_cleanup() { :; }; health_check() { :; }; confirm() { :; }; wait_http() { :; }
+  old_volumes_cleanup() { :; }; v1_served() { echo non; }; health_check() { :; }; confirm() { :; }; wait_http() { :; }
   compose() { echo "compose $*" >>"$calls"; }
   ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_apply_upgrade 1.0.0 2.0.0 ) >/dev/null 2>&1
   tail -n 1 "$calls" | grep -q "^git checkout -q main$"'
@@ -414,7 +414,7 @@ t "signatures : outils présents acceptés" bash -c 'source ./install.sh; signat
 # shellcheck disable=SC2016
 t "apply-upgrade : santé de départ non refaite si déjà contrôlée" bash -c '
   source ./install.sh; set +e
-  old_volumes_cleanup() { :; }; load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check() { echo santé; }
+  old_volumes_cleanup() { :; }; v1_served() { echo non; }; load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check() { echo santé; }
   git() { [[ $1 == checkout ]] && return 1; echo main; }
   a=$( ( STALMAIL_HEALTH_CHECKED=1; cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 ); b=$( ( cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 )
   [[ $a != *santé* && $a == *"impossible de passer"* && $b == *santé* ]]'
@@ -794,6 +794,7 @@ prereqs() {
     docker() {
       case "$*" in
         info*) echo "$DROOT" ;;
+        volume*) ;;
         "compose up --help") [[ -n ${OLDCOMPOSE:-} ]] || echo "      --wait-timeout int   Maximum duration" ;;
         *"p_stalwart-data:/v:ro"*"du -sk /v") printf "%s\t/v\n" "$SIZE" ;;
         *"stalwart-migrate:1.0.5@sha256:abc --version") echo "stalwart-migrate $TOOL" ;;
@@ -867,8 +868,9 @@ t "apply-upgrade 1.0.0 1.0.0 : voie ordinaire, sans migration" bash -c '
 
 # Nettoyage des données 0.16 : seulement sur une mise à jour ordinaire (1.0 → 1.0) en bonne santé
 cleanup_run() {
-  CUR=$1 TGT=$2 HEALTHRC=$3 bash -c '
+  CUR=$1 TGT=$2 HEALTHRC=$3 SERVED=${4:-oui} bash -c '
     source ./install.sh; set +e
+    v1_served() { echo "$SERVED"; }
     cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
     load_env() { STALMAIL_VERSION=$CUR; }; health_check() { return "$HEALTHRC"; }
     git() { case $1 in show) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
@@ -885,6 +887,32 @@ t "nettoyage 0.16 : jamais si la santé échoue" bash -c '[[ $1 != *CLEANUP* ]]'
 t "nettoyage 0.16 : jamais en réparation (cur == cible)" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.0 0)"
 # shellcheck disable=SC2016
 t "nettoyage 0.16 : jamais à l'étape qui migre" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(apply_migrating 1 v0.16.27)"
+
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais sans drapeau « 1.0 en service »" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.1 0 non)"
+
+# old_volumes_cleanup : outil retiré avant les volumes, absents ignorés
+cl=$(bash -c '
+  source ./install.sh; PROJECT=p
+  migrate_tool_rm() { echo TOOL; }; compose() { :; }
+  docker() { case $2 in inspect) [[ $3 != p_stalwart-data ]] ;; rm) echo "rm $3" >&2 ;; esac; }
+  old_volumes_cleanup 2>&1')
+t "old_volumes_cleanup : outil d'abord, volumes présents supprimés, absent ignoré" eq \
+  "$(tr '\n' '|' <<<"$cl" | sed 's/|$//')" "TOOL|rm p_stalwart-etc|rm p_stalwart-migrate"
+
+# Sondes en lecture seule : volume absent → aucun « docker run » (il créerait le volume)
+probe=$(bash -c '
+  source ./install.sh; PROJECT=p
+  docker() { echo "docker $*" >>"$LOG"; [[ $1 == volume ]] && return 1; return 0; }
+  LOG=$(mktemp); r=$(v1_served); old_volumes_size; echo "$r:$(grep -c "docker run" "$LOG")"')
+t "v1_served / old_volumes_size : volume absent → « non », aucun docker run" eq "$probe" "non:0"
+probe=$(bash -c '
+  source ./install.sh; PROJECT=p
+  docker() { echo "docker $*" >>"$LOG"; case $1 in volume) return 1 ;; compose) return 1 ;; run) echo "1.0.5" ;; esac; }
+  git() { echo "image: stalwartlabs/stalwart-migrate:1.0.5"; }
+  migrate_tool_ok() { :; }; die() { :; }
+  LOG=$(mktemp); migration_prereqs v1.0.0 >/dev/null 2>&1; grep "docker run" "$LOG" | grep -c stalwart-data')
+t "migration_prereqs : stalwart-data absent → pas de docker run dessus" eq "$probe" "0"
 
 # old_volumes_size / cmd_status : volumes absents ou vides → rien
 size_run() {

@@ -1374,7 +1374,10 @@ migration_prereqs() {
     || die "outil de migration introuvable dans la version $1"
   v=$(docker run --rm --network none "$img" --version 2>/dev/null) || v=
   migrate_tool_ok "$v" || die "outil de migration ${v:-introuvable} : la version 1.0.5 ou plus est requise"
-  size=$(docker run --rm -v "${PROJECT}_stalwart-data:/v:ro" "$ALPINE" du -sk /v | awk '{ print $1 }') || size=
+  # Volume absent : « docker run -v » le créerait (sans étiquette) ; absent = vide.
+  if docker volume inspect "${PROJECT}_stalwart-data" >/dev/null 2>&1; then
+    size=$(docker run --rm -v "${PROJECT}_stalwart-data:/v:ro" "$ALPINE" du -sk /v | awk '{ print $1 }') || size=
+  else size=0; fi
   [[ $size =~ ^[0-9]+$ ]] || die "taille des données du serveur mail illisible : migration impossible"
   root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || root=
   if ! free=$(df -Pk "$root" 2>/dev/null | awk 'NR == 2 { print $4 }') || [[ -z $free ]]; then
@@ -1434,6 +1437,8 @@ V1_SERVED=stalmail-en-service
 
 # « oui » si les volumes de la 1.0 ont servi (bascule faite), « non » sinon ; code non nul si la lecture échoue.
 v1_served() {
+  # Volume absent : « docker run -v » le créerait ; il n'a donc pas servi.
+  docker volume inspect "${PROJECT}_stalwart-v1-etc" >/dev/null 2>&1 || { echo non; return 0; }
   docker run --rm -v "${PROJECT}_stalwart-v1-etc:/e:ro" "$ALPINE" sh -c "if [ -e /e/$V1_SERVED ]; then echo oui; else echo non; fi"
 }
 
@@ -1802,7 +1807,8 @@ cmd_apply_upgrade() {
       || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   fi
   # Mise à jour ordinaire d'une installation en 1.0 en bonne santé : les données de la 0.16 ne servent plus (jamais lors d'une réparation).
-  ((migrating)) || [[ $target == "$cur" ]] || old_volumes_cleanup
+  # Preuve positive que la 1.0 a servi (drapeau posé à la bascule) avant d'effacer la 0.16.
+  if ! ((migrating)) && [[ $target != "$cur" && $(v1_served 2>/dev/null) == oui ]]; then old_volumes_cleanup; fi
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
   # Étape qui migre : marqueur posé avant le git checkout (coupure de courant d'ici à la bascule → consigne de retour).
   if ((migrating)); then
