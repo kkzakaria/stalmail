@@ -797,6 +797,8 @@ prereqs() {
         info*) echo "$DROOT" ;;
         volume*) ;;
         "compose up --help") [[ -n ${OLDCOMPOSE:-} ]] || echo "      --wait-timeout int   Maximum duration" ;;
+        "image inspect"*) return 1 ;;
+        "pull -q stalwartlabs/stalwart-migrate:1.0.5@sha256:abc") [[ -z ${NOPULL:-} ]] ;;
         *"p_stalwart-data:/v:ro"*"du -sk /v") printf "%s\t/v\n" "$SIZE" ;;
         *"stalwart-migrate:1.0.5@sha256:abc --version") echo "stalwart-migrate $TOOL" ;;
         *) echo "docker inattendu : $*" >&2; return 1 ;;
@@ -818,6 +820,11 @@ t "prérequis : df en échec et « . » trop petit → refus" has "$(prereqs "" 
 out=$(prereqs /docker 5000000 5000000 100000 1.0.4)
 t "prérequis : outil 1.0.4 → refus" has "$out" "rc=1"
 t "prérequis : outil trop ancien nommé" has "$out" "1.0.5"
+out=$(NOPULL=1 prereqs /docker 5000000 5000000 100000 1.0.5)
+t "prérequis : outil non téléchargé → refus" has "$out" "rc=1"
+t "prérequis : outil non téléchargé → réseau, pas de version" has "$out" "téléchargement de l'outil de migration impossible"
+# shellcheck disable=SC2016
+t "prérequis : outil non téléchargé → aucune version réclamée" bash -c '[[ $1 != *"1.0.5 ou plus"* ]]' _ "$out"
 # shellcheck disable=SC2016
 t "check-upgrade : prérequis seulement pour l'étape qui migre" bash -c '
   source ./install.sh; set +e
@@ -871,7 +878,7 @@ t "apply-upgrade 1.0.0 1.0.0 : voie ordinaire, sans migration" bash -c '
 cleanup_run() {
   CUR=$1 TGT=$2 HEALTHRC=$3 SERVED=${4:-oui} bash -c '
     source ./install.sh; set +e
-    v1_served() { echo "$SERVED"; }
+    v1_served() { [[ $SERVED != echec ]] || return 1; echo "$SERVED"; }
     cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
     load_env() { STALMAIL_VERSION=$CUR; }; health_check() { return "$HEALTHRC"; }
     git() { case $1 in show) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
@@ -891,6 +898,8 @@ t "nettoyage 0.16 : jamais à l'étape qui migre" bash -c '[[ $1 != *CLEANUP* ]]
 
 # shellcheck disable=SC2016
 t "nettoyage 0.16 : jamais sans drapeau « 1.0 en service »" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.1 0 non)"
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais si v1_served échoue (inconnu)" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.1 0 echec)"
 
 # old_volumes_cleanup : outil retiré avant les volumes, absents ignorés
 cl=$(bash -c '
@@ -904,7 +913,7 @@ t "old_volumes_cleanup : outil d'abord, volumes présents supprimés, absent ign
 # Sondes en lecture seule : volume absent → aucun « docker run » (il créerait le volume)
 probe=$(bash -c '
   source ./install.sh; PROJECT=p
-  docker() { echo "docker $*" >>"$LOG"; [[ $1 == volume ]] && return 1; return 0; }
+  docker() { echo "docker $*" >>"$LOG"; [[ $1 == volume ]] && { echo "Error response from daemon: get $3: no such volume" >&2; return 1; }; return 0; }
   LOG=$(mktemp); r=$(v1_served); old_volumes_size; echo "$r:$(grep -c "docker run" "$LOG")"')
 t "v1_served / old_volumes_size : volume absent → « non », aucun docker run" eq "$probe" "non:0"
 probe=$(bash -c '
@@ -1030,9 +1039,10 @@ t "bascule : trap migration_abort retiré" bash -c '
 
 # migration_abort : ordre, options, messages
 abort_run() {
-  HEALTH=$1 UPFAIL=${2:-0} bash -c '
+  HEALTH=$1 UPFAIL=${2:-0} POSTUP=${3:-} bash -c '
     source ./install.sh; set +e
     cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls; PROJECT=p
+    [[ -z $POSTUP ]] || printf "%s\n" "cmd_post_upgrade() {" >install.sh
     cur=0.4.2 target=1.0.0 prev_ref=main archive=backups/a.tar.gz
     log() { echo "$*" >>"$calls"; }
     docker() { log "docker $*"; [[ $1 == ps ]] && echo c1; return 0; }
@@ -1055,6 +1065,12 @@ t "migration_abort : conteneur de l'outil cherché par labels du projet" has "$o
 t "migration_abort : santé OK → « rien n'est perdu »" has "$out" "migration annulée à l'étape copie finale : version 0.4.2 restaurée, rien n'est perdu ("
 t "migration_abort : santé en échec → « ne répond pas »" has "$(abort_run 1)" "migration annulée, mais l'ancienne version ne répond pas : "
 t "migration_abort : up en échec → « ne répond pas »" has "$(abort_run 0 1)" "migration annulée, mais l'ancienne version ne répond pas : "
+# M1 : annulation après le point 7 (crontab de la 0.4.2 retirée) → post-upgrade de la version de départ, qui la remet
+out=$(abort_run 0 0 1)
+# shellcheck disable=SC2016
+t "migration_abort : post-upgrade de départ s'il existe, pas health-check" bash -c 'grep -q "^bash .*install.sh post-upgrade$" <<<"$1" && ! grep -q "install.sh health-check" <<<"$1"' _ "$out"
+t "migration_abort : post-upgrade OK → « rien n'est perdu »" has "$out" "version 0.4.2 restaurée, rien n'est perdu ("
+t "migration_abort : post-upgrade en échec → « ne répond pas »" has "$(abort_run 1 0 1)" "migration annulée, mais l'ancienne version ne répond pas : "
 # Second signal pendant l'annulation : consigne, jamais un état muet
 # shellcheck disable=SC2016
 t "migration_abort : second Ctrl-C → consigne d'intervention" bash -c '
@@ -1145,7 +1161,7 @@ t "marqueur : migration interrompue (HEAD 1.0.0) → refus avec la consigne de r
   source ./install.sh; set +e
   cd "$(mktemp -d)"; ENV_FILE=$PWD/.env; mkdir backups
   echo "abc123 main 0.4.2" >backups/.migration-in-progress; echo "STALMAIL_VERSION='"'"'1.0.0'"'"'" >.env
-  git() { echo def456; }
+  git() { echo def456; }; docker() { echo "Error response from daemon: get x: no such volume" >&2; return 1; }
   out=$( (migration_interrupted_check) 2>&1 ); rc=$?
   [[ $rc == 1 && $out == *"git checkout main, remettez STALMAIL_VERSION='"'"'0.4.2'"'"' dans .env, puis docker compose up -d"* && -e backups/.migration-in-progress ]]'
 # shellcheck disable=SC2016
@@ -1204,6 +1220,54 @@ t "marqueur : 1.0 en service (bascule faite) → périmé, jamais renvoyé vers 
   echo "abc123 main 0.4.2" >backups/.migration-in-progress; git() { echo def456; }
   docker() { [[ $* == *"echo oui"* ]] && echo oui; return 0; }
   migration_interrupted_check && [[ ! -e backups/.migration-in-progress ]]'
+# --- Correctifs de la revue finale ---
+# v1_served : erreur de Docker autre que « no such volume » → inconnu (rc 1, avertissement), jamais « non »
+# shellcheck disable=SC2016
+t "v1_served : Docker en échec → rc 1 et avertissement" bash -c '
+  source ./install.sh; set +e; PROJECT=p
+  docker() { echo "Cannot connect to the Docker daemon" >&2; return 1; }
+  out=$(v1_served 2>"$PWD/err.$$"); rc=$?; err=$(cat "$PWD/err.$$"); rm -f "$PWD/err.$$"
+  [[ $rc == 1 && -z $out && $err == *"Attention : "*"Cannot connect"* ]]'
+# shellcheck disable=SC2016
+t "migrate_reset : v1_served en échec → refus, rien supprimé" bash -c '
+  source ./install.sh; set +e; PROJECT=p; LOG=$(mktemp)
+  docker() { echo "docker $*" >>"$LOG"; [[ $1 == volume && $2 == inspect ]] && { echo "permission denied" >&2; return 1; }; return 0; }
+  migrate_reset 2>/dev/null; rc=$?
+  [[ $rc == 1 ]] && ! grep -q "docker volume rm\|docker rm\|docker ps" "$LOG"'
+# shellcheck disable=SC2016
+t "migration_interrupted_check : v1_served en échec → refus sans consigne de retour, marqueur gardé" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; ENV_FILE=$PWD/.env; mkdir backups
+  echo "abc123 main 0.4.2" >backups/.migration-in-progress; git() { echo def456; }
+  docker() { echo "Cannot connect to the Docker daemon" >&2; return 1; }
+  out=$( (migration_interrupted_check) 2>&1 ); rc=$?
+  [[ $rc == 1 && $out == *"Docker ne répond pas"* && $out != *"git checkout main"* && -e backups/.migration-in-progress ]]'
+# I1 : ./install.sh, backup et dns refusent une migration interrompue, avant tout compose
+# $1 : commande (install|backup|dns), $2 : marqueur (1 = présent, HEAD ≠ départ)
+entry_run() {
+  CMD=$1 MARK=$2 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls; mkdir backups; PROJECT=p
+    [[ $MARK != 1 ]] || echo "abc123 main 0.4.2" >backups/.migration-in-progress
+    echo "STALMAIL_VERSION='"'"'0.4.2'"'"'" >.env
+    git() { echo def456; }
+    docker() { [[ $1 == volume ]] && { echo "Error response from daemon: get x: no such volume" >&2; return 1; }; echo "docker $*" >>"$calls"; }
+    compose() { echo "compose $*" >>"$calls"; }
+    check_deps() { :; }; configure_env() { :; }; load_env() { MAIL_HOSTNAME=localhost STALWART_ADMIN=a:b API_URL=http://x; }; check_ports_disk() { :; }
+    wait_http() { :; }; bootstrap_stalwart() { :; }; provision() { :; }; services_sync() { :; }; cron_cleanup() { :; }
+    print_dns() { :; }; print_summary() { :; }; do_backup() { echo do_backup >>"$calls"; }; stalwart_api() { echo API >>"$calls"; return 1; }
+    out=$( (cmd_$CMD) 2>&1 ); echo "rc=$?"; echo "$out"; cat "$calls" 2>/dev/null'
+}
+for c in install backup dns; do
+  out=$(entry_run "$c" 1)
+  t "$c : migration interrompue → consigne de retour" has "$out" "une mise à jour vers Stalwart 1.0 a été interrompue"
+  # shellcheck disable=SC2016
+  t "$c : migration interrompue → aucun compose, aucune sauvegarde, aucune API" bash -c '[[ $1 == *rc=1* ]] && ! grep -q "^compose \|^do_backup\|^API\|^docker " <<<"$1"' _ "$out"
+done
+# shellcheck disable=SC2016
+t "install : sans marqueur → inchangé (compose up)" bash -c 'grep -q "^compose up -d --build --wait" <<<"$1" && [[ $1 == *rc=0* ]]' _ "$(entry_run install 0)"
+# shellcheck disable=SC2016
+t "backup : sans marqueur → inchangé (sauvegarde)" bash -c 'grep -q "^do_backup" <<<"$1" && [[ $1 == *rc=0* ]]' _ "$(entry_run backup 0)"
 t "Compose : --wait-timeout lu sans grep -q (SIGPIPE sous pipefail)" bash -c '! grep -q "grep -q -- --wait-timeout" install.sh'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

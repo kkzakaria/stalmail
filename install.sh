@@ -887,6 +887,7 @@ cmd_dns() {
   local resp sid sdesc did mode zone ip a auth mx cur host_txt dmarc_txt spf dmarc list before reason rc others
   local exp_spf exp_host exp_dmarc origin tls_txt tlsrpt n v busy_m busy_c busy_d names
   load_env
+  migration_interrupted_check
   API_AUTH=$STALWART_ADMIN
   [[ -n $API_AUTH ]] || die "STALWART_ADMIN absent de .env : lancez d'abord ./install.sh"
   resp=$(jq -cn --arg n "$MAIL_DOMAIN" '[["x:DnsServer/get", {ids: null, properties: ["description"]}, "s"],
@@ -1321,6 +1322,7 @@ health_check() {
 
 cmd_backup() {
   load_env
+  migration_interrupted_check
   do_backup >/dev/null
 }
 
@@ -1372,8 +1374,10 @@ migration_prereqs() {
     || die "Docker Compose 2.17 ou plus est requis pour la migration : mettez Docker à jour (https://docs.docker.com/engine/install/, Debian/Ubuntu : sudo apt install docker-compose-plugin), puis relancez la mise à jour"
   img=$(git show "$1:docker-compose.yml" | grep -oE 'stalwartlabs/stalwart-migrate:[^[:space:]"]+' | head -n 1) \
     || die "outil de migration introuvable dans la version $1"
+  docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null \
+    || die "téléchargement de l'outil de migration impossible ($img) : vérifiez l'accès à Internet et à Docker Hub, puis relancez la mise à jour"
   v=$(docker run --rm --network none "$img" --version 2>/dev/null) || v=
-  migrate_tool_ok "$v" || die "outil de migration ${v:-introuvable} : la version 1.0.5 ou plus est requise"
+  migrate_tool_ok "$v" || die "outil de migration ${v:-illisible} : la version 1.0.5 ou plus est requise"
   # Volume absent : « docker run -v » le créerait (sans étiquette) ; absent = vide.
   if docker volume inspect "${PROJECT}_stalwart-data" >/dev/null 2>&1; then
     size=$(docker run --rm -v "${PROJECT}_stalwart-data:/v:ro" "$ALPINE" du -sk /v | awk '{ print $1 }') || size=
@@ -1435,10 +1439,16 @@ old_volumes_cleanup() {
 # Fichier posé dans stalwart-v1-etc juste avant la bascule : ces volumes ont reçu du courrier, ne jamais les effacer.
 V1_SERVED=stalmail-en-service
 
-# « oui » si les volumes de la 1.0 ont servi (bascule faite), « non » sinon ; code non nul si la lecture échoue.
+# « oui » si les volumes de la 1.0 ont servi (bascule faite), « non » sinon ; code non nul si la lecture échoue
+# (inconnu : ne rien effacer).
 v1_served() {
-  # Volume absent : « docker run -v » le créerait ; il n'a donc pas servi.
-  docker volume inspect "${PROJECT}_stalwart-v1-etc" >/dev/null 2>&1 || { echo non; return 0; }
+  local err
+  # Volume absent : « docker run -v » le créerait ; il n'a donc pas servi. Toute autre erreur de Docker : inconnu.
+  if ! err=$(docker volume inspect "${PROJECT}_stalwart-v1-etc" 2>&1 >/dev/null); then
+    [[ $err == *"no such volume"* || $err == *"No such volume"* ]] && { echo non; return 0; }
+    warn "Docker ne dit pas si ${PROJECT}_stalwart-v1-etc existe : ${err:-erreur inconnue}"
+    return 1
+  fi
   docker run --rm -v "${PROJECT}_stalwart-v1-etc:/e:ro" "$ALPINE" sh -c "if [ -e /e/$V1_SERVED ]; then echo oui; else echo non; fi"
 }
 
@@ -1451,10 +1461,8 @@ migrate_mark_served() {
 # ses volumes sont alors la seule copie du courrier reçu depuis la bascule. Un volume monté ne se supprime pas.
 migrate_reset() {
   local v served
-  if docker volume inspect "${PROJECT}_stalwart-v1-etc" >/dev/null 2>&1; then
-    served=$(v1_served) || return 1
-    [[ $served == non ]] || return 2
-  fi
+  served=$(v1_served) || return 1
+  [[ $served == non ]] || return 2
   migrate_tool_rm || return 1
   for v in stalwart-v1-etc stalwart-v1-data stalwart-migrate; do
     if docker volume inspect "${PROJECT}_$v" >/dev/null 2>&1; then docker volume rm "${PROJECT}_$v" >/dev/null || return 1; fi
@@ -1510,17 +1518,19 @@ MIGRATION_MARK=backups/.migration-in-progress
 # Refus, avec la consigne de retour, si une migration a été interrompue sans annulation. Revenu au commit de départ
 # (git checkout fait) : marqueur périmé, retiré, la migration repart de zéro.
 migration_interrupted_check() {
-  local hash ref from env_step=""
+  local hash ref from served env_step=""
   [[ -f $MIGRATION_MARK ]] || return 0
   read -r hash ref from <"$MIGRATION_MARK" || true
   # Revenu au départ, ou bascule faite (la 1.0 a servi : jamais renvoyer vers l'ancienne version) : marqueur périmé.
-  if [[ -n $hash && $(git rev-parse HEAD 2>/dev/null) == "$hash" ]] \
-    || { docker volume inspect "${PROJECT}_stalwart-v1-etc" >/dev/null 2>&1 && [[ $(v1_served 2>/dev/null) == oui ]]; }; then
-    rm -f "$MIGRATION_MARK" || die "suppression de $MIGRATION_MARK impossible : supprimez ce fichier puis relancez"
-    return 0
+  # État illisible : marqueur gardé, aucune consigne de retour (elle serait fausse si la 1.0 a servi).
+  if ! [[ -n $hash && $(git rev-parse HEAD 2>/dev/null) == "$hash" ]]; then
+    served=$(v1_served) || die "Docker ne répond pas : impossible de savoir où en est la migration vers Stalwart 1.0 ; relancez quand Docker fonctionne (systemctl status docker)"
+    if [[ $served != oui ]]; then
+      [[ $(env_get STALMAIL_VERSION) == "$from" ]] || env_step=", remettez STALMAIL_VERSION='$from' dans .env"
+      die "une mise à jour vers Stalwart 1.0 a été interrompue (coupure ?) ; les données de l'ancienne version sont intactes. Revenez-y : git checkout $ref$env_step, puis docker compose up -d ; relancez ensuite ./install.sh upgrade latest"
+    fi
   fi
-  [[ $(env_get STALMAIL_VERSION) == "$from" ]] || env_step=", remettez STALMAIL_VERSION='$from' dans .env"
-  die "une mise à jour vers Stalwart 1.0 a été interrompue (coupure ?) ; les données de l'ancienne version sont intactes. Revenez-y : git checkout $ref$env_step, puis docker compose up -d ; relancez ensuite ./install.sh upgrade latest"
+  rm -f "$MIGRATION_MARK" || die "suppression de $MIGRATION_MARK impossible : supprimez ce fichier puis relancez"
 }
 
 # Après la bascule : Caddy et Stalwart viennent d'être recréés, le contrôle a droit à trois essais.
@@ -1561,7 +1571,12 @@ migration_abort() {
   # Compose de départ revenu sur le disque : --force-recreate remplace les conteneurs de la 1.0 s'ils existent (pas de down).
   STALMAIL_VERSION=$cur compose up -d --no-build --force-recreate --wait --wait-timeout 300 >/dev/null \
     || die "migration annulée, mais l'ancienne version ne répond pas : $down"
-  health_check_on_disk || die "migration annulée, mais l'ancienne version ne répond pas : $down"
+  # post-upgrade de la version de départ (santé, réglages, crontab que le point 7 a pu retirer) ; sinon sa santé seule.
+  if grep -q '^cmd_post_upgrade()' install.sh; then
+    STALMAIL_DIR=$STALMAIL_DIR bash ./install.sh post-upgrade || die "migration annulée, mais l'ancienne version ne répond pas : $down"
+  else
+    health_check_on_disk || die "migration annulée, mais l'ancienne version ne répond pas : $down"
+  fi
   die "migration annulée à l'étape $point : version $cur restaurée, rien n'est perdu ($advice)"
 }
 
@@ -1808,7 +1823,7 @@ cmd_apply_upgrade() {
   fi
   # Mise à jour ordinaire d'une installation en 1.0 en bonne santé : les données de la 0.16 ne servent plus (jamais lors d'une réparation).
   # Preuve positive que la 1.0 a servi (drapeau posé à la bascule) avant d'effacer la 0.16.
-  if ! ((migrating)) && [[ $target != "$cur" && $(v1_served 2>/dev/null) == oui ]]; then old_volumes_cleanup; fi
+  if ! ((migrating)) && [[ $target != "$cur" && $(v1_served) == oui ]]; then old_volumes_cleanup; fi
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
   # Étape qui migre : marqueur posé avant le git checkout (coupure de courant d'ici à la bascule → consigne de retour).
   if ((migrating)); then
@@ -1851,6 +1866,7 @@ cmd_apply_upgrade() {
 
 cmd_install() {
   check_deps
+  migration_interrupted_check
   configure_env
   load_env
   check_ports_disk

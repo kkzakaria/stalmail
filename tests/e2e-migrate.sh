@@ -138,6 +138,7 @@ check_aborted() { # $1 préfixe, $2 log, $3 étape annoncée
   t "$1 : décomptes intacts" test "$(counts)" = "$REF"
   t "$1 : aucun conteneur de l'outil" test -z "$(tool_containers)"
   t "$1 : marqueur de migration retiré" test ! -e backups/.migration-in-progress
+  t "$1 : ligne stalmail-bans de la 0.4.2 en crontab" grep -q stalmail-bans "$CRON_DIR/crontab.txt"
   t "$1 : orchestrateur 0.4.2 : arrêt sain" grep -q "mise à jour arrêtée en 0.4.2 (installation saine)" "$2"
 }
 
