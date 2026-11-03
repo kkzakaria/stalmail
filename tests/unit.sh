@@ -1096,5 +1096,43 @@ out=$(migrate_run)
 # shellcheck disable=SC2016
 t "bascule : volumes v1 marqués « en service » avant les ports publics" bash -c '
   grep -n "" <<<"$1" | grep -E "touch /e/stalmail-en-service|^[0-9]+:compose up -d --no-build --force-recreate --wait --wait-timeout 300$" | cut -d: -f2- | cut -c1-20 | paste -sd">" - | grep -q "^docker run --rm -v p>compose up -d --no-"' _ "$out"
+# --- Correctifs de relecture (tâche 5, tour 2) : marqueur posé avant le git checkout de l'étape qui migre ---
+# $1 : commande qui échoue (pull, build, backup, INT = Ctrl-C pendant le téléchargement, checkout) ; $2 : version de Stalwart de départ
+apply_mark() {
+  FAIL=$1 FROM=${2:-v0.16.27} bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
+    load_env() { STALMAIL_VERSION=0.4.2; }; health_check() { :; }
+    git() { case $1 in
+        show) case $2 in HEAD:docker-compose.yml) echo "image: stalwartlabs/stalwart:$FROM@x" ;; *) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; esac ;;
+        rev-parse) echo abc ;; symbolic-ref) echo main ;;
+        checkout) [[ $3 == v1.0.0 && $FAIL == checkout ]] && return 1
+          [[ -e backups/.migration-in-progress ]] && echo "checkout $3 : marqueur $(cat backups/.migration-in-progress)" >>"$calls" ;; esac; }
+    compose() { case "$1 $*" in
+        *pull*) [[ $FAIL == INT ]] && { kill -INT "$BASHPID"; command sleep 0.2; }; [[ $FAIL != pull ]] ;;
+        *build*) [[ $FAIL != build ]] ;; esac; }
+    do_backup() { [[ $FAIL != backup ]] && echo a.tar.gz; }
+    migrate_stalwart() { echo "migrate_stalwart : marqueur $(cat backups/.migration-in-progress 2>/dev/null)" >>"$calls"; }
+    cmd_post_upgrade() { :; }
+    ( STALMAIL_HEALTH_CHECKED=1 cmd_apply_upgrade 0.4.2 1.0.0 ) >/dev/null 2>&1
+    [[ -e backups/.migration-in-progress ]] && echo "marqueur restant" >>"$calls"
+    cat "$calls" 2>/dev/null'
+}
+t "marqueur : présent juste après le git checkout de l'étape qui migre" has "$(apply_mark none)" "checkout v1.0.0 : marqueur abc main 0.4.2"
+t "marqueur : encore là au lancement de migrate_stalwart" has "$(apply_mark none)" "migrate_stalwart : marqueur abc main 0.4.2"
+for f in checkout pull build backup INT; do
+  # shellcheck disable=SC2016
+  t "marqueur : retiré après l'échec « $f » avant migrate_stalwart" bash -c '! grep -q "marqueur restant\|migrate_stalwart" <<<"$1"' _ "$(apply_mark "$f")"
+done
+# shellcheck disable=SC2016
+t "marqueur : jamais posé hors migration" bash -c '! grep -q marqueur <<<"$1"' _ "$(apply_mark none v1.0.0)"
+# shellcheck disable=SC2016
+t "marqueur : 1.0 en service (bascule faite) → périmé, jamais renvoyé vers l'ancienne version" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; ENV_FILE=$PWD/.env; mkdir backups
+  echo "abc123 main 0.4.2" >backups/.migration-in-progress; git() { echo def456; }
+  docker() { [[ $* == *"echo oui"* ]] && echo oui; return 0; }
+  migration_interrupted_check && [[ ! -e backups/.migration-in-progress ]]'
+t "Compose : --wait-timeout lu sans grep -q (SIGPIPE sous pipefail)" bash -c '! grep -q "grep -q -- --wait-timeout" install.sh'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

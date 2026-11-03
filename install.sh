@@ -1365,7 +1365,7 @@ migration_prereqs() {
   local img v size root free need
   # --wait-timeout (Compose ≥ 2.17) borne chaque démarrage de la migration et de son annulation : sans lui, l'ancienne
   # version, arrêtée pour la copie finale, ne pourrait pas non plus redémarrer.
-  docker compose up --help 2>/dev/null | grep -q -- --wait-timeout \
+  docker compose up --help 2>/dev/null | grep -- --wait-timeout >/dev/null \
     || die "Docker Compose 2.17 ou plus est requis pour la migration : mettez Docker à jour (https://docs.docker.com/engine/install/, Debian/Ubuntu : sudo apt install docker-compose-plugin), puis relancez la mise à jour"
   img=$(git show "$1:docker-compose.yml" | grep -oE 'stalwartlabs/stalwart-migrate:[^[:space:]"]+' | head -n 1) \
     || die "outil de migration introuvable dans la version $1"
@@ -1476,9 +1476,14 @@ migration_interrupted_check() {
   local hash ref from env_step=""
   [[ -f $MIGRATION_MARK ]] || return 0
   read -r hash ref from <"$MIGRATION_MARK" || true
-  if [[ -n $hash && $(git rev-parse HEAD 2>/dev/null) == "$hash" ]]; then rm -f "$MIGRATION_MARK"; return 0; fi
+  # Revenu au départ, ou bascule faite (la 1.0 a servi : jamais renvoyer vers l'ancienne version) : marqueur périmé.
+  if [[ -n $hash && $(git rev-parse HEAD 2>/dev/null) == "$hash" ]] \
+    || { docker volume inspect "${PROJECT}_stalwart-v1-etc" >/dev/null 2>&1 && [[ $(v1_served 2>/dev/null) == oui ]]; }; then
+    rm -f "$MIGRATION_MARK" || die "suppression de $MIGRATION_MARK impossible : supprimez ce fichier puis relancez"
+    return 0
+  fi
   [[ $(env_get STALMAIL_VERSION) == "$from" ]] || env_step=", remettez STALMAIL_VERSION='$from' dans .env"
-  die "une migration a été interrompue après l'arrêt de l'ancienne version (coupure ?) ; ses données sont intactes. Revenez-y : git checkout $ref$env_step, puis docker compose up -d ; relancez ensuite ./install.sh upgrade latest"
+  die "une mise à jour vers Stalwart 1.0 a été interrompue (coupure ?) ; les données de l'ancienne version sont intactes. Revenez-y : git checkout $ref$env_step, puis docker compose up -d ; relancez ensuite ./install.sh upgrade latest"
 }
 
 # Après la bascule : Caddy et Stalwart viennent d'être recréés, le contrôle a droit à trois essais.
@@ -1562,9 +1567,10 @@ migrate_stalwart() {
   # 8. Bascule : ports publics, la 1.0 reçoit du courrier, plus d'annulation. Ctrl-C ne laisse que la consigne ; une
   # coupure SSH est ignorée (aussi par compose up, qui va au bout) et la consigne écrite aussi dans backups/migration.log.
   migrate_mark_served || migration_abort "bascule"
-  rm -f "$MIGRATION_MARK"
-  trap 'trap - INT TERM; migration_post_switch_msg "$target" 2>>backups/migration.log; migration_post_switch_msg "$target"; exit 1' INT TERM
+  trap 'trap - INT TERM; migration_post_switch_msg "$target" 2>>backups/migration.log || true; migration_post_switch_msg "$target"; exit 1' INT TERM
   trap '' HUP
+  # Marqueur resté : sans gravité, migration_interrupted_check le sait périmé (volumes de la 1.0 marqués en service).
+  rm -f "$MIGRATION_MARK" || warn "$MIGRATION_MARK non supprimé : supprimez-le (la nouvelle version est en service)" || true
   if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait --wait-timeout 300 >/dev/null && migrate_switch_health; then
     trap - INT TERM HUP
     docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
@@ -1723,6 +1729,12 @@ cmd_check_upgrade() {
   if stalwart_migrates "$(stalwart_of "$1")" "$(stalwart_of "$2")"; then migration_prereqs "$2"; fi
 }
 
+# Retour au commit de départ avant toute modification (variables de cmd_apply_upgrade), marqueur de migration retiré.
+back_to_start() {
+  git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+  rm -f "$MIGRATION_MARK"
+}
+
 # Une étape de mise à jour de $1 vers $2 (sans confirmation : l'orchestrateur cmd_upgrade l'a demandée).
 # Contrat inter-versions (ne jamais renommer) : cmd_upgrade d'une autre version appelle ces sous-commandes.
 #  - post-upgrade : appelée par la 0.4.1 si « ^cmd_post_upgrade() » existe ;
@@ -1758,21 +1770,25 @@ cmd_apply_upgrade() {
       || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   fi
   # Images préparées avant la sauvegarde : un rollback ne perd que le courrier reçu pendant le redémarrage.
+  # Étape qui migre : marqueur posé avant le git checkout (coupure de courant d'ici à la bascule → consigne de retour).
+  if ((migrating)); then
+    { mkdir -p backups && printf '%s %s %s\n' "$prev" "$prev_ref" "$cur" >"$MIGRATION_MARK"; } \
+      || die "écriture de $MIGRATION_MARK impossible : mise à jour annulée, rien n'a été modifié"
+  fi
   [[ $ref == HEAD ]] || git checkout -q "$ref" 2>/dev/null \
-    || die "impossible de passer à la version $target : le dépôt contient des modifications locales (git status)"
+    || { rm -f "$MIGRATION_MARK"; die "impossible de passer à la version $target : le dépôt contient des modifications locales (git status)"; }
   # Ctrl-C ou coupure SSH : bash quitte après une substitution de commande interrompue sans exécuter son « || » ; seul un trap ramène au commit précédent.
-  trap 'trap - INT TERM; git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
-    die "mise à jour interrompue : rien n'"'"'a été modifié"' INT TERM HUP
+  trap 'trap - INT TERM HUP; back_to_start; die "mise à jour interrompue : rien n'"'"'a été modifié"' INT TERM HUP
   # Image du webmail étiquetée avec la version cible (l'environnement prime sur .env) : celle de $cur reste intacte.
   if ! { compose "${pull[@]}" && STALMAIL_VERSION=$target compose build -q; }; then
     trap - INT TERM HUP
-    git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    back_to_start
     die "téléchargement ou construction des images impossible : mise à jour annulée, rien n'a été modifié"
   fi
   # .env et volumes encore d'avant la mise à jour : la sauvegarde les capture tels quels.
   archive=$(do_backup "${vols[@]}") || {
     trap - INT TERM HUP
-    git checkout -q "$prev_ref" || die "retour au commit $prev impossible : intervention manuelle nécessaire"
+    back_to_start
     die "sauvegarde impossible : mise à jour annulée"
   }
   if ((migrating)); then
