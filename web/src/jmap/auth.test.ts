@@ -288,7 +288,7 @@ describe('correctifs de revue', () => {
   it.each([
     ['redirect', { type: 'redirect', location: `${ORIGIN}?error=invalid_scope&error_description=x` }, 'invalid_scope'],
     ['consentRequired', { type: 'consentRequired', token: 't' }, 'consentRequired'],
-    ['expired', { type: 'expired' }, 'expired'],
+    ['expired', { type: 'expired' }, 'password-expired'],
   ])('réponse %s : erreur', async (_n, json, message) => {
     const s = fakeServer({ '/api/auth': () => ({ json }) });
     const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage(), ...timers() });

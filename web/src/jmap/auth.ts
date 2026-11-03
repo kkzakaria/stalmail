@@ -151,8 +151,9 @@ export function createAuth(deps: AuthDeps) {
         }
         case 'redirect': // refus côté Stalwart (invalid_scope, access_denied…) : le motif est dans `location`
           return { kind: 'error', message: new URL(body.location, redirectUri).searchParams.get('error') ?? 'redirect' };
+        case 'expired': // mot de passe du compte expiré (Stalwart)
+          return { kind: 'error', message: 'password-expired' };
         case 'consentRequired':
-        case 'expired':
           return { kind: 'error', message: body.type };
         default:
           return { kind: 'error', message: `HTTP ${res.status}` };
