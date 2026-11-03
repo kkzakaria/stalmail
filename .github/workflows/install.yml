@@ -32,3 +32,16 @@ jobs:
         run: bash tests/stack.sh
       - name: Installation de bout en bout
         run: bash tests/e2e-install.sh
+
+  # Migration vers Stalwart 1.0 depuis la vraie 0.4.2 : runner propre (mêmes ports locaux que l'installation de bout en bout).
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # étiquette v0.4.2 : point de départ de la migration
+      - name: Dépendances
+        run: sudo apt-get update -q && sudo apt-get install -yq jq
+      - name: Migration de bout en bout (0.4.2 → Stalwart 1.0)
+        run: bash tests/e2e-migrate.sh
