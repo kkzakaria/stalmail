@@ -4,7 +4,7 @@ Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, I
 
 ## Prérequis
 
-- Un serveur Linux avec une IP publique fixe, Docker et Docker Compose v2, `curl`, `jq`, `openssl`.
+- Un serveur Linux avec une IP publique fixe, Docker et Docker Compose 2.17 ou plus récent, `curl`, `jq`, `openssl`.
 - Un nom de domaine, et un nom d'hôte pour le serveur (ex. `mail.exemple.fr`) dont l'enregistrement A pointe vers le serveur.
 - Ports ouverts : 25, 80, 443, 465, 993, 4190 et 8443 (administration, à réserver à votre IP ou à un VPN).
 - Le reverse DNS (PTR) de l'IP réglé sur le nom d'hôte, chez votre hébergeur.
@@ -111,7 +111,7 @@ Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright cont
 
 **Volumes de Stalwart effacés** (`docker compose down -v`) alors que `.env` est encore rempli : `./install.sh` s'arrête en indiquant que Stalwart ne reconnaît plus l'administrateur. Videz `STALWART_ADMIN` dans `.env` et relancez `./install.sh` : un nouveau bootstrap est effectué (les anciennes données sont perdues ; restaurez une sauvegarde si besoin).
 
-**Sauvegarde d'avant la 1.0.0** : elle se restaure avec la 0.4.2 (`git checkout v0.4.2`), jamais sur une installation déjà migrée. Si une mise à jour échoue après la bascule, ne restaurez rien : suivez le message affiché ; `backups/migration.log` garde le résultat si votre connexion SSH est tombée.
+**Sauvegarde d'avant la 1.0.0** : elle se restaure avec la 0.4.2 (`git checkout v0.4.2`), jamais sur une installation déjà migrée. Si une mise à jour échoue après la bascule, ne restaurez rien : suivez le message affiché ; si votre connexion SSH est tombée, lisez `backups/migration.log` s'il existe (il n'existe que si la migration a échoué ou a été interrompue) ; sinon lancez `./install.sh status`.
 
 ## Données personnelles (RGPD)
 
