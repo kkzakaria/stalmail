@@ -743,6 +743,7 @@ fake_crontab() { if [[ $1 == -l ]]; then cat "$ct"; else echo w >>"$calls"; cat 
 sd=$(mktemp -d); touch "$sd/.bans-state" "$sd/.bans.lock"
 printf '0 3 * * * echo autre\n*/5 * * * * cd /srv/y && ./install.sh bans >/dev/null 2>&1 # stalmail-bans /srv/y\n*/5 * * * * cd /srv/z && ./install.sh bans # stalmail-bans /srv/z\n' >"$ct"
 (STALMAIL_DIR=/srv/y STALMAIL_CRONTAB=fake_crontab cron_cleanup >/dev/null 2>&1)
+# shellcheck disable=SC2016
 t "cron_cleanup : ligne du dossier retirée" bash -c '! grep -q "stalmail-bans /srv/y" "$1"' _ "$ct"
 t "cron_cleanup : lignes étrangères conservées" grep -q "echo autre" "$ct"
 t "cron_cleanup : ligne d'un autre dossier conservée" grep -q "stalmail-bans /srv/z" "$ct"
@@ -757,6 +758,7 @@ t "cron_cleanup : lecture en échec → pas d'arrêt" grep -q "rc=0" <<<"$out"
 t "cron_cleanup : lecture en échec → avertissement" grep -q "Attention : .*crontab" <<<"$out"
 none_crontab() { if [[ $1 == -l ]]; then echo "no crontab for super" >&2; return 1; else echo w >>"$calls"; fi; }
 out=$( (STALMAIL_DIR=/srv/n STALMAIL_CRONTAB=none_crontab cron_cleanup; echo "rc=$?") 2>&1)
+# shellcheck disable=SC2016
 t "cron_cleanup : « no crontab » → rien à faire, sans avertissement" bash -c 'grep -q rc=0 <<<"$1" && ! grep -q Attention <<<"$1" && test ! -s "$2"' _ "$out" "$calls"
 out=$( (STALMAIL_DIR=/srv/n STALMAIL_CRONTAB=/nonexistent/crontab cron_cleanup; echo "rc=$?") 2>&1)
 t "cron_cleanup : crontab absente → pas d'arrêt" grep -q "rc=0" <<<"$out"

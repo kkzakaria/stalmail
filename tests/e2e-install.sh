@@ -129,7 +129,7 @@ ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodRespo
 echo "[[\"x:BlockedIp/set\",{\"destroy\":$ids},\"d\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadBlockedIps\"}}},\"r\"]]" | api >/dev/null
 
 # --- Bannissements : plus de rechargement périodique (bug corrigé en Stalwart 1.0.1) ---
-t "crontab : aucune ligne stalmail-bans après l'installation" test "$(cat "$CRON_DIR/crontab.txt" 2>/dev/null | grep -c stalmail-bans || true)" = 0
+t "crontab : aucune ligne stalmail-bans après l'installation" test -z "$(grep -s stalmail-bans "$CRON_DIR/crontab.txt")"
 # Aucune adresse exemptée : sur un hôte où Docker relaie en espace utilisateur, la passerelle porte tout le trafic externe.
 t "aucune exemption de bannissement posée par stalmail" test "$(echo '[["x:AllowedIp/get",{"ids":null},"a"]]' | api | jq '.methodResponses[0][1].list | length')" = 0
 # Récidive : après expiration d'un ban, le 2e ban de la même IP doit s'appliquer sans aucun rechargement.
@@ -156,7 +156,7 @@ t "2e passage : aucun secret réaffiché" test "$(grep -c 'affiché une seule fo
 t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
 t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
 t "2e passage : listener http-proxy non recréé" test "$(listener_count)" = 1
-t "2e passage : toujours aucune ligne stalmail-bans" test "$(cat "$CRON_DIR/crontab.txt" 2>/dev/null | grep -c stalmail-bans || true)" = 0
+t "2e passage : toujours aucune ligne stalmail-bans" test -z "$(grep -s stalmail-bans "$CRON_DIR/crontab.txt")"
 
 # --- DNS automatique (spec 2026-10-13) : BIND local, mises à jour RFC 2136 signées TSIG ---
 NET=${COMPOSE_PROJECT_NAME}_default
