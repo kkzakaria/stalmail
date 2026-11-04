@@ -803,7 +803,7 @@ prereqs() {
         *"stalwart-migrate:1.0.5@sha256:abc --version") echo "stalwart-migrate $TOOL" ;;
         *) echo "docker inattendu : $*" >&2; return 1 ;;
       esac; }
-    df() { case $2 in /docker) echo h; echo "x 1 1 $ROOT_FREE 1% /docker" ;; .) echo h; echo "x 1 1 $DOT_FREE 1% /" ;; *) return 1 ;; esac; }
+    df() { case $2 in /docker) echo h; echo "x 1 1 $ROOT_FREE 1% ${DMNT:-/docker}" ;; .) echo h; echo "x 1 1 $DOT_FREE 1% /" ;; *) return 1 ;; esac; }
     ( migration_prereqs v1.0.0 ); echo "rc=$?"' 2>&1
 }
 t "prérequis : espace suffisant → admis" has "$(prereqs /docker 5000000 5000000 100000 1.0.5)" "rc=0"
@@ -816,6 +816,11 @@ t "prérequis : place de la sauvegarde indiquée (98 Mo)" has "$out" "98 Mo"
 out=$(prereqs "" 0 5000000 100000 1.0.5)
 t "prérequis : df en échec sur DockerRootDir → avertissement" has "$out" "Attention : "
 t "prérequis : df en échec sur DockerRootDir → mesure sur « . »" has "$out" "rc=0"
+# Même partition pour Docker et le dossier de stalmail : copie et sauvegarde s'additionnent (2 × 100 Mo + 1 Gio + 100 Mo).
+out=$(DMNT=/ prereqs /docker 1300000 1300000 100000 1.0.5)
+t "prérequis : même partition, 2 × taille + 1 Gio mais pas + sauvegarde → refus" has "$out" "rc=1"
+t "prérequis : même partition, place totale indiquée (1317 Mo)" has "$out" "1317 Mo"
+t "prérequis : même partition, place suffisante → admis" has "$(DMNT=/ prereqs /docker 1400000 1400000 100000 1.0.5)" "rc=0"
 t "prérequis : df en échec et « . » trop petit → refus" has "$(prereqs "" 0 1100000 100000 1.0.5)" "rc=1"
 out=$(prereqs /docker 5000000 5000000 100000 1.0.4)
 t "prérequis : outil 1.0.4 → refus" has "$out" "rc=1"

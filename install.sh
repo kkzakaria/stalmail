@@ -1367,7 +1367,7 @@ migrate_tool_ok() { local v; v=$(awk '{ print $2 }' <<<"$1"); [[ -n $v ]] && ! v
 # Prérequis de la migration vers la version $1 (référence git), avant la confirmation : outil ≥ 1.0.5, place pour une copie
 # des données (DockerRootDir : autre partition, ou disque d'une VM sous Docker Desktop) et pour la sauvegarde (dossier de stalmail).
 migration_prereqs() {
-  local img v size root free need
+  local img v size root dot dock need
   # --wait-timeout (Compose ≥ 2.17) borne chaque démarrage de la migration et de son annulation : sans lui, l'ancienne
   # version, arrêtée pour la copie finale, ne pourrait pas non plus redémarrer.
   docker compose up --help 2>/dev/null | grep -- --wait-timeout >/dev/null \
@@ -1384,14 +1384,22 @@ migration_prereqs() {
   else size=0; fi
   [[ $size =~ ^[0-9]+$ ]] || die "taille des données du serveur mail illisible : migration impossible"
   root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || root=
-  if ! free=$(df -Pk "$root" 2>/dev/null | awk 'NR == 2 { print $4 }') || [[ -z $free ]]; then
+  # Copie 1.0 (2 × données + 1 Gio) côté Docker, archive de sauvegarde (≤ données) dans le dossier de stalmail ;
+  # sur une même partition (cas d'un VPS : /var/lib/docker et /home sur /), les deux s'additionnent.
+  dot=$(df -Pk . | awk 'NR == 2 { print $4, $6 }') || dot=
+  [[ $dot =~ ^[0-9]+\ . ]] || die "espace disque libre non mesurable (df) : migration impossible"
+  if ! dock=$(df -Pk "$root" 2>/dev/null | awk 'NR == 2 { print $4, $6 }') || [[ ! $dock =~ ^[0-9]+\ . ]]; then
     warn "espace libre de Docker (${root:-dossier inconnu}) non mesurable d'ici : mesuré sur le dossier de stalmail"
-    free=$(df -Pk . | awk 'NR == 2 { print $4 }') || die "espace disque libre non mesurable (df) : migration impossible"
+    dock=$dot
   fi
   need=$((2 * size + 1024 * 1024))
-  ((free >= need)) || die "espace disque insuffisant pour la migration : $(mib "$need") nécessaires pour les données de Docker${root:+ ($root)}, $(mib "$free") libres"
-  free=$(df -Pk . | awk 'NR == 2 { print $4 }') || die "espace disque libre non mesurable (df) : migration impossible"
-  ((free >= size)) || die "espace disque insuffisant pour la sauvegarde d'avant la migration : $(mib "$size") nécessaires dans $STALMAIL_DIR, $(mib "$free") libres"
+  if [[ ${dock#* } == "${dot#* }" ]]; then
+    need=$((need + size))
+    ((${dot%% *} >= need)) || die "espace disque insuffisant pour la migration : $(mib "$need") nécessaires (copie des données et sauvegarde), $(mib "${dot%% *}") libres"
+    return 0
+  fi
+  ((${dock%% *} >= need)) || die "espace disque insuffisant pour la migration : $(mib "$need") nécessaires pour les données de Docker${root:+ ($root)}, $(mib "${dock%% *}") libres"
+  ((${dot%% *} >= size)) || die "espace disque insuffisant pour la sauvegarde d'avant la migration : $(mib "$size") nécessaires dans $STALMAIL_DIR, $(mib "${dot%% *}") libres"
 }
 
 # Contrôle de santé du install.sh sur le disque : avant le git checkout de l'étape qui migre et après celui de son
