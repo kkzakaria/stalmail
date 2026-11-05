@@ -5,7 +5,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-11-03
+## [1.0.0] - 2026-11-05
 
 ### Modifié
 - Stalwart 1.0 (depuis v0.16.27), version v1.0.3. Une installation neuve démarre directement dessus ; une installation existante est migrée par `./install.sh upgrade latest`, sans perte de courrier.
