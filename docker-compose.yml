@@ -19,7 +19,7 @@ services:
     logging: *logging
 
   stalwart:
-    image: stalwartlabs/stalwart:v1.0.1@sha256:b9da4df8b4efc06bc926dd6e990bdeb0ad7b9261a7c3893d74b0461a00bb389b
+    image: stalwartlabs/stalwart:v1.0.3@sha256:73c684a84c24f5b4206ec266a8deb8986fe44a9f623997e07f084388d943c8bd
     # Recommandé par Stalwart 1.0 : un init (tini) en PID 1 relaie les signaux et récolte les processus.
     init: true
     restart: unless-stopped
@@ -92,7 +92,7 @@ services:
   # Migration de Stalwart 0.16 vers 1.0 (./install.sh upgrade) : outil officiel, lancé seulement par
   # « compose --profile migrate run ». Lit la 0.16, écrit la 1.0 et l'état de la migration ; aucun réseau.
   stalwart-migrate:
-    image: stalwartlabs/stalwart-migrate:1.0.5@sha256:37c2aaea4c4500d9cc9f39d67dbdbd5ccab42c4ea89a26f064f4f53941f58dd6
+    image: stalwartlabs/stalwart-migrate:1.0.6@sha256:16711fd919b36a54d121f1d974027bfa068409c454d98ab2f5ac5d747ce401a3
     profiles: [migrate]
     network_mode: none
     volumes:
