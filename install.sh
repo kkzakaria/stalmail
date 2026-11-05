@@ -1010,7 +1010,10 @@ dns_status_report() {
   local line
   jq -r '
     (if .mode == "Automatic" then "I:DNS : automatique (\(.server // "serveur DNS inconnu"))" else "I:DNS : manuel" end),
-    (if .mode == "Automatic" then (.failed[] | "W:tâche \(.type) en échec : \(.reason) — relancez ./install.sh dns") else empty end),
+    # Retry : erreur passagère que Stalwart réessaie lui-même (Stalwart 1.0) ; Failed, Stalled : échec définitif.
+    (if .mode == "Automatic" then (.failed[] | if .state == "Retry"
+        then "W:tâche \(.type) : Stalwart réessaie\(if .reason then " (\(.reason))" else "" end) — si cela dure, vérifiez le serveur DNS puis relancez ./install.sh dns"
+        else "W:tâche \(.type) en échec : \(.reason // "raison inconnue") — relancez ./install.sh dns" end) else empty end),
     (if .mode != "Automatic" and any(.keys[]; .nextTransitionAt != null) then
       "W:DNS manuel mais rotation DKIM programmée : la nouvelle clé ne sera pas publiée et la signature DKIM cassera. Repassez en automatique (./install.sh dns) ou retirez l\u0027échéance des clés dans l\u0027administration."
      else empty end),
@@ -1037,7 +1040,7 @@ dns_status() {
       server: ([$r[2][1].list[] | select(.id == $d.dnsManagement.dnsServerId) | .description][0]),
       failed: [$r[4][1].list[] | select(.domainId == $d.id and (.["@type"] == "DnsManagement" or .["@type"] == "DkimManagement")
           and (.status["@type"] | IN("Failed", "Retry", "Stalled")))
-        | {type: .["@type"], reason: .status.failureReason}],
+        | {type: .["@type"], state: .status["@type"], reason: .status.failureReason}],
       keys: [$r[5][1].list[] | select(.domainId == $d.id)]}' <<<"$resp" | dns_status_report
 }
 

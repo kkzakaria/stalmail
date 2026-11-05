@@ -685,6 +685,12 @@ t "status DNS : automatique, prochaine rotation = la plus proche" eq "$(st '{"mo
   $'DNS : automatique (Cloudflare)\nRotation DKIM : prochaine le 2027-01-10'
 t "status DNS : tâche en échec signalée" has "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DnsManagement","reason":"jeton refusé"}],"keys":[]}')" \
   "Attention : tâche DnsManagement en échec : jeton refusé — relancez ./install.sh dns"
+t "status DNS : tâche en nouvel essai → Stalwart réessaie, avec la raison" has "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DnsManagement","state":"Retry","reason":"délai dépassé"}],"keys":[]}')" \
+  "Attention : tâche DnsManagement : Stalwart réessaie (délai dépassé) — si cela dure, vérifiez le serveur DNS puis relancez ./install.sh dns"
+# shellcheck disable=SC2016
+t "status DNS : nouvel essai sans raison → jamais « null », jamais « en échec »" bash -c '[[ $1 == *"tâche DnsManagement : Stalwart réessaie — si cela dure"* && $1 != *null* && $1 != *"en échec"* ]]' _ "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DnsManagement","state":"Retry","reason":null}],"keys":[]}')"
+t "status DNS : échec sans raison → raison inconnue" has "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DkimManagement","state":"Stalled","reason":null}],"keys":[]}')" \
+  "Attention : tâche DkimManagement en échec : raison inconnue — relancez ./install.sh dns"
 t "status DNS : manuel + échéance → alerte" has "$(st '{"mode":"Manual","server":null,"failed":[],"keys":[{"selector":"a","stage":"active","nextTransitionAt":"2027-01-12T10:00:00Z"}]}')" \
   "Attention : DNS manuel mais rotation DKIM programmée"
 t "status DNS : échecs ignorés en manuel" eq "$(st '{"mode":"Manual","server":null,"failed":[{"type":"DnsManagement","reason":"x"}],"keys":[]}' | grep -c 'en échec')" 0
