@@ -1482,7 +1482,9 @@ migrate_reset() {
 
 # Point 2 : configuration de la cible et réponses de l'outil (validées par stalwart-migrate 1.0.6), 0600 et 2000:2000.
 # oauth_client_scopes = none : le client stalmail-web migré n'a aucun scope, oauth_scopes_ensure lui donne ensuite
-# exactement mail et contacts (comme une installation neuve). encryption_at_rest : posée seulement si un compte est chiffré.
+# exactement mail et contacts (comme une installation neuve). encryption_at_rest : l'outil ne pose la question que si un
+# compte est chiffré au repos ; sinon la réponse est acceptée et sans effet. noConfidentiality est sa valeur recommandée :
+# en-têtes des nouveaux messages chiffrés protégés sans être masqués, comme les réglages par défaut de Stalwart 1.0.
 migrate_files() {
   docker run --rm -i -v "${PROJECT}_stalwart-v1-etc:/e" -v "${PROJECT}_stalwart-v1-data:/d" -v "${PROJECT}_stalwart-migrate:/m" \
     "$ALPINE" sh -c 'chown 2000:2000 /e /d /m && printf "%s" "{\"@type\":\"RocksDb\",\"path\":\"/var/lib/stalwart/\"}" >/e/config.json &&

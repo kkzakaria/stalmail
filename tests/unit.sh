@@ -986,7 +986,8 @@ t "migrate_stalwart : finale avec file et tâches, sans options dangereuses" bas
 t "migrate_stalwart : options de l'essai (cible, state, path-map)" has "$out" "--source /etc/stalwart/config.json --target /etc/stalwart-v1/config.json --state /var/lib/stalwart-migrate --target-path-map /var/lib/stalwart=/var/lib/stalwart-v1"
 t "migrate_stalwart : ports sur 127.0.0.1 avant la bascule" has "$out" "compose STALMAIL_BIND=127.0.0.1"
 t "migrate_stalwart : scopes OAuth avec l'admin" has "$out" "oauth_scopes_ensure API_AUTH=admin:x"
-# Stalwart-migrate 1.0.6 : sans réponse à oauth_client_scopes, prepare sort en 1 (essai du 2026-11-05).
+# stalwart-migrate 1.0.6 : sans réponse à oauth_client_scopes, prepare sort en 1 (essai sur une vraie sauvegarde, PR #43) ;
+# le comportement réel de l'outil est couvert par tests/e2e-migrate.sh.
 # shellcheck disable=SC2016
 t "answers.toml : scopes OAuth et en-têtes protégés répondus" bash -c 'b=$(sed -n "/^migrate_files()/,/^}/p" install.sh); grep -q "^\[global.oauth_client_scopes\]$" <<<"$b" && grep -q "^scopes = \"none\"$" <<<"$b" && grep -q "^\[global.encryption_at_rest\]$" <<<"$b"'
 # shellcheck disable=SC2016
