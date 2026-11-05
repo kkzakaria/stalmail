@@ -92,6 +92,7 @@ t "latest : aucune étiquette" eq "$(printf 'foo\n' | latest_version; echo $?)" 
 t "chemin : arrêt intermédiaire" eq "$(printf '0.4.2\n' | upgrade_path 0.4.0 1.0.0 | paste -sd' ')" "0.4.2 1.0.0"
 t "chemin : arrêts triés, hors bornes exclus" eq "$(printf '# c\n1.2.0\n\n0.4.2\n0.3.0\n' | upgrade_path 0.4.0 1.5.0 | paste -sd' ')" "0.4.2 1.2.0 1.5.0"
 t "chemin : fichier livré, 0.4.1 → 1.0.0 par 0.4.2" eq "$(upgrade_path 0.4.1 1.0.0 <upgrade-stops | paste -sd' ')" "0.4.2 1.0.0"
+t "chemin : 0.4.2 → 1.1.0 passe par 1.0.0" eq "$(upgrade_path 0.4.2 1.1.0 <upgrade-stops | paste -sd' ')" "1.0.0 1.1.0"
 t "chemin : CR ignoré" eq "$(printf '0.4.2\r\n' | upgrade_path 0.4.1 1.0.0 | paste -sd' ')" "0.4.2 1.0.0"
 t "chemin : espaces ignorés" eq "$(printf '  0.4.2 \n' | upgrade_path 0.4.1 1.0.0 | paste -sd' ')" "0.4.2 1.0.0"
 t "chemin : cible = arrêt" eq "$(printf '0.4.2\n' | upgrade_path 0.4.1 0.4.2 | paste -sd' ')" "0.4.2"
@@ -265,8 +266,8 @@ t "refus : retour à une mineure antérieure" eq "$(upgrade_refusal_msg v0.16.24
   "retour de Stalwart v0.16.24 à v0.15.9 non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)"
 t "refus : retour à un correctif antérieur" eq "$(upgrade_refusal_msg v0.16.27 v0.16.24)" \
   "retour de Stalwart v0.16.27 à v0.16.24 non pris en charge : restaurez plutôt une sauvegarde (./install.sh backup / README)"
-t "refus : changement de majeure" eq "$(upgrade_refusal_msg v0.16.27 v1.0.1)" \
-  "Stalwart v0.16.27 → v1.0.1 change de version majeure : ./install.sh upgrade ne s'en charge pas, suivez la migration décrite dans le CHANGELOG de la version cible"
+t "refus : changement de majeure" eq "$(upgrade_refusal_msg v1.0.1 v2.0.0)" \
+  "Stalwart v1.0.1 → v2.0.0 change de version majeure : ./install.sh upgrade ne s'en charge pas, suivez la migration décrite dans le CHANGELOG de la version cible"
 
 # shellcheck disable=SC2016
 # STALMAIL_VERSION exportée par l'opérateur : ignorée
@@ -319,7 +320,7 @@ t "INT pendant la sauvegarde de upgrade : retour au commit précédent" bash -c 
   load_env() { STALMAIL_VERSION=1.0.0; }
   git() { echo "git $*" >>"$calls"; case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
   stalwart_upgrade_allowed() { :; }; changelog_between() { :; }
-  health_check() { :; }; confirm() { :; }; wait_http() { :; }
+  old_volumes_cleanup() { :; }; v1_served() { echo non; }; health_check() { :; }; confirm() { :; }; wait_http() { :; }
   compose() { echo "compose $*" >>"$calls"; }
   ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_apply_upgrade 1.0.0 2.0.0 ) >/dev/null 2>&1
   tail -n 1 "$calls" | grep -q "^git checkout -q main$"'
@@ -414,7 +415,7 @@ t "signatures : outils présents acceptés" bash -c 'source ./install.sh; signat
 # shellcheck disable=SC2016
 t "apply-upgrade : santé de départ non refaite si déjà contrôlée" bash -c '
   source ./install.sh; set +e
-  load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check() { echo santé; }
+  old_volumes_cleanup() { :; }; v1_served() { echo non; }; load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check() { echo santé; }
   git() { [[ $1 == checkout ]] && return 1; echo main; }
   a=$( ( STALMAIL_HEALTH_CHECKED=1; cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 ); b=$( ( cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 )
   [[ $a != *santé* && $a == *"impossible de passer"* && $b == *santé* ]]'
@@ -488,6 +489,151 @@ t "relais : notUpdated → die, jamais relay" bash -c '
   ( provision_relay ) >/dev/null 2>&1; rc=$?
   [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
 
+# Noms d'API de Stalwart 1.0 (serverHostname → invalidProperties ; tlsImplicit et address → invalidPatch)
+# shellcheck disable=SC2016
+t "bootstrap 1.0 : defaultHostname et journaux sans couleurs" bash -c '
+  source ./install.sh; set +e
+  BOOTSTRAP_RESPONSE=$(mktemp) MAIL_HOSTNAME=mail.a.fr MAIL_DOMAIN=a.fr STALWART_RECOVERY_ADMIN=admin:x
+  req=$(mktemp); stalwart_api() { cat >"$req"; }
+  bootstrap_request
+  jq -e ".[0][1].update.singleton | .defaultHostname == \"mail.a.fr\" and (has(\"serverHostname\") | not)
+    and .tracer == {\"@type\":\"Log\",path:\"/var/log/stalwart/\",prefix:\"stalwart\",ansi:false,rotate:\"daily\",level:\"info\"}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "listener http-proxy 1.0 : implicitTls" bash -c '
+  source ./install.sh; set +e
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *NetworkListener/query*) echo "{\"methodResponses\":[[\"q\",{\"ids\":[]},\"q\"]]}" ;;
+      *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"created\":{\"l\":{\"id\":\"x\"}}},\"s\"]]}" ;;
+    esac; }
+  proxy_listener_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][1].create.l | .implicitTls == false and (has(\"tlsImplicit\") | not)" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "relais 1.0 : host au lieu de address" bash -c '
+  source ./install.sh; set +e
+  RELAY_HOST=smtp.a.fr RELAY_PORT=587 RELAY_USER=u RELAY_PASS=p
+  req=$(mktemp); set_outbound() { :; }
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *MtaRoute/get*) echo "{\"methodResponses\":[[\"x:MtaRoute/get\",{\"list\":[]},\"g\"]]}" ;;
+      *MtaRoute/set*) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"created\":{\"r\":{\"id\":\"r1\"}}},\"c\"]]}" ;;
+    esac; }
+  provision_relay 2>/dev/null || exit 1
+  jq -e ".[0][1].create.r | .host == \"smtp.a.fr\" and (has(\"address\") | not)" "$req" >/dev/null'
+
+# OAuth sur Stalwart 1.0 : scopes du client stalmail-web, nouveau contrat /api/auth
+# shellcheck disable=SC2016
+t "provision : OAuthClient créé avec les scopes mail et contacts" bash -c '
+  source ./install.sh; set +e
+  req=$(mktemp) MAIL_HOSTNAME=mail.a.fr WEBMAIL_PORT=443 MAIL_DOMAIN=a.fr ADMIN_EMAIL=zoe@a.fr ADMIN_EMAIL_PASSWORD=p TLS_MODE=internal STALWART_ADMIN=a:b
+  ensure() { if [[ $1 == OAuthClient ]]; then cat >"$req"; else cat >/dev/null; fi; echo id1; }
+  stalwart_api() { cat >/dev/null; echo "{\"methodResponses\":[[\"q\",{\"ids\":[]},\"q\"]]}"; }
+  provision_tracer() { return 1; }; stalwart_hardening() { :; }; provision_relay() { :; }
+  provision >/dev/null 2>&1
+  jq -e ".scopes == {mail: true, contacts: true} and .clientId == \"stalmail-web\"" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "oauth_scopes_ensure : scope contacts manquant → mis à jour, rc 2" bash -c '
+  source ./install.sh; set +e
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *OAuthClient/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"id\":\"c1\",\"clientId\":\"stalmail-web\",\"scopes\":{\"mail\":true}}]},\"g\"]]}" ;;
+      *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"updated\":{\"c1\":null}},\"s\"]]}" ;;
+    esac; }
+  oauth_scopes_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][0] == \"x:OAuthClient/set\" and .[0][1].update.c1.scopes == {mail: true, contacts: true}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "oauth_scopes_ensure : scopes complets → aucune écriture, rc 0" bash -c '
+  source ./install.sh; set +e
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *OAuthClient/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"id\":\"c1\",\"clientId\":\"stalmail-web\",\"scopes\":{\"mail\":true,\"contacts\":true}}]},\"g\"]]}" ;;
+      *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[]}" ;;
+    esac; }
+  oauth_scopes_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
+# Faux /api/auth : renvoie location avec le state reçu (ou un autre si BAD_STATE), journalise les corps.
+# shellcheck disable=SC2016
+oauth_mock='
+  source ./install.sh; set +e
+  MAIL_HOSTNAME=mail.a.fr WEBMAIL_PORT=443 ADMIN_EMAIL=zoe@a.fr ADMIN_EMAIL_PASSWORD=p API_URL=http://x
+  auth=$(mktemp) tok=$(mktemp)
+  curl() { local url=${*: -1}
+    case $url in
+      */api/auth) cat >"$auth"; local s; s=$(jq -r .query "$auth" | tr "&" "\n" | sed -n "s/^state=//p")
+        [[ -z ${BAD_STATE:-} ]] || s=autre
+        printf "{\"type\":\"authenticated\",\"location\":\"https://mail.a.fr?code=K0d3&state=%s&iss=https%%3A%%2F%%2Fmail.a.fr%%3A8443\"}" "$s" ;;
+      */auth/token) cat >"$tok"; printf 200 ;;
+    esac; }'
+# shellcheck disable=SC2016
+t "oauth_login_ok : corps authCode 1.0, code lu dans location" bash -c "$oauth_mock"'
+  oauth_login_ok || exit 1
+  jq -e ".type == \"authCode\" and .accountName == \"zoe@a.fr\" and .accountSecret == \"p\" and .consent == true" "$auth" >/dev/null || exit 1
+  q=$(jq -r .query "$auth")
+  for p in client_id=stalmail-web response_type=code state= code_challenge_method=S256 \
+      "scope=urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Amail%20urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Acontacts"; do
+    [[ "&$q" == *"&$p"* ]] || { echo "    absent : $p"; exit 1; }
+  done
+  grep -q "code=K0d3&" "$tok"'
+# shellcheck disable=SC2016
+t "oauth_login_ok : state différent dans location → échec" bash -c "$oauth_mock"'
+  BAD_STATE=1 oauth_login_ok && exit 1; [[ ! -s $tok ]]'
+# shellcheck disable=SC2016
+t "stalwart_api : notCreated d'un x:Action/set → rc 1 et extrait" bash -c '
+  source ./install.sh; set +e
+  API_URL=http://x API_AUTH=a:b
+  curl() { cat >/dev/null; printf "%s\n200" "{\"methodResponses\":[[\"x:Action/set\",{\"notCreated\":{\"r\":{\"type\":\"validationFailed\"}}},\"r\"]]}"; }
+  out=$(echo "[]" | stalwart_api 2>&1 >/dev/null); rc=$?
+  [[ $rc == 1 && $out == *validationFailed* ]] || { echo "    rc=$rc sortie : $out"; exit 1; }'
+# shellcheck disable=SC2016
+t "stalwart_api : warnings d'un x:Action/set affichés, rc 0" bash -c '
+  source ./install.sh; set +e
+  API_URL=http://x API_AUTH=a:b
+  fake_w="{\"DnsResolver: The configured DNS resolver cannot validate DNSSEC. DANE has been disabled.\":true,\"Pyzor: sans réseau\":true,\"Autre\":true}"
+  curl() { cat >/dev/null; printf "%s\n200" "{\"methodResponses\":[[\"x:Action/set\",{\"created\":{\"r\":{\"id\":\"i\",\"warnings\":$fake_w}}},\"r\"]]}"; }
+  out=$(echo "[]" | stalwart_api 2>&1 >/dev/null); rc=$?
+  [[ $rc == 0 && $out == "Attention : Stalwart : Autre
+Attention : Stalwart : DANE désactivé : le résolveur DNS ne valide pas DNSSEC
+Attention : Stalwart : Pyzor: sans réseau" ]] || { printf "    rc=%s sortie :\n%s\n" "$rc" "$out"; exit 1; }'
+# Review Focus 4 : mot de passe refusé par la règle de robustesse de Stalwart 1.0 (réponse réelle de la 1.0.1)
+refused_env=$(mktemp -p "$WORKDIR")
+ensure_refused() { # PROPRIÉTÉS DESCRIPTION → sortie de ensure Account (.env de test : refused_env)
+  local fake_props=$1 fake_desc=$2
+  printf "%s\n" "MAIL_DOMAIN='a.fr'" "ADMIN_EMAIL_PASSWORD='faible'" >"$refused_env"
+  (ENV_FILE=$refused_env
+   stalwart_api() { local r; r=$(cat)
+     case $r in
+       *Account/query*) echo '{"methodResponses":[["q",{"ids":[]},"q"]]}' ;;
+       *) jq -cn --argjson p "$fake_props" --arg d "$fake_desc" \
+            '{methodResponses: [["x:Account/set", {created: null, notCreated: {n: {type: "invalidProperties", description: $d, properties: $p}}}, "s"]]}' ;;
+     esac; }
+   ensure Account '{"name":"zoe"}' <<<'{"name":"zoe"}') 2>&1
+}
+t "ensure Account : mot de passe trop faible → consigne claire" eq "$(ensure_refused '["secret"]' 'Password is too weak.')" \
+  "Erreur : mot de passe refusé par le serveur (Password is too weak.). Relancez ./install.sh : un mot de passe robuste sera généré (ou choisissez-en un plus long ou moins prévisible avec ADMIN_EMAIL_PASSWORD=… ./install.sh)"
+# Une relance simple ne doit pas reprendre le mot de passe refusé : la clé quitte .env, les autres restent.
+t "ensure Account : mot de passe refusé retiré de .env" eq "$(cat "$refused_env")" "MAIL_DOMAIN='a.fr'"
+t "ensure Account : autre refus → .env intact" eq "$(ensure_refused '["email"]' 'Duplicate' >/dev/null; grep -c ADMIN_EMAIL_PASSWORD "$refused_env")" "1"
+t "ensure Account : autre refus → description brute" eq "$(ensure_refused '["email"]' 'Duplicate')" \
+  "Erreur : création impossible : Account (Duplicate)"
+# dns_wait sur Stalwart 1.0 : Retry (transitoire, réessayé sans fin), Stalled, Failed
+dns_wait_with() { # TÂCHES_JSON BEFORE → sortie puis rc
+  local fake_tasks=$1
+  (dns_tasks() { printf '%s\n' "$fake_tasks"; }; sleep() { :; }; dns_wait d "$2"; echo "rc=$?") 2>&1
+}
+task() { jq -cn --arg i "$1" --argjson s "$2" '{id: $i, domainId: "d", status: $s}'; }
+t "dns_wait : nouvelle tâche en Retry (2e essai) → raison, rc 1" eq \
+  "$(dns_wait_with "[$(task t1 '{"@type":"Retry","attemptNumber":2,"failureReason":"Cloudflare 403"}')]" '[]')" $'Cloudflare 403\nrc=1'
+t "dns_wait : Retry au 1er essai → on attend encore (rc 3)" eq \
+  "$(dns_wait_with "[$(task t1 '{"@type":"Retry","attemptNumber":1,"failureReason":"5xx"}')]" '[]')" "rc=3"
+t "dns_wait : Stalled → rc 1" eq \
+  "$(dns_wait_with "[$(task t1 '{"@type":"Stalled","failureReason":"bloquée"}')]" '[]' | tail -1)" "rc=1"
+t "dns_wait : Stalled sans raison → « tâche bloquée par Stalwart »" eq \
+  "$(dns_wait_with "[$(task t1 '{"@type":"Stalled"}')]" '[]')" $'tâche bloquée par Stalwart\nrc=1'
+t "dns_wait : ancienne tâche en échec ignorée → succès" eq \
+  "$(dns_wait_with "[$(task t0 '{"@type":"Retry","attemptNumber":9,"failureReason":"vieux"}')]" '["t0"]')" "rc=0"
+
 # Version du produit (spec §10) : VERSION et web/package.json identiques (la release les vérifie contre le tag).
 t "VERSION = version de web/package.json" eq "$(jq -r .version "$ROOT/web/package.json")" "$(cat "$ROOT/VERSION")"
 
@@ -539,6 +685,12 @@ t "status DNS : automatique, prochaine rotation = la plus proche" eq "$(st '{"mo
   $'DNS : automatique (Cloudflare)\nRotation DKIM : prochaine le 2027-01-10'
 t "status DNS : tâche en échec signalée" has "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DnsManagement","reason":"jeton refusé"}],"keys":[]}')" \
   "Attention : tâche DnsManagement en échec : jeton refusé — relancez ./install.sh dns"
+t "status DNS : tâche en nouvel essai → Stalwart réessaie, avec la raison" has "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DnsManagement","state":"Retry","reason":"délai dépassé"}],"keys":[]}')" \
+  "Attention : tâche DnsManagement : Stalwart réessaie (délai dépassé) — si cela dure, vérifiez le serveur DNS puis relancez ./install.sh dns"
+# shellcheck disable=SC2016
+t "status DNS : nouvel essai sans raison → jamais « null », jamais « en échec »" bash -c '[[ $1 == *"tâche DnsManagement : Stalwart réessaie — si cela dure"* && $1 != *null* && $1 != *"en échec"* ]]' _ "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DnsManagement","state":"Retry","reason":null}],"keys":[]}')"
+t "status DNS : échec sans raison → raison inconnue" has "$(st '{"mode":"Automatic","server":"CF","failed":[{"type":"DkimManagement","state":"Stalled","reason":null}],"keys":[]}')" \
+  "Attention : tâche DkimManagement en échec : raison inconnue — relancez ./install.sh dns"
 t "status DNS : manuel + échéance → alerte" has "$(st '{"mode":"Manual","server":null,"failed":[],"keys":[{"selector":"a","stage":"active","nextTransitionAt":"2027-01-12T10:00:00Z"}]}')" \
   "Attention : DNS manuel mais rotation DKIM programmée"
 t "status DNS : échecs ignorés en manuel" eq "$(st '{"mode":"Manual","server":null,"failed":[{"type":"DnsManagement","reason":"x"}],"keys":[]}' | grep -c 'en échec')" 0
@@ -592,44 +744,541 @@ t "status services : autoconfiguration active, noms partis" has "$(sr 443 testin
 t "resolve_aaaa : lit les AAAA" eq "$( (curl() { echo '{"Answer":[{"type":5,"data":"x."},{"type":28,"data":"2a01::1"}]}'; }; resolve_aaaa mail.ex.fr) )" "2a01::1"
 # shellcheck disable=SC2317
 t "resolve_aaaa : aucun" eq "$( (curl() { echo '{"Status":0}'; }; resolve_aaaa mail.ex.fr) )" ""
-# 0.3.4 : rechargement périodique des bannissements (contourne un bug de Stalwart), crontab idempotente
-ct=$(mktemp); rm -f "$ct"
-fake_crontab() { if [[ $1 == -l ]]; then cat "$ct" 2>/dev/null || { echo "no crontab for test" >&2; return 1; }; else cat >"$ct"; fi; }
-cron_lines() { grep -c "stalmail-bans" "$ct"; }
-(STALMAIL_DIR='/srv/mail x' STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
-t "cron_ensure : ligne ajoutée" eq "$(cron_lines)" 1
-(STALMAIL_DIR='/srv/mail x' STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
-t "cron_ensure : pas de doublon" eq "$(cron_lines)" 1
-t "cron_ensure : chemin avec espace protégé, toutes les 5 min" grep -qF "*/5 * * * * cd '/srv/mail x' && PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./install.sh bans" "$ct"
-printf '0 3 * * * echo autre\n' >"$ct"
-(STALMAIL_DIR=/srv/y STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
-t "cron_ensure : lignes existantes conservées" grep -q "echo autre" "$ct"
-t "cron_ensure : ligne du dossier ajoutée" grep -q "/srv/y" "$ct"
-out=$( (STALMAIL_DIR=/srv/z STALMAIL_CRONTAB=/nonexistent/crontab cron_ensure; echo "rc=$?") 2>&1)
-t "cron_ensure : crontab absente → pas d'arrêt" grep -q "rc=0" <<<"$out"
-t "cron_ensure : crontab absente → avertissement" grep -q "Attention : .*crontab" <<<"$out"
-# Relecture PR 29 : un échec de « crontab -l » autre que « pas de crontab » ne doit jamais écraser la crontab.
-printf 'ligne précieuse\n' >"$ct"
-broken_crontab() { if [[ $1 == -l ]]; then echo "crontab: permission denied" >&2; return 1; else cat >"$ct"; fi; }
-out=$( (STALMAIL_DIR=/srv/w STALMAIL_CRONTAB=broken_crontab cron_ensure; echo "rc=$?") 2>&1)
-t "cron_ensure : lecture en échec → crontab intacte" grep -qx "ligne précieuse" "$ct"
-t "cron_ensure : lecture en échec → avertissement" grep -q "Attention : .*crontab" <<<"$out"
-none_crontab() { if [[ $1 == -l ]]; then echo "no crontab for super" >&2; return 1; else cat >"$ct"; fi; }
-(STALMAIL_DIR=/srv/n STALMAIL_CRONTAB=none_crontab cron_ensure >/dev/null 2>&1)
-t "cron_ensure : « no crontab » → crontab créée" grep -q "stalmail-bans /srv/n" "$ct"
-rm -f "$ct"
-(STALMAIL_DIR='/srv/50%' STALMAIL_CRONTAB=fake_crontab cron_ensure >/dev/null 2>&1)
-t "cron_ensure : % échappé (spécial pour cron)" grep -qF "cd '/srv/50\%'" "$ct"
-rm -f "$ct"
-sd=$(mktemp -d); printf 'pas une date\n' >"$sd/.bans-state"
-out=$( (STALMAIL_DIR=$sd; stalwart_api() { return 1; }; bans_status; echo "rc=$?") 2>&1)
-t "bans_status : état corrompu → avertissement, pas d'arrêt" grep -q "rc=0" <<<"$out"
-t "bans_status : état corrompu signalé" grep -q "Attention : bannissements" <<<"$out"
-rm -rf "$sd"
+# 1.0.0 : le rechargement périodique des bannissements disparaît (bug corrigé en Stalwart 1.0.1) ; cron_cleanup retire l'ancienne ligne
+ct=$(mktemp); calls=$(mktemp)
+fake_crontab() { if [[ $1 == -l ]]; then cat "$ct"; else echo w >>"$calls"; cat >"$ct"; fi; }
+sd=$(mktemp -d); touch "$sd/.bans-state" "$sd/.bans.lock"
+printf '0 3 * * * echo autre\n*/5 * * * * cd /srv/y && ./install.sh bans >/dev/null 2>&1 # stalmail-bans /srv/y\n*/5 * * * * cd /srv/z && ./install.sh bans # stalmail-bans /srv/z\n' >"$ct"
+(STALMAIL_DIR=/srv/y STALMAIL_CRONTAB=fake_crontab cron_cleanup >/dev/null 2>&1)
+# shellcheck disable=SC2016
+t "cron_cleanup : ligne du dossier retirée" bash -c '! grep -q "stalmail-bans /srv/y" "$1"' _ "$ct"
+t "cron_cleanup : lignes étrangères conservées" grep -q "echo autre" "$ct"
+t "cron_cleanup : ligne d'un autre dossier conservée" grep -q "stalmail-bans /srv/z" "$ct"
+printf '0 3 * * * echo autre\n' >"$ct"; : >"$calls"
+(STALMAIL_DIR=/srv/y STALMAIL_CRONTAB=fake_crontab cron_cleanup >/dev/null 2>&1)
+t "cron_cleanup : ligne absente → crontab - jamais appelé" test ! -s "$calls"
+printf 'ligne précieuse\n*/5 * * * * x # stalmail-bans /srv/w\n' >"$ct"
+broken_crontab() { if [[ $1 == -l ]]; then echo "crontab: permission denied" >&2; return 1; else echo w >>"$calls"; cat >"$ct"; fi; }
+out=$( (STALMAIL_DIR=/srv/w STALMAIL_CRONTAB=broken_crontab cron_cleanup; echo "rc=$?") 2>&1)
+t "cron_cleanup : lecture en échec → rien écrit" test ! -s "$calls"
+t "cron_cleanup : lecture en échec → pas d'arrêt" grep -q "rc=0" <<<"$out"
+t "cron_cleanup : lecture en échec → avertissement" grep -q "Attention : .*crontab" <<<"$out"
+none_crontab() { if [[ $1 == -l ]]; then echo "no crontab for super" >&2; return 1; else echo w >>"$calls"; fi; }
+out=$( (STALMAIL_DIR=/srv/n STALMAIL_CRONTAB=none_crontab cron_cleanup; echo "rc=$?") 2>&1)
+# shellcheck disable=SC2016
+t "cron_cleanup : « no crontab » → rien à faire, sans avertissement" bash -c 'grep -q rc=0 <<<"$1" && ! grep -q Attention <<<"$1" && test ! -s "$2"' _ "$out" "$calls"
+out=$( (STALMAIL_DIR=/srv/n STALMAIL_CRONTAB=/nonexistent/crontab cron_cleanup; echo "rc=$?") 2>&1)
+t "cron_cleanup : crontab absente → pas d'arrêt" grep -q "rc=0" <<<"$out"
+(STALMAIL_DIR=$sd STALMAIL_CRONTAB=none_crontab cron_cleanup >/dev/null 2>&1)
+t "cron_cleanup : .bans-state et .bans.lock supprimés" test ! -e "$sd/.bans-state" -a ! -e "$sd/.bans.lock"
+rm -rf "$sd" "$ct" "$calls"
 many=$(jq -cn '[range(0; 40) | {address: "10.0.0.\(. % 20)", expiresAt: null}]')
 out=$( (STALMAIL_DIR=$(mktemp -d); stalwart_api() { jq -cn --argjson l "$many" '{methodResponses: [["x:BlockedIp/get", {list: $l}, "b"]]}'; }; set -eo pipefail; bans_status; echo "rc=$?") 2>&1)
 t "bans_status : nombreux récidivistes → pas d'arrêt (SIGPIPE)" grep -q "rc=0" <<<"$out"
 t "bans_status : cinq récidivistes au plus" test "$(grep -c "bannie plusieurs fois" <<<"$out")" = 5
 t "recidivists : adresses bannies au moins deux fois" eq "$(recidivists <<<'[{"address":"1.2.3.4"},{"address":"5.6.7.8"},{"address":"1.2.3.4"},{"address":"9.9.9.9"},{"address":"9.9.9.9"},{"address":"9.9.9.9"}]')" $'9.9.9.9 (3)\n1.2.3.4 (2)'
+# ---------- 1.0.0 : migration Stalwart 0.16.27 → 1.0 ----------
+t "migration : v0.16.27 → v1.0.1 admise" stalwart_step_allowed v0.16.27 v1.0.1
+t "migration : v0.16.27 → v1.0.2 admise" stalwart_step_allowed v0.16.27 v1.0.2
+t "migration : v0.16.27 → v1.0.9 admise" stalwart_step_allowed v0.16.27 v1.0.9
+t "migration : v0.16.26 → v1.0.1 refusée" eq "$(stalwart_step_allowed v0.16.26 v1.0.1; echo $?)" 1
+t "migration : v0.16.27 → v1.1.0 refusée" eq "$(stalwart_step_allowed v0.16.27 v1.1.0; echo $?)" 1
+t "migration : v1.0.1 → v0.16.27 refusée" eq "$(stalwart_step_allowed v1.0.1 v0.16.27; echo $?)" 1
+t "migration : v1.0.1 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.0.1 v2.0.0; echo $?)" 1
+t "1.0 : v1.0.1 → v1.0.2 admise" stalwart_step_allowed v1.0.1 v1.0.2
+t "0.x inchangé : +1 mineure admise" stalwart_step_allowed v0.16.24 v0.17.0
+t "0.x inchangé : +2 mineures refusées" eq "$(stalwart_step_allowed v0.16.24 v0.18.0; echo $?)" 1
+t "refus : 0.16 antérieure à 0.16.27 → stalmail 0.4.2 d'abord" has "$(upgrade_refusal_msg v0.16.26 v1.0.1)" "./install.sh upgrade 0.4.2"
+# shellcheck disable=SC2016
+t "migration : seulement de 0.x vers 1.x" bash -c 'source ./install.sh; stalwart_migrates v0.16.27 v1.0.1 && ! stalwart_migrates v1.0.1 v1.0.2 && ! stalwart_migrates v0.16.24 v0.16.27'
+
+# migration_prereqs (Review Focus 1) : docker et df simulés. $1 : DockerRootDir (vide : df en échec), $2/$3 : Kio libres
+# sur DockerRootDir et sur « . », $4 : taille de stalwart-data (Kio), $5 : version de l'outil.
+prereqs() {
+  ROOT_FREE=$2 DOT_FREE=$3 SIZE=$4 TOOL=$5 DROOT=$1 bash -c '
+    source ./install.sh; set +e; PROJECT=p STALMAIL_DIR=$PWD
+    git() { [[ $2 == v1.0.0:docker-compose.yml ]] && echo "    image: stalwartlabs/stalwart-migrate:1.0.5@sha256:abc"; }
+    docker() {
+      case "$*" in
+        info*) echo "$DROOT" ;;
+        volume*) ;;
+        "compose up --help") [[ -n ${OLDCOMPOSE:-} ]] || echo "      --wait-timeout int   Maximum duration" ;;
+        "image inspect"*) return 1 ;;
+        "pull -q stalwartlabs/stalwart-migrate:1.0.5@sha256:abc") [[ -z ${NOPULL:-} ]] ;;
+        *"p_stalwart-data:/v:ro"*"du -sk /v") printf "%s\t/v\n" "$SIZE" ;;
+        *"stalwart-migrate:1.0.5@sha256:abc --version") echo "stalwart-migrate $TOOL" ;;
+        *) echo "docker inattendu : $*" >&2; return 1 ;;
+      esac; }
+    df() { case $2 in /docker) echo h; echo "x 1 1 $ROOT_FREE 1% ${DMNT:-/docker}" ;; .) echo h; echo "x 1 1 $DOT_FREE 1% /" ;; *) return 1 ;; esac; }
+    ( migration_prereqs v1.0.0 ); echo "rc=$?"' 2>&1
+}
+t "prérequis : espace suffisant → admis" has "$(prereqs /docker 5000000 5000000 100000 1.0.5)" "rc=0"
+out=$(prereqs /docker 1200000 5000000 100000 1.0.5)
+t "prérequis : DockerRootDir < 2 × taille + 1 Gio → refus" has "$out" "rc=1"
+t "prérequis : place nécessaire indiquée (1220 Mo)" has "$out" "1220 Mo"
+out=$(prereqs /docker 5000000 50000 100000 1.0.5)
+t "prérequis : « . » < taille (archive) → refus" has "$out" "rc=1"
+t "prérequis : place de la sauvegarde indiquée (98 Mo)" has "$out" "98 Mo"
+out=$(prereqs "" 0 5000000 100000 1.0.5)
+t "prérequis : df en échec sur DockerRootDir → avertissement" has "$out" "Attention : "
+t "prérequis : df en échec sur DockerRootDir → mesure sur « . »" has "$out" "rc=0"
+# Même partition pour Docker et le dossier de stalmail : copie et sauvegarde s'additionnent (2 × 100 Mo + 1 Gio + 100 Mo).
+out=$(DMNT=/ prereqs /docker 1300000 1300000 100000 1.0.5)
+t "prérequis : même partition, 2 × taille + 1 Gio mais pas + sauvegarde → refus" has "$out" "rc=1"
+t "prérequis : même partition, place totale indiquée (1317 Mo)" has "$out" "1317 Mo"
+t "prérequis : même partition, place suffisante → admis" has "$(DMNT=/ prereqs /docker 1400000 1400000 100000 1.0.5)" "rc=0"
+t "prérequis : df en échec et « . » trop petit → refus" has "$(prereqs "" 0 1100000 100000 1.0.5)" "rc=1"
+out=$(prereqs /docker 5000000 5000000 100000 1.0.4)
+t "prérequis : outil 1.0.4 → refus" has "$out" "rc=1"
+t "prérequis : outil trop ancien nommé" has "$out" "1.0.5"
+out=$(NOPULL=1 prereqs /docker 5000000 5000000 100000 1.0.5)
+t "prérequis : outil non téléchargé → refus" has "$out" "rc=1"
+t "prérequis : outil non téléchargé → réseau, pas de version" has "$out" "téléchargement de l'outil de migration impossible"
+# shellcheck disable=SC2016
+t "prérequis : outil non téléchargé → aucune version réclamée" bash -c '[[ $1 != *"1.0.5 ou plus"* ]]' _ "$out"
+# shellcheck disable=SC2016
+t "check-upgrade : prérequis seulement pour l'étape qui migre" bash -c '
+  source ./install.sh; set +e
+  git() { case $2 in a:*) echo "image: stalwartlabs/stalwart:v0.16.27@x" ;; b:*) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; c:*) echo "image: stalwartlabs/stalwart:v1.0.2@x" ;; esac; }
+  migration_prereqs() { echo "PREREQS $*"; }
+  [[ $(cmd_check_upgrade a b) == "PREREQS b" && -z $(cmd_check_upgrade b c) ]]'
+
+# cmd_apply_upgrade d'une étape qui migre : migrate_stalwart, jamais le compose up ordinaire ni le trap rollback_upgrade
+apply_migrating() {
+  CHECKED=$1 FROM=$2 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
+    load_env() { STALMAIL_VERSION=0.4.2; }; health_check() { echo "santé-nouvelle" >>"$calls"; }
+    git() { case $1 in
+        show) case $2 in HEAD:docker-compose.yml) echo "image: stalwartlabs/stalwart:$FROM@x" ;; *:docker-compose.yml) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; esac ;;
+        rev-parse) echo abc ;; symbolic-ref) echo main ;; *) echo "git $*" >>"$calls" ;; esac; }
+    bash() { echo "bash $*" >>"$calls"; }
+    compose() { echo "compose $*" >>"$calls"; }
+    do_backup() { echo "do_backup $*" >>"$calls"; echo backups/a.tar.gz; }
+    cmd_post_upgrade() { echo "post-upgrade" >>"$calls"; }
+    migrate_stalwart() { echo "migrate_stalwart archive=$archive $(trap -p INT TERM HUP | grep -c rollback_upgrade)" >>"$calls"; }
+    STALMAIL_HEALTH_CHECKED=$CHECKED cmd_apply_upgrade 0.4.2 1.0.0 >/dev/null 2>&1; echo "rc=$?" >>"$calls"
+    cat "$calls"'
+}
+out=$(apply_migrating 1 v0.16.27)
+t "apply-upgrade qui migre : migrate_stalwart appelé" has "$out" "migrate_stalwart archive=backups/a.tar.gz 0"
+t "apply-upgrade qui migre : sauvegarde des volumes 0.16" has "$out" "do_backup stalwart-etc stalwart-data"
+t "apply-upgrade qui migre : outil téléchargé" has "$out" "pull -q stalwart stalwart-migrate"
+# shellcheck disable=SC2016
+t "apply-upgrade qui migre : aucun compose up ordinaire" bash -c '! grep -q "compose up" <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "apply-upgrade qui migre : santé déjà contrôlée, non refaite" bash -c '! grep -q "health-check\|santé-nouvelle" <<<"$1"' _ "$out"
+out=$(apply_migrating "" v0.16.27)
+# shellcheck disable=SC2016
+t "apply-upgrade qui migre : santé de départ par install.sh sur le disque" bash -c 'grep -q "^bash .*/install.sh health-check$" <<<"$1" && ! grep -q santé-nouvelle <<<"$1"' _ "$out"
+out=$(apply_migrating "" v1.0.1)
+# shellcheck disable=SC2016
+t "apply-upgrade sans migration (1.0 → 1.0) : voie ordinaire" bash -c 'grep -q "compose up -d --no-build --force-recreate --wait" <<<"$1" && grep -q santé-nouvelle <<<"$1" && ! grep -q migrate_stalwart <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "apply-upgrade 1.0.0 1.0.0 : voie ordinaire, sans migration" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
+  load_env() { STALMAIL_VERSION=1.0.0; }; health_check() { :; }
+  git() { case $1 in show) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
+  compose() { echo "compose $*" >>"$calls"; }; do_backup() { echo a.tar.gz; }; cmd_post_upgrade() { :; }
+  migrate_stalwart() { echo MIGRATE >>"$calls"; }
+  STALMAIL_HEALTH_CHECKED=1 cmd_apply_upgrade 1.0.0 1.0.0 >/dev/null 2>&1
+  grep -q "compose up" "$calls" && ! grep -q MIGRATE "$calls"'
+
+# Nettoyage des données 0.16 : seulement sur une mise à jour ordinaire (1.0 → 1.0) en bonne santé
+cleanup_run() {
+  CUR=$1 TGT=$2 HEALTHRC=$3 SERVED=${4:-oui} bash -c '
+    source ./install.sh; set +e
+    v1_served() { [[ $SERVED != echec ]] || return 1; echo "$SERVED"; }
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
+    load_env() { STALMAIL_VERSION=$CUR; }; health_check() { return "$HEALTHRC"; }
+    git() { case $1 in show) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
+    compose() { :; }; do_backup() { echo "do_backup" >>"$calls"; echo a.tar.gz; }; cmd_post_upgrade() { :; }
+    old_volumes_cleanup() { echo CLEANUP >>"$calls"; }; migrate_stalwart() { :; }
+    cmd_apply_upgrade "$CUR" "$TGT" >/dev/null 2>&1; touch "$calls"; cat "$calls"'
+}
+out=$(cleanup_run 1.0.0 1.0.1 0)
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : appelé avant la sauvegarde (1.0.0 → 1.0.1)" bash -c '[[ $(head -n 1 <<<"$1") == CLEANUP && $1 == *do_backup* ]]' _ "$out"
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais si la santé échoue" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.1 1)"
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais en réparation (cur == cible)" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.0 0)"
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais à l'étape qui migre" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(apply_migrating 1 v0.16.27)"
+
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais sans drapeau « 1.0 en service »" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.1 0 non)"
+# shellcheck disable=SC2016
+t "nettoyage 0.16 : jamais si v1_served échoue (inconnu)" bash -c '[[ $1 != *CLEANUP* ]]' _ "$(cleanup_run 1.0.0 1.0.1 0 echec)"
+
+# old_volumes_cleanup : outil retiré avant les volumes, absents ignorés
+cl=$(bash -c '
+  source ./install.sh; PROJECT=p
+  migrate_tool_rm() { echo TOOL; }; compose() { :; }
+  docker() { case $2 in inspect) [[ $3 != p_stalwart-data ]] ;; rm) echo "rm $3" >&2 ;; esac; }
+  old_volumes_cleanup 2>&1')
+t "old_volumes_cleanup : outil d'abord, volumes présents supprimés, absent ignoré" eq \
+  "$(tr '\n' '|' <<<"$cl" | sed 's/|$//')" "TOOL|rm p_stalwart-etc|rm p_stalwart-migrate"
+
+# Sondes en lecture seule : volume absent → aucun « docker run » (il créerait le volume)
+probe=$(bash -c '
+  source ./install.sh; PROJECT=p
+  docker() { echo "docker $*" >>"$LOG"; [[ $1 == volume ]] && { echo "Error response from daemon: get $3: no such volume" >&2; return 1; }; return 0; }
+  LOG=$(mktemp); r=$(v1_served); old_volumes_size; echo "$r:$(grep -c "docker run" "$LOG")"')
+t "v1_served / old_volumes_size : volume absent → « non », aucun docker run" eq "$probe" "non:0"
+probe=$(bash -c '
+  source ./install.sh; PROJECT=p
+  docker() { echo "docker $*" >>"$LOG"; case $1 in volume) return 1 ;; compose) return 1 ;; run) echo "1.0.5" ;; esac; }
+  git() { echo "image: stalwartlabs/stalwart-migrate:1.0.5"; }
+  migrate_tool_ok() { :; }; die() { :; }
+  LOG=$(mktemp); migration_prereqs v1.0.0 >/dev/null 2>&1; grep "docker run" "$LOG" | grep -c stalwart-data')
+t "migration_prereqs : stalwart-data absent → pas de docker run dessus" eq "$probe" "0"
+
+# old_volumes_size / cmd_status : volumes absents ou vides → rien
+size_run() {
+  EXIST=$1 OUT=$2 bash -c '
+    source ./install.sh; PROJECT=p
+    docker() { case $1 in volume) [[ " $EXIST " == *" ${3#p_} "* ]] ;; run) echo "$OUT" ;; esac; }
+    old_volumes_size'
+}
+t "old_volumes_size : volumes absents → vide" test -z "$(size_run "" "1.2M")"
+t "old_volumes_size : volumes présents → taille" test "$(size_run "stalwart-etc stalwart-data" "1.2M")" = 1.2M
+t "old_volumes_size : volumes vides (sortie vide) → vide" test -z "$(size_run "stalwart-etc" "")"
+status_old() {
+  OLD=$1 bash -c '
+    source ./install.sh; set +e
+    load_env() { MAIL_HOSTNAME=localhost WEBMAIL_PORT=1 ADMIN_PORT=2; }; compose() { :; }; df() { :; }; cert_expiry() { :; }; dns_status() { :; }
+    services_status() { :; }; bans_status() { :; }; old_volumes_size() { printf "%s" "$OLD"; }
+    cmd_status 2>&1'
+}
+t "status : anciennes données non vides → ligne" has "$(status_old 3,4G)" "Anciennes données (avant Stalwart 1.0) : 3,4G, supprimées à la prochaine mise à jour"
+# shellcheck disable=SC2016
+t "status : aucune ancienne donnée → aucune ligne" bash -c '[[ $1 != *Anciennes* ]]' _ "$(status_old "")"
+
+# migrate_stalwart : séquence complète (compose et docker simulés), $MIGFAIL : motif de la commande qui échoue
+migrate_run() {
+  MIGFAIL=${1:-} REPORT=${2:-[]} HEALTH=${3:-0} bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls; mkdir backups; PROJECT=p
+    cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=backups/a.tar.gz STALWART_ADMIN=admin:x
+    log() { echo "$*" >>"$calls"; }
+    compose() { local c="compose ${STALMAIL_BIND:+STALMAIL_BIND=$STALMAIL_BIND }$*"; log "$c"; [[ -n $MIGFAIL && $c == *$MIGFAIL* ]] && return 1
+      case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "$REPORT" ;; esac; return 0; }
+    docker() { log "docker $*"; [[ $* != *"echo oui"* ]] || echo "${SERVED:-non}"; return 0; }
+    env_set() { log "env_set $*"; }
+    oauth_scopes_ensure() { log "oauth_scopes_ensure API_AUTH=$API_AUTH"; return 2; }
+    cmd_post_upgrade() { log post-upgrade; }
+    health_check() { log health_check; ((HEALTH == 0)); }
+    sleep() { log "sleep $*"; }
+    migration_abort() { log "ABORT $1 | ${2:-}"; exit 1; }
+    ( migrate_stalwart ) >/dev/null 2>"$PWD/err"; log "rc=$?"
+    cat "$calls" "$PWD/err"'
+}
+out=$(migrate_run)
+order=$(grep -oE 'docker ps -aq|docker volume rm [^ ]*_stalwart-v1-etc|stalwart-migrate --version|docker run --rm -i|stalwart-migrate prepare|stalwart-migrate run --log-format text --source|compose stop stalwart|run --log-format text --final|stalwart-migrate verify|stalwart-migrate report|env_set STALMAIL_VERSION 1.0.0|STALMAIL_BIND|oauth_scopes_ensure|post-upgrade|compose up -d --no-build --force-recreate --wait --wait-timeout 300$|health_check|rc=0' <<<"$out" | paste -sd'>' -)
+t "migrate_stalwart : ordre des points 1 à 8" eq "$order" \
+  "docker ps -aq>docker volume rm p_stalwart-v1-etc>stalwart-migrate --version>docker run --rm -i>stalwart-migrate prepare>stalwart-migrate run --log-format text --source>compose stop stalwart>run --log-format text --final>stalwart-migrate verify>stalwart-migrate report>env_set STALMAIL_VERSION 1.0.0>STALMAIL_BIND>oauth_scopes_ensure>post-upgrade>compose up -d --no-build --force-recreate --wait --wait-timeout 300>health_check>rc=0"
+# shellcheck disable=SC2016
+t "migrate_stalwart : chaque commande de l'outil par compose run --rm -T" bash -c '! grep "stalwart-migrate [a-z-]" <<<"$1" | grep -v "^docker" | grep -qv "compose --profile migrate run --rm -T stalwart-migrate"' _ "$out"
+# shellcheck disable=SC2016
+t "migrate_stalwart : finale avec file et tâches, sans options dangereuses" bash -c 'grep -- "--final" <<<"$1" | grep -q -- "--yes --include queue,tasks" && ! grep -qE -- "--allow-mass-removal|--force-after-final|--allow-errors" <<<"$1"' _ "$out"
+t "migrate_stalwart : options de l'essai (cible, state, path-map)" has "$out" "--source /etc/stalwart/config.json --target /etc/stalwart-v1/config.json --state /var/lib/stalwart-migrate --target-path-map /var/lib/stalwart=/var/lib/stalwart-v1"
+t "migrate_stalwart : ports sur 127.0.0.1 avant la bascule" has "$out" "compose STALMAIL_BIND=127.0.0.1"
+t "migrate_stalwart : scopes OAuth avec l'admin" has "$out" "oauth_scopes_ensure API_AUTH=admin:x"
+# shellcheck disable=SC2016
+t "migrate_stalwart : fichiers 0600 et 2000:2000" bash -c 'grep -q "chown 2000:2000 /e /d /m" <<<"$1" && grep -q "chmod 600 /e/config.json /m/answers.toml" <<<"$1"' _ "$out"
+# shellcheck disable=SC2016
+t "migrate_stalwart : volumes v1 et state supprimés s'ils existent" bash -c 'grep -q "volume rm p_stalwart-v1-data" <<<"$1" && grep -q "volume rm p_stalwart-migrate" <<<"$1"' _ "$out"
+for p in "--version:préparation de l'outil" "prepare:préparation" "--source /etc/stalwart/config.json --target:copie à chaud" "stop stalwart:arrêt" "verify:vérification" "STALMAIL_BIND:démarrage"; do
+  t "migrate_stalwart : échec « ${p%%:*} » → migration_abort (${p#*:})" has "$(migrate_run "${p%%:*}")" "ABORT ${p#*:}"
+done
+# shellcheck disable=SC2016
+t "migrate_stalwart : prepare en échec → rien d'arrêté" bash -c '! grep -q "compose stop" <<<"$1"' _ "$(migrate_run prepare)"
+out=$(migrate_run "" '[{"object":"Email","category":"failed","message":"blob perdu"}]')
+t "migrate_stalwart : rapport avec erreurs → annulation, erreurs reprises" has "$out" "ABORT rapport de migration | erreurs de l'outil de migration : blob perdu"
+t "migrate_stalwart : rapport avec erreurs → signaler le problème" has "$out" "signalez le problème"
+# Ruling --allow-errors : finale en échec dont toutes les erreurs sont des échantillons antispam → relancée une fois
+spam='[{"object":"SpamTrainingSample","category":"failed","message":"blob absent"}]'
+out=$(migrate_run "--final --yes --include queue,tasks --source" "$spam")
+t "allow-errors : échantillons antispam seuls → finale relancée avec --allow-errors" has "$out" "--final --yes --include queue,tasks --allow-errors"
+t "allow-errors : la sortie le dit" has "$out" "antispam"
+t "allow-errors : migration menée à son terme" has "$out" "rc=0"
+out=$(migrate_run "--final --yes --include queue,tasks --source" '[{"object":"SpamTrainingSample","category":"failed","message":"a"},{"object":"Email","category":"failed","message":"b"}]')
+# shellcheck disable=SC2016
+t "allow-errors : autre erreur → annulation, sans --allow-errors" bash -c 'grep -q "ABORT copie finale | erreurs de l.outil de migration : b ;" <<<"$1" && ! grep -q -- --allow-errors <<<"$1"' _ "$out"
+t "allow-errors : finale en échec sans rapport d'erreurs → annulation" has "$(migrate_run "--final --yes --include queue,tasks --source")" "ABORT copie finale"
+# Review Focus 6 : échec persistant après la bascule → 3 contrôles à 10 s, message autonome, rc 1, sans annulation
+out=$(migrate_run "" "[]" 1)
+# shellcheck disable=SC2016
+t "bascule : santé refaite 3 fois à 10 s" bash -c '[[ $(grep -c ^health_check <<<"$1") == 3 && $(grep -c "^sleep 10" <<<"$1") == 2 ]]' _ "$out"
+# shellcheck disable=SC2016
+t "bascule : échec persistant → rc 1, sans annulation" bash -c 'grep -q rc=1 <<<"$1" && ! grep -q ABORT <<<"$1"' _ "$out"
+t "bascule : échec persistant → message de la 1.0.0" has "$out" "Ne restaurez aucune sauvegarde"
+msg=$(migration_post_switch_msg 1.0.0 2>&1)
+# shellcheck disable=SC2016
+t "message post-bascule : Stalwart 1.0 en service, données migrées" bash -c 'grep -q "Stalwart 1.0 est en service" <<<"$1" && grep -q "données sont migrées" <<<"$1"' _ "$msg"
+t "message post-bascule : relancer upgrade 1.0.0, pas latest" has "$msg" "./install.sh upgrade 1.0.0 (pas « latest »)"
+t "message post-bascule : aucune sauvegarde à restaurer" has "$msg" "Ne restaurez aucune sauvegarde : elles datent d'avant la migration"
+t "message post-bascule : lignes « arrêtée en 0.4.2 » à ignorer" has "$msg" "« arrêtée en 0.4.2 »"
+
+# Review Focus 2 : Ctrl-C, kill ou coupure SSH pendant la finale → migration_abort ; trap retiré à la bascule
+sigtest() {
+  SIG=$1 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups
+    cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=a STALWART_ADMIN=a:b
+    compose() { case "$*" in *--final*) kill -"$SIG" "$me"; command sleep 0.2 ;; *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;;
+        *"up -d --no-build --force-recreate --wait --wait-timeout 300") echo "trap à la bascule : $(trap -p INT TERM HUP | grep -c migration_abort)" >&2 ;; esac; }
+    docker() { [[ $* != *"echo oui"* ]] || echo non; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }; health_check() { :; }
+    migration_abort() { echo "ABORT $1"; exit 1; }
+    ( me=$BASHPID; migrate_stalwart; echo "rc=$?" ); cat backups/migration.log 2>/dev/null' 2>&1
+}
+t "INT pendant la finale → migration_abort" has "$(sigtest INT)" "ABORT"
+t "TERM pendant la finale → migration_abort" has "$(sigtest TERM)" "ABORT"
+t "HUP (coupure SSH) pendant la finale → migration_abort" has "$(sigtest HUP)" "ABORT connexion coupée"
+# shellcheck disable=SC2016
+t "bascule : trap migration_abort retiré" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups
+  cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=a STALWART_ADMIN=a:b
+  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;;
+      *STALMAIL_BIND*) ;; *"up -d --no-build --force-recreate --wait --wait-timeout 300") trap -p INT TERM HUP >"$PWD/traps" ;; esac; }
+  docker() { [[ $* != *"echo oui"* ]] || echo non; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }; health_check() { :; }
+  migrate_stalwart >/dev/null 2>&1
+  [[ -e $PWD/traps ]] && ! grep -q migration_abort "$PWD/traps" && [[ -z $(trap -p INT) ]]'
+
+# migration_abort : ordre, options, messages
+abort_run() {
+  HEALTH=$1 UPFAIL=${2:-0} POSTUP=${3:-} bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls; PROJECT=p
+    [[ -z $POSTUP ]] || printf "%s\n" "cmd_post_upgrade() {" >install.sh
+    cur=0.4.2 target=1.0.0 prev_ref=main archive=backups/a.tar.gz
+    log() { echo "$*" >>"$calls"; }
+    docker() { log "docker $*"; [[ $1 == ps ]] && echo c1; return 0; }
+    git() { log "git $*"; }
+    env_set() { log "env_set $*"; }
+    compose() { log "compose $*"; [[ $1 == up ]] && return "$UPFAIL"; return 0; }
+    bash() { log "bash $*"; return "$HEALTH"; }
+    mkdir backups; echo "abc main 0.4.2" >backups/.migration-in-progress
+    out=$( (migration_abort "copie finale") 2>&1 ); log "rc=$?"; log "$out"
+    [[ -e backups/.migration-in-progress ]] || log rm-mark-gone
+    cat "$calls"'
+}
+out=$(abort_run 0)
+order=$(grep -oE '^docker ps|^docker rm -f c1|^git checkout -q main|^env_set STALMAIL_VERSION 0.4.2|^compose up -d --no-build --force-recreate --wait --wait-timeout 300$|^bash .*install.sh health-check|^rc=1' <<<"$out" | sed 's|^bash .*/install.sh|bash install.sh|' | paste -sd'>' -)
+t "migration_abort : ordre (outil, checkout, version, up, santé)" eq "$order" \
+  "docker ps>docker rm -f c1>git checkout -q main>env_set STALMAIL_VERSION 0.4.2>compose up -d --no-build --force-recreate --wait --wait-timeout 300>bash install.sh health-check>rc=1"
+# shellcheck disable=SC2016
+t "migration_abort : jamais de down" bash -c '! grep -q "compose.* down" <<<"$1"' _ "$out"
+t "migration_abort : conteneur de l'outil cherché par labels du projet" has "$out" "docker ps -aq --filter label=com.docker.compose.project=p --filter label=com.docker.compose.service=stalwart-migrate"
+t "migration_abort : santé OK → « rien n'est perdu »" has "$out" "migration annulée à l'étape copie finale : version 0.4.2 restaurée, rien n'est perdu ("
+t "migration_abort : santé en échec → « ne répond pas »" has "$(abort_run 1)" "migration annulée, mais l'ancienne version ne répond pas : "
+t "migration_abort : up en échec → « ne répond pas »" has "$(abort_run 0 1)" "migration annulée, mais l'ancienne version ne répond pas : "
+# M1 : annulation après le point 7 (crontab de la 0.4.2 retirée) → post-upgrade de la version de départ, qui la remet
+out=$(abort_run 0 0 1)
+# shellcheck disable=SC2016
+t "migration_abort : post-upgrade de départ s'il existe, pas health-check" bash -c 'grep -q "^bash .*install.sh post-upgrade$" <<<"$1" && ! grep -q "install.sh health-check" <<<"$1"' _ "$out"
+t "migration_abort : post-upgrade OK → « rien n'est perdu »" has "$out" "version 0.4.2 restaurée, rien n'est perdu ("
+t "migration_abort : post-upgrade en échec → « ne répond pas »" has "$(abort_run 1 0 1)" "migration annulée, mais l'ancienne version ne répond pas : "
+# Second signal pendant l'annulation : consigne, jamais un état muet
+# shellcheck disable=SC2016
+t "migration_abort : second Ctrl-C → consigne d'intervention" bash -c '
+  source ./install.sh; set +e
+  cur=0.4.2 target=1.0.0 prev_ref=main archive=a STALMAIL_DIR=$PWD
+  docker() { :; }; git() { :; }; env_set() { :; }; bash() { :; }
+  compose() { [[ $1 == up ]] && { kill -INT "$BASHPID"; command sleep 0.2; }; return 0; }
+  out=$( (migration_abort "copie finale") 2>&1 )
+  [[ $out == *"annulation interrompue : la 0.16 et ses données sont intactes ; git checkout main puis docker compose up -d"* ]]'
+# shellcheck disable=SC2016
+t "migration_abort : HUP pendant l'annulation ignoré (l'annulation va au bout)" bash -c '
+  source ./install.sh; set +e
+  cur=0.4.2 target=1.0.0 prev_ref=main archive=a STALMAIL_DIR=$PWD
+  docker() { :; }; git() { :; }; env_set() { :; }; bash() { :; }
+  compose() { [[ $1 == up ]] && { kill -HUP "$BASHPID"; command sleep 0.2; }; return 0; }
+  out=$( (migration_abort "copie finale") 2>&1 )
+  [[ $out == *"rien n'"'"'est perdu"* ]]'
+# shellcheck disable=SC2016
+# Coupure SSH pendant la sauvegarde des volumes 0.16 : Stalwart redémarré (sinon la 0.16 resterait arrêtée)
+t "HUP pendant la sauvegarde : Stalwart redémarré" bash -c '
+  source ./install.sh; set +e
+  STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
+  calls=$(mktemp)
+  compose() { echo "compose $*" >>"$calls"; }
+  docker() { kill -HUP "$BASHPID"; sleep 1; }
+  wait_http() { :; }
+  ( cd "$(mktemp -d)" && do_backup stalwart-etc stalwart-data ) >/dev/null 2>&1
+  grep -q "compose start stalwart" "$calls"'
+t "contrat : la santé de départ et d'annulation de l'étape qui migre est celle de la version de départ" \
+  bash -c 'sed -n "/^# Contrat inter-versions/,/^cmd_apply_upgrade()/p" install.sh | grep -q "migration_post_switch_msg"'
+# --- Correctifs de relecture (tâche 5, tour 1) ---
+t "prérequis : Docker Compose sans --wait-timeout (< 2.17) → refus" has "$(OLDCOMPOSE=1 prereqs /docker 5000000 5000000 100000 1.0.5)" "Docker Compose 2.17 ou plus est requis"
+t "prérequis : Compose trop ancien → rc 1" has "$(OLDCOMPOSE=1 prereqs /docker 5000000 5000000 100000 1.0.5)" "rc=1"
+# shellcheck disable=SC2016
+t "prérequis : outil absent du compose cible → message" bash -c '
+  source ./install.sh; set +e; PROJECT=p STALMAIL_DIR=$PWD
+  git() { echo "image: autre"; }; docker() { [[ $* == "compose up --help" ]] && echo "--wait-timeout"; }
+  out=$( (migration_prereqs v1.0.0) 2>&1 ); [[ $out == *"outil de migration introuvable dans la version v1.0.0"* ]]'
+# Bascule : SIGHUP pendant le compose up public → compose va au bout, pas d'annulation, consigne dans backups/migration.log
+# shellcheck disable=SC2016
+t "bascule : HUP pendant compose up → mené à terme, consigne dans migration.log" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups; d=$PWD
+  cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=a STALWART_ADMIN=a:b
+  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;; *STALMAIL_BIND*) ;;
+      "up -d --no-build --force-recreate --wait --wait-timeout 300") [[ -z ${STALMAIL_BIND:-} ]] || return 0
+        kill -HUP "$BASHPID"; command sleep 0.2; echo fini >"$d/up" ;; esac; }
+  docker() { [[ $* != *"echo oui"* ]] || echo non; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }
+  health_check() { return 1; }; sleep() { :; }
+  migration_abort() { echo ABORT >"$d/abort"; exit 1; }
+  ( migrate_stalwart ) >/dev/null 2>&1; rc=$?
+  [[ $rc == 1 && -s $d/up && ! -e $d/abort ]] && grep -q "Ne restaurez aucune sauvegarde" backups/migration.log'
+msg=$(migration_post_switch_msg 1.0.0 2>&1)
+t "message post-bascule : premier geste (compose up, logs)" has "$msg" "docker compose up -d, puis docker compose logs stalwart stalmail-web"
+# Réparation : upgrade vers la version installée malgré un contrôle de santé en échec ; autre version : refus
+upg_unhealthy() {
+  WANT=$1 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD STALMAIL_SELF_COPY=$(mktemp); flag=$PWD/confirmed
+    load_env() { STALMAIL_VERSION=1.0.0; }; changelog_between() { :; }; health_check() { return 1; }; verify_release_tag() { :; }
+    confirm() { : >"$flag"; }; stalwart_guard() { :; }
+    git() { case $1 in rev-parse) echo abc ;; tag) echo v2.0.0 ;; show) [[ $2 == *install.sh ]] && echo "cmd_apply_upgrade() { :; }" ;; esac; }
+    bash() { return 0; }
+    out=$( (cmd_upgrade "$WANT") 2>&1 ); echo "$out"; [[ -e $flag ]] && echo CONFIRMÉ' 2>&1
+}
+out=$(upg_unhealthy 1.0.0)
+t "réparation : même version malgré la santé en échec → poursuite" has "$out" "CONFIRMÉ"
+t "réparation : même version → avertissement" has "$out" "Attention : l'installation actuelle ne passe pas le contrôle de santé : réinstallation de la version 1.0.0"
+out=$(upg_unhealthy 2.0.0)
+# shellcheck disable=SC2016
+t "réparation : autre version, santé en échec → refus avant confirmation" bash -c 'grep -q "corrigez-la avant de mettre à jour" <<<"$1" && ! grep -q CONFIRMÉ <<<"$1"' _ "$out"
+# Marqueur de migration en cours (coupure de courant entre l'arrêt de la 0.16 et la bascule)
+# shellcheck disable=SC2016
+t "marqueur : écrit avant l'arrêt de la 0.16, retiré à la bascule" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups; d=$PWD
+  cur=0.4.2 target=1.0.0 prev=abc123 prev_ref=main archive=a STALWART_ADMIN=a:b
+  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;;
+      "stop stalwart") cp backups/.migration-in-progress "$d/vu" ;; esac; }
+  docker() { [[ $* != *"echo oui"* ]] || echo non; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }; health_check() { :; }
+  migration_abort() { exit 1; }
+  ( migrate_stalwart ) >/dev/null 2>&1
+  [[ $(cat "$d/vu") == "abc123 main 0.4.2" && ! -e backups/.migration-in-progress ]]'
+# shellcheck disable=SC2016
+t "marqueur : retiré par migration_abort" bash -c 'grep -q "^rm-mark-gone$" <<<"$1"' _ "$(abort_run 0)"
+# shellcheck disable=SC2016
+t "marqueur : migration interrompue (HEAD 1.0.0) → refus avec la consigne de retour" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; ENV_FILE=$PWD/.env; mkdir backups
+  echo "abc123 main 0.4.2" >backups/.migration-in-progress; echo "STALMAIL_VERSION='"'"'1.0.0'"'"'" >.env
+  git() { echo def456; }; docker() { echo "Error response from daemon: get x: no such volume" >&2; return 1; }
+  out=$( (migration_interrupted_check) 2>&1 ); rc=$?
+  [[ $rc == 1 && $out == *"git checkout main, remettez STALMAIL_VERSION='"'"'0.4.2'"'"' dans .env, puis docker compose up -d"* && -e backups/.migration-in-progress ]]'
+# shellcheck disable=SC2016
+t "marqueur : revenu au commit de départ → périmé, retiré" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; ENV_FILE=$PWD/.env; mkdir backups
+  echo "abc123 main 0.4.2" >backups/.migration-in-progress; git() { echo abc123; }
+  migration_interrupted_check && [[ ! -e backups/.migration-in-progress ]]'
+# shellcheck disable=SC2016
+t "marqueur : vérifié par cmd_upgrade et cmd_apply_upgrade" bash -c '
+  [[ $(sed -n "/^cmd_upgrade() {/,/^}/p" install.sh | grep -c "^  migration_interrupted_check$") == 1 &&
+     $(sed -n "/^cmd_apply_upgrade() {/,/^}/p" install.sh | grep -c "^  migration_interrupted_check$") == 1 ]]'
+# Volumes de la 1.0 qui ont servi : jamais effacés
+out=$(SERVED=oui migrate_run)
+t "volumes v1 qui ont servi : migration annulée, consigne" has "$out" "ABORT nettoyage d'une tentative précédente | les données de Stalwart 1.0 de cette machine ont déjà servi"
+# shellcheck disable=SC2016
+t "volumes v1 qui ont servi : rien supprimé" bash -c '! grep -q "docker volume rm\|docker rm" <<<"$1"' _ "$out"
+out=$(migrate_run)
+# shellcheck disable=SC2016
+t "bascule : volumes v1 marqués « en service » avant les ports publics" bash -c '
+  grep -n "" <<<"$1" | grep -E "touch /e/stalmail-en-service|^[0-9]+:compose up -d --no-build --force-recreate --wait --wait-timeout 300$" | cut -d: -f2- | cut -c1-20 | paste -sd">" - | grep -q "^docker run --rm -v p>compose up -d --no-"' _ "$out"
+# --- Correctifs de relecture (tâche 5, tour 2) : marqueur posé avant le git checkout de l'étape qui migre ---
+# $1 : commande qui échoue (pull, build, backup, INT = Ctrl-C pendant le téléchargement, checkout) ; $2 : version de Stalwart de départ
+apply_mark() {
+  FAIL=$1 FROM=${2:-v0.16.27} bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
+    load_env() { STALMAIL_VERSION=0.4.2; }; health_check() { :; }
+    git() { case $1 in
+        show) case $2 in HEAD:docker-compose.yml) echo "image: stalwartlabs/stalwart:$FROM@x" ;; *) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; esac ;;
+        rev-parse) echo abc ;; symbolic-ref) echo main ;;
+        checkout) [[ $3 == v1.0.0 && $FAIL == checkout ]] && return 1
+          [[ -e backups/.migration-in-progress ]] && echo "checkout $3 : marqueur $(cat backups/.migration-in-progress)" >>"$calls" ;; esac; }
+    compose() { case "$1 $*" in
+        *pull*) [[ $FAIL == INT ]] && { kill -INT "$BASHPID"; command sleep 0.2; }; [[ $FAIL != pull ]] ;;
+        *build*) [[ $FAIL != build ]] ;; esac; }
+    do_backup() { [[ $FAIL != backup ]] && echo a.tar.gz; }
+    migrate_stalwart() { echo "migrate_stalwart : marqueur $(cat backups/.migration-in-progress 2>/dev/null)" >>"$calls"; }
+    cmd_post_upgrade() { :; }
+    ( STALMAIL_HEALTH_CHECKED=1 cmd_apply_upgrade 0.4.2 1.0.0 ) >/dev/null 2>&1
+    [[ -e backups/.migration-in-progress ]] && echo "marqueur restant" >>"$calls"
+    cat "$calls" 2>/dev/null'
+}
+t "marqueur : présent juste après le git checkout de l'étape qui migre" has "$(apply_mark none)" "checkout v1.0.0 : marqueur abc main 0.4.2"
+t "marqueur : encore là au lancement de migrate_stalwart" has "$(apply_mark none)" "migrate_stalwart : marqueur abc main 0.4.2"
+for f in checkout pull build backup INT; do
+  # shellcheck disable=SC2016
+  t "marqueur : retiré après l'échec « $f » avant migrate_stalwart" bash -c '! grep -q "marqueur restant\|migrate_stalwart" <<<"$1"' _ "$(apply_mark "$f")"
+done
+# shellcheck disable=SC2016
+t "marqueur : jamais posé hors migration" bash -c '! grep -q marqueur <<<"$1"' _ "$(apply_mark none v1.0.0)"
+# shellcheck disable=SC2016
+t "marqueur : 1.0 en service (bascule faite) → périmé, jamais renvoyé vers l'ancienne version" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; ENV_FILE=$PWD/.env; mkdir backups
+  echo "abc123 main 0.4.2" >backups/.migration-in-progress; git() { echo def456; }
+  docker() { [[ $* == *"echo oui"* ]] && echo oui; return 0; }
+  migration_interrupted_check && [[ ! -e backups/.migration-in-progress ]]'
+# --- Correctifs de la revue finale ---
+# v1_served : erreur de Docker autre que « no such volume » → inconnu (rc 1, avertissement), jamais « non »
+# shellcheck disable=SC2016
+t "v1_served : Docker en échec → rc 1 et avertissement" bash -c '
+  source ./install.sh; set +e; PROJECT=p
+  docker() { echo "Cannot connect to the Docker daemon" >&2; return 1; }
+  out=$(v1_served 2>"$PWD/err.$$"); rc=$?; err=$(cat "$PWD/err.$$"); rm -f "$PWD/err.$$"
+  [[ $rc == 1 && -z $out && $err == *"Attention : "*"Cannot connect"* ]]'
+# shellcheck disable=SC2016
+t "migrate_reset : v1_served en échec → refus, rien supprimé" bash -c '
+  source ./install.sh; set +e; PROJECT=p; LOG=$(mktemp)
+  docker() { echo "docker $*" >>"$LOG"; [[ $1 == volume && $2 == inspect ]] && { echo "permission denied" >&2; return 1; }; return 0; }
+  migrate_reset 2>/dev/null; rc=$?
+  [[ $rc == 1 ]] && ! grep -q "docker volume rm\|docker rm\|docker ps" "$LOG"'
+# shellcheck disable=SC2016
+t "migration_interrupted_check : v1_served en échec → refus sans consigne de retour, marqueur gardé" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; ENV_FILE=$PWD/.env; mkdir backups
+  echo "abc123 main 0.4.2" >backups/.migration-in-progress; git() { echo def456; }
+  docker() { echo "Cannot connect to the Docker daemon" >&2; return 1; }
+  out=$( (migration_interrupted_check) 2>&1 ); rc=$?
+  [[ $rc == 1 && $out == *"Docker ne répond pas"* && $out != *"git checkout main"* && -e backups/.migration-in-progress ]]'
+# I1 : ./install.sh, backup et dns refusent une migration interrompue, avant tout compose
+# $1 : commande (install|backup|dns), $2 : marqueur (1 = présent, HEAD ≠ départ)
+entry_run() {
+  CMD=$1 MARK=$2 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls; mkdir backups; PROJECT=p
+    [[ $MARK != 1 ]] || echo "abc123 main 0.4.2" >backups/.migration-in-progress
+    echo "STALMAIL_VERSION='"'"'0.4.2'"'"'" >.env
+    git() { echo def456; }
+    docker() { [[ $1 == volume ]] && { echo "Error response from daemon: get x: no such volume" >&2; return 1; }; echo "docker $*" >>"$calls"; }
+    compose() { echo "compose $*" >>"$calls"; }
+    check_deps() { :; }; configure_env() { :; }; load_env() { MAIL_HOSTNAME=localhost STALWART_ADMIN=a:b API_URL=http://x; }; check_ports_disk() { :; }
+    wait_http() { :; }; bootstrap_stalwart() { :; }; provision() { :; }; services_sync() { :; }; cron_cleanup() { :; }
+    print_dns() { :; }; print_summary() { :; }; do_backup() { echo do_backup >>"$calls"; }; stalwart_api() { echo API >>"$calls"; return 1; }
+    out=$( (cmd_$CMD) 2>&1 ); echo "rc=$?"; echo "$out"; cat "$calls" 2>/dev/null'
+}
+for c in install backup dns; do
+  out=$(entry_run "$c" 1)
+  t "$c : migration interrompue → consigne de retour" has "$out" "une mise à jour vers Stalwart 1.0 a été interrompue"
+  # shellcheck disable=SC2016
+  t "$c : migration interrompue → aucun compose, aucune sauvegarde, aucune API" bash -c '[[ $1 == *rc=1* ]] && ! grep -q "^compose \|^do_backup\|^API\|^docker " <<<"$1"' _ "$out"
+done
+# shellcheck disable=SC2016
+t "install : sans marqueur → inchangé (compose up)" bash -c 'grep -q "^compose up -d --build --wait" <<<"$1" && [[ $1 == *rc=0* ]]' _ "$(entry_run install 0)"
+# shellcheck disable=SC2016
+t "backup : sans marqueur → inchangé (sauvegarde)" bash -c 'grep -q "^do_backup" <<<"$1" && [[ $1 == *rc=0* ]]' _ "$(entry_run backup 0)"
+t "Compose : --wait-timeout lu sans grep -q (SIGPIPE sous pipefail)" bash -c '! grep -q "grep -q -- --wait-timeout" install.sh'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

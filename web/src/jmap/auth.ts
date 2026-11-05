@@ -1,8 +1,10 @@
-// Authentification OAuth (spec §5) : /api/auth + PKCE, échange du code, renouvellement proactif.
-// Stalwart n'émet un nouveau refresh token que dans les 4 derniers jours de validité de l'ancien
-// (OidcProvider.refreshTokenRenewal) : on garde l'ancien tant qu'aucun nouveau n'est fourni.
+// Authentification OAuth (spec §5) : /api/auth + PKCE (contrat Stalwart 1.0 : `query` OAuth, `state`, code lu dans
+// `location`), échange du code, renouvellement proactif. Le refresh token change à chaque renouvellement ;
+// Stalwart tolère un token en retard d'une génération, mais un token de deux générations en retard révoque toute
+// la session : d'où la relecture de `storage` avant chaque refresh (ne pas la garder en mémoire).
 export const CLIENT_ID = 'stalmail-web';
 export const REFRESH_KEY = 'stalmail.refresh';
+const SCOPES = 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts';
 const RETRY_MS = 30_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -105,6 +107,11 @@ export function createAuth(deps: AuthDeps) {
 
   async function login(email: string, password: string): Promise<LoginResult> {
     const { verifier, challenge } = await pkcePair();
+    const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+    const query = new URLSearchParams({
+      client_id: CLIENT_ID, redirect_uri: redirectUri, response_type: 'code', state,
+      code_challenge: challenge, code_challenge_method: 'S256', scope: SCOPES,
+    }).toString();
     let secret: string | null = password; // libéré dès que le code est obtenu (spec §5.5)
     const attempt = async (mfaToken?: string): Promise<LoginResult> => {
       if (secret === null) return { kind: 'error', message: 'expired' };
@@ -114,8 +121,7 @@ export function createAuth(deps: AuthDeps) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            type: 'authCode', accountName: email, accountSecret: secret, mfaToken,
-            clientId: CLIENT_ID, redirectUri, codeChallenge: challenge, codeChallengeMethod: 'S256',
+            type: 'authCode', accountName: email, accountSecret: secret, mfaToken, query, consent: true,
           }),
         });
       } catch {
@@ -130,10 +136,29 @@ export function createAuth(deps: AuthDeps) {
           return { kind: 'invalid' };
         case 'authenticated': {
           secret = null;
-          if (typeof body.client_code !== 'string') return { kind: 'error', message: 'client_code' };
-          const r = await tokenRequest({ grant_type: 'authorization_code', code: body.client_code, code_verifier: verifier, redirect_uri: redirectUri });
+          let loc: URL;
+          try {
+            loc = new URL(body.location);
+          } catch {
+            return { kind: 'error', message: 'location' };
+          }
+          const code = loc.searchParams.get('code');
+          const ru = new URL(redirectUri);
+          if (loc.origin !== ru.origin || loc.pathname !== ru.pathname || loc.searchParams.get('state') !== state || !code)
+            return { kind: 'error', message: 'location' };
+          const r = await tokenRequest({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri });
           return r === 'ok' ? { kind: 'ok' } : { kind: 'error', message: r };
         }
+        case 'redirect': // refus côté Stalwart (invalid_scope, access_denied…) : le motif est dans `location`
+          try {
+            return { kind: 'error', message: new URL(body.location, redirectUri).searchParams.get('error') ?? 'redirect' };
+          } catch {
+            return { kind: 'error', message: 'location' };
+          }
+        case 'expired': // mot de passe du compte expiré (Stalwart)
+          return { kind: 'error', message: 'password-expired' };
+        case 'consentRequired':
+          return { kind: 'error', message: body.type };
         default:
           return { kind: 'error', message: `HTTP ${res.status}` };
       }

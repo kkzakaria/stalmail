@@ -19,7 +19,9 @@ services:
     logging: *logging
 
   stalwart:
-    image: stalwartlabs/stalwart:v0.16.27@sha256:c429b311c93db5606598abc1c68225a85a6953183848ae01bee9c6a98885836c
+    image: stalwartlabs/stalwart:v1.0.1@sha256:b9da4df8b4efc06bc926dd6e990bdeb0ad7b9261a7c3893d74b0461a00bb389b
+    # Recommandé par Stalwart 1.0 : un init (tini) en PID 1 relaie les signaux et récolte les processus.
+    init: true
     restart: unless-stopped
     depends_on:
       stalwart-logs-init:
@@ -33,21 +35,24 @@ services:
       STALWART_PUBLIC_URL: https://${MAIL_HOSTNAME:?MAIL_HOSTNAME manquant dans .env}:${ADMIN_PORT:-8443}
     # IPv4 seulement (audit F1) : sans IPv6 sur le réseau compose, Docker relaie l'IPv6 en espace utilisateur et
     # Stalwart verrait tous ces clients sous l'adresse de la passerelle, qu'un seul abus ferait bannir.
+    # STALMAIL_BIND=127.0.0.1 (migration, avant la bascule) : contrôle complet sans rien accepter de l'extérieur.
     ports:
-      - "0.0.0.0:25:25"
-      - "0.0.0.0:465:465"
-      - "0.0.0.0:993:993"
-      - "0.0.0.0:4190:4190"
-      - "0.0.0.0:${ADMIN_PORT:-8443}:443"
+      - "${STALMAIL_BIND:-0.0.0.0}:25:25"
+      - "${STALMAIL_BIND:-0.0.0.0}:465:465"
+      - "${STALMAIL_BIND:-0.0.0.0}:993:993"
+      - "${STALMAIL_BIND:-0.0.0.0}:4190:4190"
+      - "${STALMAIL_BIND:-0.0.0.0}:${ADMIN_PORT:-8443}:443"
       # API d'administration pour install.sh : boucle locale uniquement.
       - "127.0.0.1:${STALWART_API_PORT:-18080}:8080"
     volumes:
-      - stalwart-etc:/etc/stalwart
-      - stalwart-data:/var/lib/stalwart
+      # Données de Stalwart 1.0 ; stalwart-etc et stalwart-data (0.16) ne servent plus que de source à la migration.
+      - stalwart-v1-etc:/etc/stalwart
+      - stalwart-v1-data:/var/lib/stalwart
       # Hors sauvegarde : l'historique survit aux recréations du conteneur, sans purge (~0,2 Mo par jour).
       - stalwart-logs:/var/log/stalwart
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/.well-known/jmap >/dev/null 2>&1 || curl -fsS -o /dev/null http://localhost:8080/.well-known/jmap || exit 1"]
+      # L'image 1.0 n'a pas wget ; /healthz/ready : 200 quand le data store répond.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz/ready"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -72,8 +77,8 @@ services:
       MTA_STS: ${MTA_STS:-off}
       AUTOCONFIG: ${AUTOCONFIG:-off}
     ports:
-      - "0.0.0.0:80:80"
-      - "0.0.0.0:${WEBMAIL_PORT:-443}:${WEBMAIL_PORT:-443}"
+      - "${STALMAIL_BIND:-0.0.0.0}:80:80"
+      - "${STALMAIL_BIND:-0.0.0.0}:${WEBMAIL_PORT:-443}:${WEBMAIL_PORT:-443}"
     volumes:
       - caddy-data:/data
       - caddy-config:/config
@@ -84,9 +89,28 @@ services:
       retries: 30
     logging: *logging
 
+  # Migration de Stalwart 0.16 vers 1.0 (./install.sh upgrade) : outil officiel, lancé seulement par
+  # « compose --profile migrate run ». Lit la 0.16, écrit la 1.0 et l'état de la migration ; aucun réseau.
+  stalwart-migrate:
+    image: stalwartlabs/stalwart-migrate:1.0.5@sha256:37c2aaea4c4500d9cc9f39d67dbdbd5ccab42c4ea89a26f064f4f53941f58dd6
+    profiles: [migrate]
+    network_mode: none
+    volumes:
+      - stalwart-etc:/etc/stalwart:ro
+      # Lecture-écriture comme dans l'essai sur la sauvegarde de production (2026-11-01) : l'outil ouvre la base
+      # RocksDB de la 0.16 sans la modifier (retour à la 0.16 vérifié identique, e2e-migrate après chaque annulation).
+      - stalwart-data:/var/lib/stalwart
+      - stalwart-v1-etc:/etc/stalwart-v1
+      - stalwart-v1-data:/var/lib/stalwart-v1
+      - stalwart-migrate:/var/lib/stalwart-migrate
+    logging: *logging
+
 volumes:
   stalwart-etc:
   stalwart-data:
+  stalwart-v1-etc:
+  stalwart-v1-data:
+  stalwart-migrate:
   stalwart-logs:
   caddy-data:
   caddy-config:

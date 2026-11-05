@@ -4,7 +4,7 @@ Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, I
 
 ## Prérequis
 
-- Un serveur Linux avec une IP publique fixe, Docker et Docker Compose v2, `curl`, `jq`, `openssl`.
+- Un serveur Linux avec une IP publique fixe, Docker et Docker Compose 2.17 ou plus récent, `curl`, `jq`, `openssl`.
 - Un nom de domaine, et un nom d'hôte pour le serveur (ex. `mail.exemple.fr`) dont l'enregistrement A pointe vers le serveur.
 - Ports ouverts : 25, 80, 443, 465, 993, 4190 et 8443 (administration, à réserver à votre IP ou à un VPN).
 - Le reverse DNS (PTR) de l'IP réglé sur le nom d'hôte, chez votre hébergeur.
@@ -38,7 +38,7 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 | `docker compose logs stalwart` | Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC |
 | `./install.sh upgrade <version>` ou `upgrade latest` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec. Les versions intermédiaires obligatoires sont passées automatiquement, avec une seule confirmation ; en cas d'échec, l'installation s'arrête sur la dernière version saine |
 
-`upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`. Depuis une version antérieure à 0.4.2, tapez d'abord une fois `./install.sh upgrade 0.4.2`.
+`upgrade` vérifie d'abord que l'installation actuelle est saine (Stalwart, connexion du premier utilisateur, webmail) et refuse sinon : corrigez d'abord le problème. Cette vérification se connecte avec `ADMIN_EMAIL_PASSWORD` : si le premier utilisateur change son mot de passe, reportez-le dans `.env`. **Installation en 0.4.1 ou avant : tapez d'abord `./install.sh upgrade 0.4.2`**, puis `./install.sh upgrade latest` (la 1.0.0 migre vers Stalwart 1.0 ; lisez ses notes dans `CHANGELOG.md`).
 
 Depuis 0.4.2, `upgrade` n'installe que des versions signées par une clé listée dans le fichier `release-signers` de la version installée, et refuse les autres avant tout changement (il faut `ssh-keygen` et git 2.34 ou plus). La 0.4.2 elle-même est installée par l'ancien script, qui ne vérifie pas les signatures. Si vous suivez votre propre copie du dépôt et signez vos versions, mettez-y votre clé publique.
 
@@ -79,8 +79,6 @@ Mot de passe et validation en deux étapes se gèrent dans l'espace compte de St
 
 Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de passe ou cherche des failles connues (par exemple des URL en `.php`), et limite les requêtes anonymes à 100 par minute et par adresse. Caddy lui transmet la vraie adresse de chaque visiteur (protocole PROXY sur un accès interne au réseau Docker, port 8081), si bien qu'un attaquant n'est banni que lui-même : le webmail reste servi aux autres. Les bannissements durent une journée (réglage `authBanPeriod`/`scanBanPeriod` de Stalwart, une durée déjà choisie dans l'administration est conservée ; « permanent » ne se distingue pas du réglage par défaut et devient une journée). Pour lever un bannissement : administration de Stalwart, adresses bloquées.
 
-Stalwart v0.16 garde en mémoire un bannissement expiré, si bien qu'une adresse qui récidive n'est plus bloquée ([stalwart#3326](https://github.com/stalwartlabs/stalwart/issues/3326), [forum Stalwart #1982](https://support.stalw.art/t/auto-ban-once-an-ips-first-ban-has-expired-later-bans-of-that-ip-are-not-enforced/1982)) : `./install.sh bans`, lancé toutes les 5 minutes par votre crontab (installée par `./install.sh`, sans sudo), recharge la liste pour contourner ce bug. Si la commande `crontab` est absente, installez cron (`sudo apt install cron`) puis relancez `./install.sh`. `./install.sh status` indique le dernier rechargement et les adresses bannies plusieurs fois.
-
 ### Corbeille et Indésirables
 
 Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expungeTrashAfter`, réglable dans l'administration).
@@ -112,6 +110,8 @@ Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright cont
 4. Videz `STALWART_RECOVERY_ADMIN` et refaites l'étape 2.
 
 **Volumes de Stalwart effacés** (`docker compose down -v`) alors que `.env` est encore rempli : `./install.sh` s'arrête en indiquant que Stalwart ne reconnaît plus l'administrateur. Videz `STALWART_ADMIN` dans `.env` et relancez `./install.sh` : un nouveau bootstrap est effectué (les anciennes données sont perdues ; restaurez une sauvegarde si besoin).
+
+**Sauvegarde d'avant la 1.0.0** : elle se restaure avec la 0.4.2 (`git checkout v0.4.2`), jamais sur une installation déjà migrée. Si une mise à jour échoue après la bascule, ne restaurez rien : suivez le message affiché ; si votre connexion SSH est tombée, lisez `backups/migration.log` s'il existe (il n'existe que si la migration a échoué ou a été interrompue) ; sinon lancez `./install.sh status`.
 
 ## Données personnelles (RGPD)
 

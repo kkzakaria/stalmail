@@ -23,9 +23,9 @@ cd "$W"
 git tag -l | xargs -r git tag -d >/dev/null # pas de collision avec des tags hérités
 git checkout -q -B e2e-main # branche nommée : le rollback doit la restaurer (détaché → détaché serait vide de sens)
 rm -rf .env .bootstrap-response.json backups
-# Installation initiale sur le correctif précédent de Stalwart : l'upgrade vers v90.0.1 change réellement d'image.
+# Installation initiale sur le correctif précédent de Stalwart (1.0.0) : l'upgrade vers v90.0.1 change réellement d'image.
 STALWART_PIN=$(grep -oE 'stalwartlabs/stalwart:v[^ ]+' docker-compose.yml | head -n 1)
-sed -i -E 's#stalwartlabs/stalwart:v[0-9.]+@sha256:[0-9a-f]{64}#stalwartlabs/stalwart:v0.16.26@sha256:254ce5d7f3dbe4bb628ce2c7912e664ecb1c3466db79907f4a44d9a00117776b#' docker-compose.yml
+sed -i -E 's#stalwartlabs/stalwart:v[0-9.]+@sha256:[0-9a-f]{64}#stalwartlabs/stalwart:v1.0.0@sha256:baafeacd6cbde77acdd94af49972d41c6709e54a376df48e18a9fe3f445eb3d5#' docker-compose.yml
 # Versions de test signées par une clé jetable, seule clé de confiance de l'instantané.
 ssh-keygen -q -t ed25519 -N "" -f "$TMPDIR/e2e-signing-key" -C e2e
 echo "e2e@example.test $(cut -d' ' -f1,2 "$TMPDIR/e2e-signing-key.pub")" >release-signers
@@ -77,6 +77,9 @@ t "nom affiché d'alice : description du compte" test "$(printf '%s' '[["x:Accou
 t "client OAuth stalmail-web (origine https://localhost)" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
     | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
+t "client OAuth stalmail-web : scopes mail et contacts (Stalwart 1.0)" test "$(
+  echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
+    | api | jq -c '.methodResponses[1][1].list[0].scopes')" = '{"mail":true,"contacts":true}'
 t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
 t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, _mta-sts, _smtp._tls, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 8
 t "DNS : CNAME mta-sts, autoconfig, autodiscover affichés" test "$(grep -cE '^(mta-sts|autoconfig|autodiscover)\.example\.test\. +CNAME ' out-install.txt)" = 3
@@ -125,14 +128,11 @@ t "F1 : les autres clients restent servis" bash -c 'grep -qi "^location: /jmap/s
 ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodResponses[0][1].list[].id]')
 echo "[[\"x:BlockedIp/set\",{\"destroy\":$ids},\"d\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadBlockedIps\"}}},\"r\"]]" | api >/dev/null
 
-# --- 0.3.4 : rechargement périodique des bannissements, crontab ---
-t "crontab : rechargement des bannissements programmé" test "$(grep -c 'stalmail-bans' "$CRON_DIR/crontab.txt")" = 1
+# --- Bannissements : plus de rechargement périodique (bug corrigé en Stalwart 1.0.1) ---
+t "crontab : aucune ligne stalmail-bans après l'installation" test -z "$(grep -s stalmail-bans "$CRON_DIR/crontab.txt")"
 # Aucune adresse exemptée : sur un hôte où Docker relaie en espace utilisateur, la passerelle porte tout le trafic externe.
 t "aucune exemption de bannissement posée par stalmail" test "$(echo '[["x:AllowedIp/get",{"ids":null},"a"]]' | api | jq '.methodResponses[0][1].list | length')" = 0
-run out-bans.txt ./install.sh bans
-t "bans : rechargement réussi" grep -q '^ok ' .bans-state
-t "bans : fichier d'état en 0600" test "$(stat -c %a .bans-state)" = 600
-# Bug Stalwart contourné : après expiration d'un ban, une IP qui récidive n'est rebloquée qu'après un rechargement.
+# Récidive : après expiration d'un ban, le 2e ban de la même IP doit s'appliquer sans aucun rechargement.
 setban() { echo "[[\"x:Security/set\",{\"update\":{\"singleton\":{\"scanBanPeriod\":$1}}},\"s\"],[\"x:Action/set\",{\"create\":{\"r\":{\"@type\":\"ReloadSettings\"}}},\"r\"]]" | api >/dev/null; }
 setban 10000
 docker run -d --name stalmail-e2e-probe --network "${COMPOSE_PROJECT_NAME}_default" --entrypoint sleep "$STALWART_IMG" 600 >/dev/null
@@ -141,9 +141,8 @@ probe /jmap/x.php >/dev/null
 t "récidive : 1er ban appliqué" test "$(probe /.well-known/jmap)" != 307
 sleep 15
 t "récidive : ban expiré, sonde de nouveau servie" test "$(probe /.well-known/jmap)" = 307
-run out-bans2.txt ./install.sh bans
 probe /jmap/y.php >/dev/null
-t "récidive : 2e ban appliqué après rechargement" test "$(probe /.well-known/jmap)" != 307
+t "récidive : 2e ban appliqué sans rechargement" test "$(probe /.well-known/jmap)" != 307
 setban 86400000
 docker rm -f stalmail-e2e-probe >/dev/null
 ids=$(echo '[["x:BlockedIp/get",{"ids":null},"b"]]' | api | jq -c '[.methodResponses[0][1].list[].id]')
@@ -157,7 +156,7 @@ t "2e passage : aucun secret réaffiché" test "$(grep -c 'affiché une seule fo
 t "2e passage : aucune création" test "$(grep -c ': créé' out-rerun.txt)" = 0
 t "2e passage : pas de reprise de bootstrap" test "$(grep -c 'Reprise' out-rerun.txt)" = 0
 t "2e passage : listener http-proxy non recréé" test "$(listener_count)" = 1
-t "2e passage : crontab sans doublon" test "$(grep -c 'stalmail-bans' "$CRON_DIR/crontab.txt")" = 1
+t "2e passage : toujours aucune ligne stalmail-bans" test -z "$(grep -s stalmail-bans "$CRON_DIR/crontab.txt")"
 
 # --- DNS automatique (spec 2026-10-13) : BIND local, mises à jour RFC 2136 signées TSIG ---
 NET=${COMPOSE_PROJECT_NAME}_default
@@ -275,7 +274,9 @@ t "dns : mauvais secret → échec signalé" test "$rc" != 0
 t "dns : mauvais secret → raison affichée" grep -q "échec de la publication" out-dns3.txt
 skey "$TSIG"
 run out-dns4.txt ./install.sh dns
-failed() { echo '[["x:Task/query",{"filter":{"@type":"DnsManagement","status":"Failed"}},"q"]]' | api | jq '.methodResponses[0][1].ids | length'; }
+# Stalwart 1.0 : une erreur passagère laisse la tâche en Retry (jamais Failed) ; Stalled après plusieurs essais.
+failed() { echo '[["x:Task/query",{"filter":{"@type":"DnsManagement"}},"q"],["x:Task/get",{"#ids":{"resultOf":"q","name":"x:Task/query","path":"/ids"}},"g"]]' \
+  | api | jq '[.methodResponses[1][1].list[] | select(.status["@type"] | IN("Failed", "Retry", "Stalled"))] | length'; }
 t "dns : relance après correction → ancien échec effacé" test "$(failed)" = 0
 run out-dns-status.txt ./install.sh status
 t "status : DNS automatique (BIND e2e)" grep -q "DNS : automatique (BIND e2e)" out-dns-status.txt
@@ -313,12 +314,12 @@ run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t
 t "relais : route créée" test "$(relay_routes)" = 1
 t "relais : stratégie sortante → relay" test "$(strategy_else)" = "'relay'"
 t "relais : mot de passe conservé littéralement" test "$(envv RELAY_PASS)" = 's3cr$t #1'
-relay_route() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","address","port"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")]'; }
+relay_route() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","host","port"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")]'; }
 id1=$(relay_route | jq -r '.[0].id')
 run out-relay2.txt env RELAY_HOST=smtp2.relay.test RELAY_PORT=465 RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
 t "relais : une seule route après changement" test "$(relay_route | jq length)" = 1
 t "relais : mise à jour en place (même id)" test "$(relay_route | jq -r '.[0].id')" = "$id1"
-t "relais : nouvelle adresse et port" test "$(relay_route | jq -r '.[0] | "\(.address):\(.port)"')" = "smtp2.relay.test:465"
+t "relais : nouvelle adresse et port" test "$(relay_route | jq -r '.[0] | "\(.host):\(.port)"')" = "smtp2.relay.test:465"
 bash -c 'source ./install.sh; env_set RELAY_HOST ""; env_set RELAY_USER ""; env_set RELAY_PASS ""'
 run out-norelay.txt ./install.sh
 t "sans relais : stratégie sortante → mx" test "$(strategy_else)" = "'mx'"
@@ -350,17 +351,19 @@ run out-upgrade.txt ./install.sh upgrade "$cur"
 t "upgrade même version : terminé" grep -q "Mise à jour vers $cur terminée" out-upgrade.txt
 t "upgrade même version : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 
-# --- upgrade refusé si l'installation actuelle échoue au contrôle de santé (pas de rollback destructeur) ---
+# --- même version, installation qui échoue au contrôle de santé : réparation tentée (1.0.0 : voie de réparation après une
+# bascule inachevée), puis retour arrière sur la sauvegarde qu'elle vient de prendre ; une autre version est refusée avant
+# toute sauvegarde (tests/unit.sh) ---
 nb_archives() { find backups -maxdepth 1 -name '*.tar.gz' | wc -l; }
 good_pass=$(envv ADMIN_EMAIL_PASSWORD)
 before=$(nb_archives)
 bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD faux-mot-de-passe'
 if ./install.sh upgrade "$cur" >out-preflight.txt 2>&1; then rc=0; else rc=$?; fi
 bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD "$1"' _ "$good_pass"
-t "pré-contrôle : upgrade refusé" test "$rc" != 0
-t "pré-contrôle : message explicite" grep -q "l'installation actuelle ne passe pas le contrôle de santé" out-preflight.txt
-t "pré-contrôle : aucune sauvegarde créée" test "$(nb_archives)" = "$before"
-t "pré-contrôle : pile toujours saine" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
+t "réparation même version : échec signalé" test "$rc" != 0
+t "réparation même version : avertissement" grep -q "l'installation actuelle ne passe pas le contrôle de santé : réinstallation de la version $cur" out-preflight.txt
+t "réparation même version : sauvegarde prise avant" test "$(nb_archives)" = "$((before + 1))"
+t "réparation même version : pile toujours saine" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 
 # make_tag VERSION [expressions sed sur docker-compose.yml] : commit + tag v<VERSION> depuis HEAD, puis retour à HEAD
 # TAG_INSTALL_SED : expression sed sur install.sh ; TAG_STOPS : versions obligatoires (séparées par des espaces) de upgrade-stops
@@ -384,7 +387,7 @@ webmail_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$C
 TAG_INSTALL_SED="s#^cmd_post_upgrade\\(\\) \\{#&\\n  touch '$CRON_DIR/post-upgrade-cible'#" \
   make_tag 90.0.1 -e "s#stalwartlabs/stalwart:v[^ ]+#$STALWART_PIN#"
 stalwart_image() { docker inspect -f '{{.Config.Image}}' "$(docker compose -p "$COMPOSE_PROJECT_NAME" ps -q stalwart)"; }
-t "upgrade réel : départ sur Stalwart v0.16.26" bash -c '[[ $1 == stalwartlabs/stalwart:v0.16.26@* ]]' _ "$(stalwart_image)"
+t "upgrade réel : départ sur Stalwart v1.0.0" bash -c '[[ $1 == stalwartlabs/stalwart:v1.0.0@* ]]' _ "$(stalwart_image)"
 before=$(nb_archives)
 if env STALMAIL_VERSION=9.9.9 ./install.sh upgrade 90.0.1 >out-upgrade-ok.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-ok.txt; fi
 t "upgrade réel : réussi" test "$rc" = 0
@@ -430,7 +433,7 @@ prev=$(git rev-parse HEAD)
 branch=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 t "rollback : départ sur une branche nommée" test "$branch" = e2e-main
 before=$(nb_archives)
-make_tag 90.0.3 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
+make_tag 90.0.3 -e 's#test: \["CMD", "curl", [^]]*/healthz/ready"\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
 if ./install.sh upgrade 90.0.3 >out-rollback2.txt 2>&1; then rc=0; else rc=$?; fi
 t "rollback : upgrade signalé en échec" test "$rc" != 0
 t "rollback : annonce de restauration" grep -q "version $cur restaurée" out-rollback2.txt
@@ -460,7 +463,7 @@ cur=91.0.2
 # --- enchaînement : échec de la 2ᵉ étape → arrêt sain sur la 1ʳᵉ ---
 git checkout -q -B e2e-main
 make_tag 92.0.1
-TAG_STOPS=92.0.1 make_tag 92.0.2 -e 's#test: \["CMD-SHELL", "wget -qO- http://localhost:8080[^]]*\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
+TAG_STOPS=92.0.1 make_tag 92.0.2 -e 's#test: \["CMD", "curl", [^]]*/healthz/ready"\]#test: ["CMD-SHELL", "exit 1"]#' -e '0,/retries: 30/s//retries: 1/'
 if ./install.sh upgrade 92.0.2 >out-chain-ko.txt 2>&1; then rc=0; else rc=$?; fi
 t "enchaînement en échec : signalé" test "$rc" != 0
 t "enchaînement en échec : arrêt annoncé" grep -q "mise à jour arrêtée en 92.0.1 (installation saine)" out-chain-ko.txt

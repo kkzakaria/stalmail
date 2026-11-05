@@ -29,6 +29,10 @@ function timers() {
   };
 }
 const ORIGIN = 'https://mail.a.fr:8444';
+// Réponse 1.0 : le code revient dans `location`, avec le state envoyé dans `query`.
+const authed = (code: string) => (b: Record<string, string>) => ({
+  json: { type: 'authenticated', location: `${ORIGIN}?code=${code}&state=${new URLSearchParams(b.query).get('state')}&iss=x` },
+});
 const token = (extra: Record<string, unknown> = {}) => ({ json: { access_token: 'AT1', token_type: 'Bearer', expires_in: 3600, ...extra } });
 
 describe('pkcePair', () => {
@@ -43,17 +47,23 @@ describe('pkcePair', () => {
 describe('login', () => {
   it('échange le code avec le même PKCE et stocke le refresh token', async () => {
     const s = fakeServer({
-      '/api/auth': () => ({ json: { type: 'authenticated', client_code: 'C1' } }),
+      '/api/auth': (b) => (authed('C1')(b)),
       '/auth/token': () => token({ refresh_token: 'RT1' }),
     });
     const storage = memoryStorage();
     const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage, ...timers() });
     expect(await auth.login('alice@a.fr', 'pw')).toEqual({ kind: 'ok' });
     const [a, tk] = s.calls;
-    expect(a.body).toMatchObject({ type: 'authCode', accountName: 'alice@a.fr', clientId: 'stalmail-web', redirectUri: ORIGIN, codeChallengeMethod: 'S256' });
+    expect(a.body).toMatchObject({ type: 'authCode', accountName: 'alice@a.fr', accountSecret: 'pw', consent: true });
+    const q = new URLSearchParams(a.body.query);
+    expect(Object.fromEntries(q)).toMatchObject({
+      client_id: 'stalmail-web', redirect_uri: ORIGIN, response_type: 'code', code_challenge_method: 'S256',
+      scope: 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts',
+    });
+    expect(q.get('state')).toMatch(/.+/);
     expect(tk.body).toMatchObject({ grant_type: 'authorization_code', code: 'C1', client_id: 'stalmail-web', redirect_uri: ORIGIN });
     const expected = Buffer.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(tk.body.code_verifier)))).toString('base64url');
-    expect(a.body.codeChallenge).toBe(expected);
+    expect(q.get('code_challenge')).toBe(expected);
     expect(storage.map.get(REFRESH_KEY)).toBe('RT1');
     expect(await auth.getAccessToken()).toBe('AT1');
     expect([...storage.map.values()].join()).not.toContain('pw');
@@ -62,7 +72,7 @@ describe('login', () => {
   it('demande le code TOTP puis le transmet comme mfaToken', async () => {
     let step = 0;
     const s = fakeServer({
-      '/api/auth': (b) => (step++ === 0 ? { json: { type: 'mfaRequired' } } : b.mfaToken === '123456' ? { json: { type: 'authenticated', client_code: 'C2' } } : { json: { type: 'failure' } }),
+      '/api/auth': (b) => (step++ === 0 ? { json: { type: 'mfaRequired' } } : b.mfaToken === '123456' ? authed('C2')(b) : { json: { type: 'failure' } }),
       '/auth/token': () => token({ refresh_token: 'RT2' }),
     });
     const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage(), ...timers() });
@@ -85,7 +95,7 @@ describe('renouvellement', () => {
   it('programme le renouvellement à expires_in − 60 s et conserve le refresh token absent de la réponse', async () => {
     const tm = timers();
     const s = fakeServer({
-      '/api/auth': () => ({ json: { type: 'authenticated', client_code: 'C' } }),
+      '/api/auth': (b) => (authed('C')(b)),
       '/auth/token': (b) => (b.grant_type === 'authorization_code' ? token({ refresh_token: 'RT1' }) : { json: { access_token: 'AT2', expires_in: 3600 } }),
     });
     const storage = memoryStorage();
@@ -231,7 +241,7 @@ describe('correctifs de revue', () => {
   it('le mot de passe est libéré après connexion : submit rejoué = erreur sans requête', async () => {
     let step = 0;
     const s = fakeServer({
-      '/api/auth': () => (step++ === 0 ? { json: { type: 'mfaRequired' } } : { json: { type: 'authenticated', client_code: 'C' } }),
+      '/api/auth': (b) => (step++ === 0 ? { json: { type: 'mfaRequired' } } : authed('C')(b)),
       '/auth/token': () => token({ refresh_token: 'R' }),
     });
     const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage(), ...timers() });
@@ -264,11 +274,41 @@ describe('correctifs de revue', () => {
     expect(auth.isAuthenticated()).toBe(true);
   });
 
-  it('client_code absent : erreur sans appeler /auth/token', async () => {
-    const s = fakeServer({ '/api/auth': () => ({ json: { type: 'authenticated' } }) });
+  it.each([
+    ['state différent', (_b: Record<string, string>) => ({ json: { type: 'authenticated', location: `${ORIGIN}?code=C&state=autre` } })],
+    ['hors de redirectUri', (b: Record<string, string>) => ({ json: { type: 'authenticated', location: `https://evil.test/?code=C&state=${new URLSearchParams(b.query).get('state')}` } })],
+    ['location absente', () => ({ json: { type: 'authenticated' } })],
+  ])('location invalide (%s) : erreur sans appeler /auth/token', async (_n, route) => {
+    const s = fakeServer({ '/api/auth': route });
     const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage(), ...timers() });
     expect((await auth.login('a', 'b')).kind).toBe('error');
     expect(s.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['redirect', { type: 'redirect', location: `${ORIGIN}?error=invalid_scope&error_description=x` }, 'invalid_scope'],
+    ['redirect mal formé', { type: 'redirect', location: 'http://[' }, 'location'],
+    ['consentRequired', { type: 'consentRequired', token: 't' }, 'consentRequired'],
+    ['expired', { type: 'expired' }, 'password-expired'],
+  ])('réponse %s : erreur', async (_n, json, message) => {
+    const s = fakeServer({ '/api/auth': () => ({ json }) });
+    const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage(), ...timers() });
+    expect(await auth.login('a', 'b')).toEqual({ kind: 'error', message });
+    expect(s.calls).toHaveLength(1);
+  });
+
+  it('HTTP 400 : erreur HTTP 400', async () => {
+    const s = fakeServer({ '/api/auth': () => ({ status: 400, json: { title: 'Invalid parameters' } }) });
+    const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage(), ...timers() });
+    expect(await auth.login('a', 'b')).toEqual({ kind: 'error', message: 'HTTP 400' });
+  });
+
+  it('jeton non migré (invalid_grant) : un seul appel, session effacée', async () => {
+    const s = fakeServer({ '/auth/token': () => ({ status: 400, json: { error: 'invalid_grant' } }) });
+    const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage({ [REFRESH_KEY]: 'OLD' }), ...timers() });
+    expect(await auth.getAccessToken()).toBeNull();
+    expect(s.calls).toHaveLength(1);
+    expect(auth.hasStoredSession()).toBe(false);
   });
 
   it('logout pendant un renouvellement qui échoue (réseau) ne laisse aucun timer', async () => {
@@ -286,7 +326,7 @@ describe('correctifs de revue', () => {
 
   it('un mauvais code TOTP peut être corrigé avec le même submit', async () => {
     const s = fakeServer({
-      '/api/auth': (b) => (b.mfaToken === undefined ? { json: { type: 'mfaRequired' } } : b.mfaToken === '123456' ? { json: { type: 'authenticated', client_code: 'C' } } : { json: { type: 'failure' } }),
+      '/api/auth': (b) => (b.mfaToken === undefined ? { json: { type: 'mfaRequired' } } : b.mfaToken === '123456' ? authed('C')(b) : { json: { type: 'failure' } }),
       '/auth/token': () => token({ refresh_token: 'R' }),
     });
     const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage(), ...timers() });
