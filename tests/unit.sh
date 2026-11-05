@@ -797,45 +797,45 @@ t "migration : seulement de 0.x vers 1.x" bash -c 'source ./install.sh; stalwart
 prereqs() {
   ROOT_FREE=$2 DOT_FREE=$3 SIZE=$4 TOOL=$5 DROOT=$1 bash -c '
     source ./install.sh; set +e; PROJECT=p STALMAIL_DIR=$PWD
-    git() { [[ $2 == v1.0.0:docker-compose.yml ]] && echo "    image: stalwartlabs/stalwart-migrate:1.0.5@sha256:abc"; }
+    git() { [[ $2 == v1.0.0:docker-compose.yml ]] && echo "    image: stalwartlabs/stalwart-migrate:1.0.6@sha256:abc"; }
     docker() {
       case "$*" in
         info*) echo "$DROOT" ;;
         volume*) ;;
         "compose up --help") [[ -n ${OLDCOMPOSE:-} ]] || echo "      --wait-timeout int   Maximum duration" ;;
         "image inspect"*) return 1 ;;
-        "pull -q stalwartlabs/stalwart-migrate:1.0.5@sha256:abc") [[ -z ${NOPULL:-} ]] ;;
+        "pull -q stalwartlabs/stalwart-migrate:1.0.6@sha256:abc") [[ -z ${NOPULL:-} ]] ;;
         *"p_stalwart-data:/v:ro"*"du -sk /v") printf "%s\t/v\n" "$SIZE" ;;
-        *"stalwart-migrate:1.0.5@sha256:abc --version") echo "stalwart-migrate $TOOL" ;;
+        *"stalwart-migrate:1.0.6@sha256:abc --version") echo "stalwart-migrate $TOOL" ;;
         *) echo "docker inattendu : $*" >&2; return 1 ;;
       esac; }
     df() { case $2 in /docker) echo h; echo "x 1 1 $ROOT_FREE 1% ${DMNT:-/docker}" ;; .) echo h; echo "x 1 1 $DOT_FREE 1% /" ;; *) return 1 ;; esac; }
     ( migration_prereqs v1.0.0 ); echo "rc=$?"' 2>&1
 }
-t "prérequis : espace suffisant → admis" has "$(prereqs /docker 5000000 5000000 100000 1.0.5)" "rc=0"
-out=$(prereqs /docker 1200000 5000000 100000 1.0.5)
+t "prérequis : espace suffisant → admis" has "$(prereqs /docker 5000000 5000000 100000 1.0.6)" "rc=0"
+out=$(prereqs /docker 1200000 5000000 100000 1.0.6)
 t "prérequis : DockerRootDir < 2 × taille + 1 Gio → refus" has "$out" "rc=1"
 t "prérequis : place nécessaire indiquée (1220 Mo)" has "$out" "1220 Mo"
-out=$(prereqs /docker 5000000 50000 100000 1.0.5)
+out=$(prereqs /docker 5000000 50000 100000 1.0.6)
 t "prérequis : « . » < taille (archive) → refus" has "$out" "rc=1"
 t "prérequis : place de la sauvegarde indiquée (98 Mo)" has "$out" "98 Mo"
-out=$(prereqs "" 0 5000000 100000 1.0.5)
+out=$(prereqs "" 0 5000000 100000 1.0.6)
 t "prérequis : df en échec sur DockerRootDir → avertissement" has "$out" "Attention : "
 t "prérequis : df en échec sur DockerRootDir → mesure sur « . »" has "$out" "rc=0"
 # Même partition pour Docker et le dossier de stalmail : copie et sauvegarde s'additionnent (2 × 100 Mo + 1 Gio + 100 Mo).
-out=$(DMNT=/ prereqs /docker 1300000 1300000 100000 1.0.5)
+out=$(DMNT=/ prereqs /docker 1300000 1300000 100000 1.0.6)
 t "prérequis : même partition, 2 × taille + 1 Gio mais pas + sauvegarde → refus" has "$out" "rc=1"
 t "prérequis : même partition, place totale indiquée (1317 Mo)" has "$out" "1317 Mo"
-t "prérequis : même partition, place suffisante → admis" has "$(DMNT=/ prereqs /docker 1400000 1400000 100000 1.0.5)" "rc=0"
-t "prérequis : df en échec et « . » trop petit → refus" has "$(prereqs "" 0 1100000 100000 1.0.5)" "rc=1"
-out=$(prereqs /docker 5000000 5000000 100000 1.0.4)
-t "prérequis : outil 1.0.4 → refus" has "$out" "rc=1"
-t "prérequis : outil trop ancien nommé" has "$out" "1.0.5"
-out=$(NOPULL=1 prereqs /docker 5000000 5000000 100000 1.0.5)
+t "prérequis : même partition, place suffisante → admis" has "$(DMNT=/ prereqs /docker 1400000 1400000 100000 1.0.6)" "rc=0"
+t "prérequis : df en échec et « . » trop petit → refus" has "$(prereqs "" 0 1100000 100000 1.0.6)" "rc=1"
+out=$(prereqs /docker 5000000 5000000 100000 1.0.5)
+t "prérequis : outil 1.0.5 (écrit pour Stalwart 1.0.1) → refus" has "$out" "rc=1"
+t "prérequis : outil trop ancien nommé" has "$out" "1.0.6"
+out=$(NOPULL=1 prereqs /docker 5000000 5000000 100000 1.0.6)
 t "prérequis : outil non téléchargé → refus" has "$out" "rc=1"
 t "prérequis : outil non téléchargé → réseau, pas de version" has "$out" "téléchargement de l'outil de migration impossible"
 # shellcheck disable=SC2016
-t "prérequis : outil non téléchargé → aucune version réclamée" bash -c '[[ $1 != *"1.0.5 ou plus"* ]]' _ "$out"
+t "prérequis : outil non téléchargé → aucune version réclamée" bash -c '[[ $1 != *"1.0.6 ou plus"* ]]' _ "$out"
 # shellcheck disable=SC2016
 t "check-upgrade : prérequis seulement pour l'étape qui migre" bash -c '
   source ./install.sh; set +e
@@ -929,8 +929,8 @@ probe=$(bash -c '
 t "v1_served / old_volumes_size : volume absent → « non », aucun docker run" eq "$probe" "non:0"
 probe=$(bash -c '
   source ./install.sh; PROJECT=p
-  docker() { echo "docker $*" >>"$LOG"; case $1 in volume) return 1 ;; compose) return 1 ;; run) echo "1.0.5" ;; esac; }
-  git() { echo "image: stalwartlabs/stalwart-migrate:1.0.5"; }
+  docker() { echo "docker $*" >>"$LOG"; case $1 in volume) return 1 ;; compose) return 1 ;; run) echo "1.0.6" ;; esac; }
+  git() { echo "image: stalwartlabs/stalwart-migrate:1.0.6"; }
   migrate_tool_ok() { :; }; die() { :; }
   LOG=$(mktemp); migration_prereqs v1.0.0 >/dev/null 2>&1; grep "docker run" "$LOG" | grep -c stalwart-data')
 t "migration_prereqs : stalwart-data absent → pas de docker run dessus" eq "$probe" "0"
@@ -964,7 +964,7 @@ migrate_run() {
     cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=backups/a.tar.gz STALWART_ADMIN=admin:x
     log() { echo "$*" >>"$calls"; }
     compose() { local c="compose ${STALMAIL_BIND:+STALMAIL_BIND=$STALMAIL_BIND }$*"; log "$c"; [[ -n $MIGFAIL && $c == *$MIGFAIL* ]] && return 1
-      case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "$REPORT" ;; esac; return 0; }
+      case "$*" in *--version) echo "stalwart-migrate 1.0.6" ;; *" report "*) echo "$REPORT" ;; esac; return 0; }
     docker() { log "docker $*"; [[ $* != *"echo oui"* ]] || echo "${SERVED:-non}"; return 0; }
     env_set() { log "env_set $*"; }
     oauth_scopes_ensure() { log "oauth_scopes_ensure API_AUTH=$API_AUTH"; return 2; }
@@ -986,6 +986,9 @@ t "migrate_stalwart : finale avec file et tâches, sans options dangereuses" bas
 t "migrate_stalwart : options de l'essai (cible, state, path-map)" has "$out" "--source /etc/stalwart/config.json --target /etc/stalwart-v1/config.json --state /var/lib/stalwart-migrate --target-path-map /var/lib/stalwart=/var/lib/stalwart-v1"
 t "migrate_stalwart : ports sur 127.0.0.1 avant la bascule" has "$out" "compose STALMAIL_BIND=127.0.0.1"
 t "migrate_stalwart : scopes OAuth avec l'admin" has "$out" "oauth_scopes_ensure API_AUTH=admin:x"
+# Stalwart-migrate 1.0.6 : sans réponse à oauth_client_scopes, prepare sort en 1 (essai du 2026-11-05).
+# shellcheck disable=SC2016
+t "answers.toml : scopes OAuth et en-têtes protégés répondus" bash -c 'b=$(sed -n "/^migrate_files()/,/^}/p" install.sh); grep -q "^\[global.oauth_client_scopes\]$" <<<"$b" && grep -q "^scopes = \"none\"$" <<<"$b" && grep -q "^\[global.encryption_at_rest\]$" <<<"$b"'
 # shellcheck disable=SC2016
 t "migrate_stalwart : fichiers 0600 et 2000:2000" bash -c 'grep -q "chown 2000:2000 /e /d /m" <<<"$1" && grep -q "chmod 600 /e/config.json /m/answers.toml" <<<"$1"' _ "$out"
 # shellcheck disable=SC2016
@@ -1028,7 +1031,7 @@ sigtest() {
     source ./install.sh; set +e
     cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups
     cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=a STALWART_ADMIN=a:b
-    compose() { case "$*" in *--final*) kill -"$SIG" "$me"; command sleep 0.2 ;; *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;;
+    compose() { case "$*" in *--final*) kill -"$SIG" "$me"; command sleep 0.2 ;; *--version) echo "stalwart-migrate 1.0.6" ;; *" report "*) echo "[]" ;;
         *"up -d --no-build --force-recreate --wait --wait-timeout 300") echo "trap à la bascule : $(trap -p INT TERM HUP | grep -c migration_abort)" >&2 ;; esac; }
     docker() { [[ $* != *"echo oui"* ]] || echo non; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }; health_check() { :; }
     migration_abort() { echo "ABORT $1"; exit 1; }
@@ -1042,7 +1045,7 @@ t "bascule : trap migration_abort retiré" bash -c '
   source ./install.sh; set +e
   cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups
   cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=a STALWART_ADMIN=a:b
-  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;;
+  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.6" ;; *" report "*) echo "[]" ;;
       *STALMAIL_BIND*) ;; *"up -d --no-build --force-recreate --wait --wait-timeout 300") trap -p INT TERM HUP >"$PWD/traps" ;; esac; }
   docker() { [[ $* != *"echo oui"* ]] || echo non; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }; health_check() { :; }
   migrate_stalwart >/dev/null 2>&1
@@ -1113,8 +1116,8 @@ t "HUP pendant la sauvegarde : Stalwart redémarré" bash -c '
 t "contrat : la santé de départ et d'annulation de l'étape qui migre est celle de la version de départ" \
   bash -c 'sed -n "/^# Contrat inter-versions/,/^cmd_apply_upgrade()/p" install.sh | grep -q "migration_post_switch_msg"'
 # --- Correctifs de relecture (tâche 5, tour 1) ---
-t "prérequis : Docker Compose sans --wait-timeout (< 2.17) → refus" has "$(OLDCOMPOSE=1 prereqs /docker 5000000 5000000 100000 1.0.5)" "Docker Compose 2.17 ou plus est requis"
-t "prérequis : Compose trop ancien → rc 1" has "$(OLDCOMPOSE=1 prereqs /docker 5000000 5000000 100000 1.0.5)" "rc=1"
+t "prérequis : Docker Compose sans --wait-timeout (< 2.17) → refus" has "$(OLDCOMPOSE=1 prereqs /docker 5000000 5000000 100000 1.0.6)" "Docker Compose 2.17 ou plus est requis"
+t "prérequis : Compose trop ancien → rc 1" has "$(OLDCOMPOSE=1 prereqs /docker 5000000 5000000 100000 1.0.6)" "rc=1"
 # shellcheck disable=SC2016
 t "prérequis : outil absent du compose cible → message" bash -c '
   source ./install.sh; set +e; PROJECT=p STALMAIL_DIR=$PWD
@@ -1126,7 +1129,7 @@ t "bascule : HUP pendant compose up → mené à terme, consigne dans migration.
   source ./install.sh; set +e
   cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups; d=$PWD
   cur=0.4.2 target=1.0.0 prev=abc prev_ref=main archive=a STALWART_ADMIN=a:b
-  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;; *STALMAIL_BIND*) ;;
+  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.6" ;; *" report "*) echo "[]" ;; *STALMAIL_BIND*) ;;
       "up -d --no-build --force-recreate --wait --wait-timeout 300") [[ -z ${STALMAIL_BIND:-} ]] || return 0
         kill -HUP "$BASHPID"; command sleep 0.2; echo fini >"$d/up" ;; esac; }
   docker() { [[ $* != *"echo oui"* ]] || echo non; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }
@@ -1159,7 +1162,7 @@ t "marqueur : écrit avant l'arrêt de la 0.16, retiré à la bascule" bash -c '
   source ./install.sh; set +e
   cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; mkdir backups; d=$PWD
   cur=0.4.2 target=1.0.0 prev=abc123 prev_ref=main archive=a STALWART_ADMIN=a:b
-  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.5" ;; *" report "*) echo "[]" ;;
+  compose() { case "$*" in *--version) echo "stalwart-migrate 1.0.6" ;; *" report "*) echo "[]" ;;
       "stop stalwart") cp backups/.migration-in-progress "$d/vu" ;; esac; }
   docker() { [[ $* != *"echo oui"* ]] || echo non; }; env_set() { :; }; oauth_scopes_ensure() { :; }; cmd_post_upgrade() { :; }; health_check() { :; }
   migration_abort() { exit 1; }

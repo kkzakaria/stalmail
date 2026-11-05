@@ -8,7 +8,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 ## [1.0.0] - 2026-11-03
 
 ### Modifié
-- Stalwart 1.0 (depuis v0.16.27), version v1.0.1. Une installation neuve démarre directement dessus ; une installation existante est migrée par `./install.sh upgrade latest`, sans perte de courrier.
+- Stalwart 1.0 (depuis v0.16.27), version v1.0.3. Une installation neuve démarre directement dessus ; une installation existante est migrée par `./install.sh upgrade latest`, sans perte de courrier.
 - Webmail : après la migration, reconnectez-vous une fois. Les messages d'erreur de connexion distinguent désormais un mot de passe expiré d'un refus du serveur.
 
 ### Retiré

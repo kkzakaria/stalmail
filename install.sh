@@ -1364,10 +1364,10 @@ mig() { local c=$1; shift; compose --profile migrate run --rm -T stalwart-migrat
 
 mib() { printf '%s Mo' $((($1 + 1023) / 1024)); }
 
-# Vrai si « stalwart-migrate X.Y.Z » ($1) est la 1.0.5 ou plus (corrige les faux VanishedEmail de verify).
-migrate_tool_ok() { local v; v=$(awk '{ print $2 }' <<<"$1"); [[ -n $v ]] && ! version_lt 1.0.5 "$v"; }
+# Vrai si « stalwart-migrate X.Y.Z » ($1) est la 1.0.6 ou plus : elle écrit pour Stalwart v1.0.3 (épinglé dans le compose).
+migrate_tool_ok() { local v; v=$(awk '{ print $2 }' <<<"$1"); [[ -n $v ]] && ! version_lt 1.0.6 "$v"; }
 
-# Prérequis de la migration vers la version $1 (référence git), avant la confirmation : outil ≥ 1.0.5, place pour une copie
+# Prérequis de la migration vers la version $1 (référence git), avant la confirmation : outil ≥ 1.0.6, place pour une copie
 # des données (DockerRootDir : autre partition, ou disque d'une VM sous Docker Desktop) et pour la sauvegarde (dossier de stalmail).
 migration_prereqs() {
   local img v size root dot dock need
@@ -1380,7 +1380,7 @@ migration_prereqs() {
   docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null \
     || die "téléchargement de l'outil de migration impossible ($img) : vérifiez l'accès à Internet et à Docker Hub, puis relancez la mise à jour"
   v=$(docker run --rm --network none "$img" --version 2>/dev/null) || v=
-  migrate_tool_ok "$v" || die "outil de migration ${v:-illisible} : la version 1.0.5 ou plus est requise"
+  migrate_tool_ok "$v" || die "outil de migration ${v:-illisible} : la version 1.0.6 ou plus est requise"
   # Volume absent : « docker run -v » le créerait (sans étiquette) ; absent = vide.
   if docker volume inspect "${PROJECT}_stalwart-data" >/dev/null 2>&1; then
     size=$(docker run --rm -v "${PROJECT}_stalwart-data:/v:ro" "$ALPINE" du -sk /v | awk '{ print $1 }') || size=
@@ -1480,7 +1480,9 @@ migrate_reset() {
   done
 }
 
-# Point 2 : configuration de la cible et réponses de l'outil (validées par stalwart-migrate 1.0.5), 0600 et 2000:2000.
+# Point 2 : configuration de la cible et réponses de l'outil (validées par stalwart-migrate 1.0.6), 0600 et 2000:2000.
+# oauth_client_scopes = none : le client stalmail-web migré n'a aucun scope, oauth_scopes_ensure lui donne ensuite
+# exactement mail et contacts (comme une installation neuve). encryption_at_rest : posée seulement si un compte est chiffré.
 migrate_files() {
   docker run --rm -i -v "${PROJECT}_stalwart-v1-etc:/e" -v "${PROJECT}_stalwart-v1-data:/d" -v "${PROJECT}_stalwart-migrate:/m" \
     "$ALPINE" sh -c 'chown 2000:2000 /e /d /m && printf "%s" "{\"@type\":\"RocksDb\",\"path\":\"/var/lib/stalwart/\"}" >/e/config.json &&
@@ -1495,6 +1497,10 @@ action = "grant"
 [global.changed_defaults]
 policy = "recommended"
 overrides = {}
+[global.oauth_client_scopes]
+scopes = "none"
+[global.encryption_at_rest]
+header_protection = "noConfidentiality"
 TOML
 }
 
