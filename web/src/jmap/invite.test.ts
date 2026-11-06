@@ -66,6 +66,35 @@ describe('inviteAction', () => {
     expect(inviteAction(parsed({ method: 'cancel' }), [master('e1')], ME, 'mallory@m.fr')).toEqual({ kind: 'cancelled', ids: [] });
   });
 
+  it('organisateur = une de mes adresses (invitation forgée à mon nom) → info, request comme cancel', () => {
+    expect(inviteAction(parsed(), [], [...ME, 'mailto:alice@a.fr'], 'alice@a.fr')).toEqual({ kind: 'info' });
+    expect(inviteAction(parsed({ method: 'cancel' }), [master('e1')], [...ME, 'mailto:alice@a.fr'], 'alice@a.fr')).toEqual({ kind: 'info' });
+  });
+
+  it('participant propriétaire = moi → info', () => {
+    const p = parsed({ participants: { b: { calendarAddress: 'mailto:bob@b.fr', roles: { owner: true }, participationStatus: 'needs-action' } } });
+    expect(inviteAction(p, [], ME, 'alice@a.fr')).toEqual({ kind: 'info' });
+  });
+
+  it('maître dont je suis propriétaire, même marqué isOrigin:false → info', () => {
+    const m = master('e1', { participants: { x: { calendarAddress: 'mailto:bob@b.fr', roles: { owner: true } } } });
+    expect(inviteAction(parsed(), [m], ME, 'alice@a.fr')).toEqual({ kind: 'info' });
+  });
+
+  it('une seule occurrence (recurrenceId) → info, request comme cancel', () => {
+    expect(inviteAction(parsed({ recurrenceId: '2026-11-27T10:00:00' }), [master('e1')], ME, 'alice@a.fr')).toEqual({ kind: 'info' });
+    expect(inviteAction(parsed({ method: 'cancel', recurrenceId: '2026-11-27T10:00:00' }), [master('e1')], ME, 'alice@a.fr')).toEqual({ kind: 'info' });
+  });
+
+  it('cancel d’une séquence plus ancienne que le maître → info ; même séquence → ids', () => {
+    expect(inviteAction(parsed({ method: 'cancel', sequence: 1 }), [master('e1', { sequence: 2 })], ME, 'alice@a.fr')).toEqual({ kind: 'info' });
+    expect(inviteAction(parsed({ method: 'cancel', sequence: 2 }), [master('e1', { sequence: 2 })], ME, 'alice@a.fr')).toEqual({ kind: 'cancelled', ids: ['e1'] });
+  });
+
+  it('request d’un évènement déjà annulé → info, aucune réponse proposée', () => {
+    expect(inviteAction(parsed(), [master('e1', { status: 'cancelled' })], ME, 'alice@a.fr')).toEqual({ kind: 'info' });
+  });
+
   it('cancel sur un maître que j’organise → ids vide', () => {
     expect(inviteAction(parsed({ method: 'cancel' }), [master('e1', { isOrigin: true })], ME, 'alice@a.fr')).toEqual({ kind: 'cancelled', ids: [] });
   });
@@ -82,6 +111,33 @@ describe('eventToCreate', () => {
     expect(ev.participants!.o.participationStatus).toBe('accepted');
     expect(ev.alerts!.a.trigger.offset).toBe('-PT15M');
     expect(ev.useDefaultAlerts).toBe(false);
+  });
+
+  it('liste blanche : champs inconnus, métadonnées et sendTo écartés ; propriétaire seulement sur l’organisateur', () => {
+    const p = {
+      ...parsed(), sendTo: { imip: 'mailto:x@x.fr' }, isDraft: null, 'x-evil': 1, iCalendar: { properties: [] }, '@type': 'Event', version: '2.0',
+      updated: '2026-11-06T12:00:00Z', privacy: 'secret', sequence: 3,
+      participants: {
+        o: { calendarAddress: ORG, roles: { owner: true }, sendTo: { imip: 'mailto:evil@x.fr' }, email: 'evil@x.fr', participationStatus: 'accepted' },
+        b: { calendarAddress: 'mailto:bob@b.fr', roles: { owner: true, required: true }, participationStatus: 'needs-action', kind: 'individual', expectReply: true },
+      },
+      recurrenceOverrides: { '2026-11-27T10:00:00': { start: '2026-11-27T14:00:00', participants: { z: { calendarAddress: 'mailto:bob@b.fr', roles: { owner: true } } } } },
+    } as unknown as ParsedEvent;
+    const ev = eventToCreate(p, 'b', 'accepted') as Record<string, any>;
+    expect(Object.keys(ev).sort()).toEqual(['alerts', 'duration', 'organizerCalendarAddress', 'participants', 'recurrenceOverrides', 'sequence', 'start', 'timeZone', 'title', 'uid', 'useDefaultAlerts']);
+    expect(ev.participants).toEqual({
+      o: { calendarAddress: ORG, roles: { owner: true, attendee: true }, participationStatus: 'accepted' },
+      b: { calendarAddress: 'mailto:bob@b.fr', roles: { attendee: true }, participationStatus: 'accepted', expectReply: true },
+    });
+    expect(ev.recurrenceOverrides).toEqual({ '2026-11-27T10:00:00': { start: '2026-11-27T14:00:00' } });
+  });
+
+  it('refusé : aucun rappel, ni celui de l’invitation ni le défaut', () => {
+    const own = { z: { '@type': 'Alert', trigger: { '@type': 'OffsetTrigger', offset: '-PT5M' }, action: 'display' } } as CalEvent['alerts'];
+    const ev = eventToCreate(parsed({ alerts: own }), 'b', 'declined');
+    expect(ev).not.toHaveProperty('alerts');
+    expect(ev).not.toHaveProperty('useDefaultAlerts');
+    expect(ev.participants!.b.participationStatus).toBe('declined');
   });
 
   it('journée entière : la veille à 9 h ; alertes de l’invitation gardées', () => {

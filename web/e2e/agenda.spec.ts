@@ -353,17 +353,30 @@ test('invitation entre deux comptes locaux : répondre depuis le message, rappel
     await page.waitForTimeout(3000);
     expect((await bySubject()).length).toBe(aliceMails);
 
-    // Alice supprime : bob reçoit « Annulé: … », l'encart le dit, sa copie est annulée et barrée.
+    // Alice supprime : bob reçoit « Annulé: … » ; Stalwart (organisateur local) annule lui-même la copie de bob.
     await sheet.getByRole('button', { name: 'Supprimer' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
     await expect.poll(async () => (await bySubject(bob)).some((s) => s.startsWith('Annulé:')), { timeout: 60_000 }).toBe(true);
+    await expect.poll(async () => (await bobCopy())[0]?.status, { timeout: 30_000 }).toBe('cancelled');
+    // Annulation que le serveur n'aurait pas appliquée (expéditeur externe sans DMARC pass) : rien n'est écrit à
+    // l'ouverture, « Retirer de l'agenda » marque la copie, sans message à alice.
+    const [c] = await bobCopy();
+    await jmap([['CalendarEvent/set', { sendSchedulingMessages: false, update: { [c.id]: { status: 'confirmed' } } }, 'u']], bob);
+    const aliceBefore = (await bySubject()).length;
     await bp.goto('/');
     await expectInbox(bp);
     await row(bp, title).first().click();
-    await expect(bp.getByRole('region', { name: 'Invitation' }).filter({ hasText: 'Cet évènement a été annulé' })).toBeVisible();
-    await expect.poll(async () => (await bobCopy())[0]?.status, { timeout: 30_000 }).toBe('cancelled');
+    const cancelCard = bp.getByRole('region', { name: 'Invitation' }).filter({ hasText: 'Cet évènement a été annulé par l’organisateur' });
+    await expect(cancelCard).toBeVisible();
+    await bp.waitForTimeout(2000);
+    expect((await bobCopy())[0].status).toBe('confirmed'); // ouvrir n'écrit rien
+    await cancelCard.getByRole('button', { name: 'Retirer de l’agenda' }).click();
+    await expect(cancelCard.getByText('Retiré de l’agenda')).toBeVisible();
+    expect((await bobCopy())[0].status).toBe('cancelled');
     await bp.goto(`/agenda/week/${day}`);
     await expect(ev(bp, title)).toHaveClass(/muted/);
+    await bp.waitForTimeout(2000);
+    expect((await bySubject()).length).toBe(aliceBefore);
   } finally {
     await ctx.close();
     if (uid) {

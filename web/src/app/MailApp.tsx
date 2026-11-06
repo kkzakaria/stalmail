@@ -556,7 +556,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
               onOpenNav={() => setNavOpen(true)}
               onOpenUserMenu={() => setUserSheet(true)}
             />
-            <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} calendar={calendar} shared={shared} />
+            <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} calendar={calendar} shared={shared} junkId={rolesOf(s.mailboxes).junk} />
           </>
         )}
         {compose ? (

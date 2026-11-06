@@ -328,6 +328,24 @@ describe('calendarStore', () => {
     expect(f.calls('CalendarEvent/set')[0].args.update.m1).toEqual({ 'participants/k/participationStatus': 'declined' });
   });
 
+  it('respond : refus sur un maître sans rappel → statut seul, aucun rappel ajouté', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    f.db.set('m1', copy());
+    await s.respond(invite(), 'declined');
+    expect(f.calls('CalendarEvent/set')[0].args.update.m1).toEqual({ 'participants/k/participationStatus': 'declined' });
+  });
+
+  it('respond : invitation dont l’organisateur est moi → notOrganizer, aucune écriture', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    await expect(s.respond(invite({ organizerCalendarAddress: 'mailto:ALICE@a.fr' }), 'accepted')).rejects.toMatchObject({ type: 'notOrganizer' });
+    await expect(s.respond(invite({ participants: { a: { calendarAddress: 'mailto:alice@a.fr', roles: { owner: true } } } }), 'accepted')).rejects.toMatchObject({ type: 'notOrganizer' });
+    expect(f.calls('CalendarEvent/set')).toHaveLength(0);
+  });
+
   it('respond : aucun maître → create avec sendSchedulingMessages', async () => {
     const f = fake();
     const s = createCalendarStore(f.client);

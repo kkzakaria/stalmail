@@ -13,13 +13,13 @@ export interface CalEvent {
   locations?: Record<string, { name?: string }> | null; start: string; duration?: string; timeZone?: string | null;
   utcStart?: string; showWithoutTime?: boolean; recurrenceRule?: RecurrenceRule | null; alerts?: Record<string, Alert> | null;
   useDefaultAlerts?: boolean; participants?: Record<string, Participant> | null; organizerCalendarAddress?: string | null;
-  status?: 'confirmed' | 'tentative' | 'cancelled'; isOrigin?: boolean;
+  status?: 'confirmed' | 'tentative' | 'cancelled'; isOrigin?: boolean; sequence?: number;
 }
 export type NewEvent = Omit<CalEvent, 'id' | 'calendarIds' | 'utcStart'>;
 export interface Occurrence { id: string; baseEventId: string | null; title?: string; start: string; duration?: string; utcStart: string; utcEnd: string; showWithoutTime?: boolean; calendarIds: Record<string, true>; status?: CalEvent['status']; recurrenceId: string | null }
 
 export const EVENT_PROPS = ['id', 'uid', 'calendarIds', 'title', 'description', 'locations', 'start', 'duration', 'timeZone', 'utcStart',
-  'showWithoutTime', 'recurrenceRule', 'alerts', 'useDefaultAlerts', 'participants', 'organizerCalendarAddress', 'status', 'isOrigin'];
+  'showWithoutTime', 'recurrenceRule', 'alerts', 'useDefaultAlerts', 'participants', 'organizerCalendarAddress', 'status', 'isOrigin', 'sequence'];
 export const OCC_PROPS = ['id', 'baseEventId', 'title', 'start', 'duration', 'utcStart', 'utcEnd', 'showWithoutTime', 'calendarIds', 'status', 'recurrenceId'];
 export const BIRTHDAY_MARK = 'stalmail:birthdays';
 export const BIRTHDAY_CALENDAR = 'Anniversaires';

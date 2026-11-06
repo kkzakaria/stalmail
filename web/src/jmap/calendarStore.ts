@@ -3,8 +3,8 @@
 import { useSyncExternalStore } from 'react';
 import { t } from '../strings';
 import { JmapError, result, type Client, type Invocation } from './client';
-import { BIRTHDAY_MARK, EVENT_PROPS, OCC_PROPS, defaultReminder, reminderAlerts, type Cal, type CalEvent, type NewEvent, type Occurrence, type PartStat } from './calendar';
-import { eventToCreate, inviteAction, type ParsedEvent } from './invite';
+import { BIRTHDAY_MARK, EVENT_PROPS, OCC_PROPS, type Cal, type CalEvent, type NewEvent, type Occurrence, type PartStat } from './calendar';
+import { eventToCreate, inviteAction, organizedByMe, replyAlerts, type ParsedEvent } from './invite';
 
 export interface RangeState { after: string; before: string; status: 'loading' | 'ready' | 'error'; items: Occurrence[] }
 export interface CalendarState {
@@ -236,20 +236,24 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
 
   // Réponse à une invitation : maîtres relus sur le serveur et décision recalculée juste avant d'écrire
   // (l'auto-ajout du serveur peut avoir eu lieu, ou le maître être devenu le mien, depuis l'affichage).
+  // Dernier garde-fou : jamais d'écriture qui ferait de moi l'organisateur.
   async function respond(p: ParsedEvent, status: PartStat) {
     const masters = await lookupUid(p.uid);
     const a = inviteAction(p, masters, state.identities, '');
     if (a.kind !== 'reply') throw new JmapError('notOrganizer');
-    if (!a.masterId) {
-      await create(eventToCreate(p, a.key, status));
+    const m = masters.find((e) => e.id === a.masterId);
+    if (!m) {
+      const ev = eventToCreate(p, a.key, status);
+      if (organizedByMe(ev, state.identities)) throw new JmapError('notOrganizer');
+      await create(ev);
       return;
     }
-    const m = masters.find((e) => e.id === a.masterId);
-    const alerts = Object.keys(m?.alerts ?? {}).length ? {} : { alerts: reminderAlerts(defaultReminder(!!p.showWithoutTime)), useDefaultAlerts: false };
-    await update(a.masterId, { [`participants/${a.key}/participationStatus`]: status, ...alerts });
+    if (organizedByMe(m, state.identities)) throw new JmapError('notOrganizer');
+    const alerts = Object.keys(m.alerts ?? {}).length ? {} : replyAlerts(status, !!m.showWithoutTime);
+    await update(m.id, { [`participants/${a.key}/participationStatus`]: status, ...alerts });
   }
 
-  // Annulation reçue de l'organisateur : marquage local, rien d'envoyé.
+  // « Retirer de l'agenda » sur une annulation reçue de l'organisateur : marquage local, rien d'envoyé.
   async function markCancelled(ids: string[]) {
     for (const id of ids) await update(id, { status: 'cancelled' }, { send: false });
   }
