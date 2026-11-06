@@ -5,11 +5,14 @@ import { placeOccurrences } from '../../app/agendaLayout';
 import { isoDay } from '../../app/format';
 import { navigate, type Route } from '../../app/route';
 import { useMedia } from '../../app/useMedia';
-import type { Occurrence } from '../../jmap/calendar';
+import { fromEvent, newForm, reminderAlerts, toEvent, type CalEvent, type EventForm, type Occurrence, type Reminder } from '../../jmap/calendar';
 import type { CalendarState, CalendarStore } from '../../jmap/calendarStore';
+import type { Suggestion } from '../../jmap/suggest';
 import { t } from '../../strings';
+import { ConfirmModal } from '../Modal';
 import { Icon } from '../icons';
 import { AgendaList } from './AgendaList';
+import { EventEditor } from './EventEditor';
 import { EventSheet } from './EventSheet';
 import { MonthGrid } from './MonthGrid';
 import { WeekGrid } from './WeekGrid';
@@ -21,6 +24,9 @@ const STEP: Record<View, number> = { month: 0, week: 7, list: 30 };
 const monthTitle = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dayTitle = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const utcDate = (day: string) => new Date(`${day}T00:00:00Z`);
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+// Comparaison sans ordre des clés (le serveur ne rend pas les objets dans l'ordre écrit) ; absent = null.
+const canon = (v: unknown) => JSON.stringify(v ?? null, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 
 // Mois voisin : le 1er, pour ne pas sauter février depuis un 31.
 const shiftMonth = (day: string, n: number) => {
@@ -29,7 +35,10 @@ const shiftMonth = (day: string, n: number) => {
   return d.toISOString().slice(0, 10);
 };
 
-export function AgendaView({ store, state, route, onLogout, onOpenNav }: { store: CalendarStore; state: CalendarState; route: AgendaRoute; onLogout: () => void; onOpenNav: () => void }) {
+export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, onToast, beforeReminder = async () => true }: {
+  store: CalendarStore; state: CalendarState; route: AgendaRoute; onLogout: () => void; onOpenNav: () => void;
+  suggest: (q: string, exclude: string[]) => Suggestion[]; onToast: (msg: string) => void; beforeReminder?: () => Promise<boolean>;
+}) {
   const phone = useMedia('(max-width: 639px)'); // rupture de @container app
   const view = route.view ?? (phone ? 'list' : 'week');
   const today = isoDay(new Date());
@@ -39,6 +48,8 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav }: { store
   const ready = state.status === 'ready';
   // Occurrence cliquée : ses dates à elle dans la feuille (la route ne porte que l'id du maître).
   const [picked, setPicked] = useState<Occurrence | null>(null);
+  const [editing, setEditing] = useState<{ init: EventForm; event?: CalEvent } | null>(null);
+  const [deleting, setDeleting] = useState<CalEvent | null>(null);
 
   useEffect(() => {
     if (ready) void store.showRange(after, before);
@@ -61,6 +72,45 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav }: { store
 
   const title = view === 'month' ? monthTitle.format(utcDate(date)) : dayTitle.formatRange(utcDate(first), utcDate(last));
   const master = route.event ? state.events.find((e) => e.id === route.event) : undefined;
+  // Série entière : le maître seulement ; l'agenda Anniversaires est en lecture seule (tâche 8).
+  const writable = !!master && !master.calendarIds[state.birthdaysId];
+  const mine = writable && master.isOrigin !== false;
+
+  // Propriétés changées seulement (rien d'envoyé aux invités pour un évènement inchangé).
+  const save = async (f: EventForm) => {
+    const existing = editing?.event;
+    const ev = toEvent(f, { timeZone: browserZone(), me: state.identities[0] ?? null, existing });
+    if (!existing) await store.create(ev);
+    else {
+      const patch = Object.fromEntries(Object.entries(ev).filter(([k, v]) => k !== 'uid' && canon(v) !== canon(existing[k as keyof CalEvent])));
+      if (Object.keys(patch).length) await store.update(existing.id, patch);
+    }
+    setEditing(null);
+  };
+  // Évènement d'un autre organisateur : rappel privé, aucun message (iTIP) envoyé.
+  const setReminder = async (ev: CalEvent, r: Reminder) => {
+    if (r !== 'none' && !(await beforeReminder())) return;
+    try {
+      await store.update(ev.id, { alerts: reminderAlerts(r, ev.alerts) }, { send: false });
+      onToast(t.calendar.reminderSaved);
+    } catch {
+      onToast(t.calendar.saveFailed);
+    }
+  };
+  const remove = async (ev: CalEvent) => {
+    setDeleting(null);
+    try {
+      await store.destroy(ev.id);
+      close();
+    } catch {
+      onToast(t.calendar.deleteFailed);
+    }
+  };
+  const deleteText = (ev: CalEvent) => {
+    const org = ev.organizerCalendarAddress?.toLowerCase();
+    const guests = Object.values(ev.participants ?? {}).some((p) => p.calendarAddress && p.calendarAddress.toLowerCase() !== org);
+    return [ev.recurrenceRule ? t.calendar.seriesDelete : t.calendar.deleteText, mine && guests ? t.calendar.guestsNotified : ''].filter(Boolean).join(' ');
+  };
   const occ = route.event ? [picked, ...items].find((o) => o && (o.baseEventId ?? o.id) === route.event) ?? undefined : undefined;
 
   let body;
@@ -109,9 +159,24 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav }: { store
             </button>
           ))}
         </div>
+        {ready && state.mainId && (
+          <button type="button" className="btn-primary cal-new" onClick={() => setEditing({ init: newForm(date, new Date()) })}>
+            <Icon name="plus" size={15} />{t.calendar.newEvent}
+          </button>
+        )}
       </div>
       {body}
-      {route.event && (master || occ || ready) && <EventSheet event={master} occ={occ} identities={state.identities} onClose={close} />}
+      {route.event && !editing && !deleting && (master || occ || ready) && (
+        <EventSheet event={master} occ={occ} identities={state.identities} onClose={close}
+          onEdit={mine ? () => setEditing({ init: fromEvent(master), event: master }) : undefined}
+          onDelete={writable ? () => setDeleting(master) : undefined}
+          onReminder={writable && !mine ? (r) => setReminder(master, r) : undefined} />
+      )}
+      {editing && <EventEditor init={editing.init} event={editing.event} onSave={save} onClose={() => setEditing(null)} suggest={suggest} beforeReminder={beforeReminder} />}
+      {deleting && (
+        <ConfirmModal icon="trash2" title={t.calendar.deleteTitle(deleting.title || t.calendar.untitled)} text={deleteText(deleting)} cancel={t.calendar.cancel} confirm={t.calendar.delete}
+          onCancel={() => setDeleting(null)} onConfirm={() => void remove(deleting)} />
+      )}
     </section>
   );
 }

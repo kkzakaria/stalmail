@@ -231,10 +231,10 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     if (s.status === 'ready') void ensureIdentity();
   }, [s.status, ensureIdentity]);
 
-  // Correspondants (suggestions) : lus au premier besoin (rédaction ou Contacts), pas au démarrage ; relus à chaque
-  // ouverture de Contacts pour ne pas rester figés.
+  // Correspondants (suggestions) : lus au premier besoin (rédaction, Agenda ou Contacts), pas au démarrage ; relus à
+  // chaque ouverture de Contacts pour ne pas rester figés.
   const inContacts = route.name === 'contacts';
-  const composing = !!compose;
+  const composing = !!compose || route.name === 'agenda';
   const corrBoot = useRef(-1);
   useEffect(() => {
     const session = client.session();
@@ -519,7 +519,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
         ) : route.name === 'contacts' ? (
           <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => exactRecent(result<{ list: RecentMail[] }>(r, 'g').list, emails))} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
         ) : route.name === 'agenda' ? (
-          <AgendaView store={calendar} state={cal} route={route} onLogout={onLogout} onOpenNav={() => setNavOpen(true)} />
+          <AgendaView store={calendar} state={cal} route={route} onLogout={onLogout} onOpenNav={() => setNavOpen(true)} suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)} onToast={(msg) => show(msg)} />
         ) : (
           <>
             <MailList

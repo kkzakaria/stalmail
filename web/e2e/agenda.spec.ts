@@ -19,7 +19,7 @@ async function createEvent(ev: Record<string, unknown>): Promise<string> {
   return id;
 }
 test.afterAll(async () => {
-  if (created.length) await jmap([['CalendarEvent/set', { destroy: created }, 'd']]);
+  if (created.length) await jmap([['CalendarEvent/set', { destroy: [...new Set(created)] }, 'd']]);
 });
 
 const agenda = (page: Page) => page.getByRole('region', { name: 'Agenda' });
@@ -68,6 +68,161 @@ test('un évènement annuel de 2020 apparaît l’an prochain', async ({ page })
   await ev(page, title).click();
   await expect(page.getByRole('dialog').getByRole('heading', { name: title })).toBeVisible();
   await expect(page.getByRole('dialog')).toContainText('Tous les ans');
+});
+
+// Évènements d'alice sur le serveur portant ce titre (maîtres, toutes propriétés).
+async function byTitle(title: string): Promise<Record<string, any>[]> {
+  const r = await jmap([
+    ['CalendarEvent/query', { limit: 500 }, 'q'],
+    ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' } }, 'g'],
+  ]);
+  const list = (r[1][1].list as Record<string, any>[]).filter((e) => e.title === title);
+  created.push(...list.map((e) => e.id));
+  return list;
+}
+async function openAgenda(page: Page, path = '/agenda') {
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.goto(path);
+  await expect(page.getByRole('button', { name: 'Évènement' })).toBeVisible();
+}
+const editor = (page: Page) => page.getByRole('dialog', { name: /évènement/ });
+const offsetOf = (e: Record<string, any>) => (Object.values(e.alerts ?? {}) as { trigger: { offset: string } }[]).map((a) => a.trigger.offset);
+
+test('créer un rendez-vous', async ({ page }) => {
+  const title = `Rdv ${crypto.randomUUID().slice(0, 8)}`;
+  await openAgenda(page);
+  await page.getByRole('button', { name: 'Évènement' }).click();
+  const d = editor(page);
+  await d.getByLabel('Titre').fill(title);
+  await d.getByLabel('Date de début').fill(todayIn());
+  await d.getByLabel('Heure de début').fill('14:00');
+  await expect(d.getByLabel('Heure de fin')).toHaveValue('15:00'); // la fin suit le début
+  await d.getByLabel('Heure de fin').fill('15:30');
+  await d.getByLabel('Lieu').fill('Salle Rivoli');
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d).toBeHidden();
+  await expect(page.getByRole('tab', { name: 'Semaine' })).toHaveAttribute('aria-selected', 'true');
+  await expect(ev(page, title)).toContainText('14:00');
+
+  const [e] = await byTitle(title);
+  expect(e.start).toBe(`${todayIn()}T14:00:00`);
+  expect(e.duration).toBe('PT1H30M');
+  expect(e.timeZone).toBeTruthy();
+  expect(offsetOf(e)).toEqual(['-PT15M']);
+  expect(Object.values(e.locations ?? {}).map((l: any) => l.name)).toEqual(['Salle Rivoli']);
+});
+
+test('répété chaque année', async ({ page }) => {
+  const title = `Annuel ${crypto.randomUUID().slice(0, 8)}`;
+  const md = todayIn().slice(5) === '02-29' ? '02-28' : todayIn().slice(5);
+  const day = `${todayIn().slice(0, 4)}-${md}`;
+  await openAgenda(page);
+  await page.getByRole('button', { name: 'Évènement' }).click();
+  const d = editor(page);
+  await d.getByLabel('Titre').fill(title);
+  await d.getByRole('switch', { name: 'Journée entière' }).click();
+  await expect(d.getByLabel('Heure de début')).toBeHidden();
+  await expect(d.getByLabel('Rappel')).toHaveValue('eve9'); // remis au défaut de la journée entière
+  await d.getByLabel('Date de début').fill(day);
+  await d.getByLabel('Répétition').selectOption({ label: 'Tous les ans' });
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d).toBeHidden();
+
+  const [e] = await byTitle(title);
+  expect(e.recurrenceRule?.frequency).toBe('yearly');
+  expect(e.recurrenceRules ?? null).toBeNull();
+  expect(e.showWithoutTime).toBe(true);
+  expect(offsetOf(e)).toEqual(['-PT15H']);
+  const next = `${Number(day.slice(0, 4)) + 1}-${md}`;
+  await page.goto(`/agenda/month/${next}`);
+  await expect(agenda(page).locator(`.cal-cell[data-day="${next}"]`).getByRole('button').filter({ hasText: title })).toBeVisible();
+});
+
+test('modifier la série depuis une occurrence de l’an prochain', async ({ page }) => {
+  const title = `Série ${crypto.randomUUID().slice(0, 8)}`;
+  const md = todayIn().slice(5) === '02-29' ? '02-28' : todayIn().slice(5);
+  const id = await createEvent({ title, start: `2020-${md}T09:00:00`, duration: 'PT1H', recurrenceRule: { '@type': 'RecurrenceRule', frequency: 'yearly' } });
+  const next = `${Number(todayIn().slice(0, 4)) + 1}-${md}`;
+  await openAgenda(page, `/agenda/month/${next}`);
+  await ev(page, title).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Modifier' }).click();
+  const d = editor(page);
+  await expect(d).toContainText('Toute la série sera modifiée.');
+  await expect(d.getByLabel('Date de début')).toHaveValue(`2020-${md}`); // le maître, pas l'occurrence
+  await d.getByLabel('Titre').fill(`${title} bis`);
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByRole('dialog').getByRole('heading', { name: `${title} bis` })).toBeVisible();
+  expect(await byTitle(title)).toHaveLength(0);
+  const after = await byTitle(`${title} bis`);
+  expect(after.map((e) => e.id)).toEqual([id]);
+  expect(after[0].start).toBe(`2020-${md}T09:00:00`);
+});
+
+test('supprimer', async ({ page }) => {
+  const title = `Suppr ${crypto.randomUUID().slice(0, 8)}`;
+  const id = await createEvent({ title, start: `${todayIn()}T10:00:00`, duration: 'PT1H' });
+  await openAgenda(page);
+  await ev(page, title).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Supprimer' }).click();
+  const confirm = page.getByRole('alertdialog');
+  await expect(confirm).toContainText(`Supprimer « ${title} » ?`);
+  await confirm.getByRole('button', { name: 'Supprimer' }).click();
+  await expect(confirm).toBeHidden();
+  await expect(ev(page, title)).toBeHidden();
+  const r = await jmap([['CalendarEvent/get', { ids: [id] }, 'g']]);
+  expect(r[0][1].notFound).toEqual([id]);
+});
+
+test('fin avant début : rien de créé', async ({ page }) => {
+  const title = `Rebours ${crypto.randomUUID().slice(0, 8)}`;
+  await openAgenda(page);
+  await page.getByRole('button', { name: 'Évènement' }).click();
+  const d = editor(page);
+  await d.getByLabel('Titre').fill(title);
+  await d.getByLabel('Heure de début').fill('14:00');
+  await d.getByLabel('Heure de fin').fill('13:00');
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d.getByRole('alert')).toHaveText('La fin est avant le début.');
+  await d.getByRole('button', { name: 'Annuler' }).click();
+  await expect(d).toBeHidden();
+  expect(await byTitle(title)).toHaveLength(0);
+});
+
+test('invités : suggestion d’un contact, organisateur et participant', async ({ page }) => {
+  const stamp = crypto.randomUUID().slice(0, 8);
+  const title = `Réunion ${stamp}`;
+  const bob = { email: env('E2E_BOB_EMAIL'), password: env('E2E_BOB_PASSWORD') };
+  const books = (await jmap([['AddressBook/get', { ids: null }, 'a']]))[0][1].list as { id: string; isDefault: boolean }[];
+  let book = (books.find((b) => b.isDefault) ?? books[0])?.id;
+  if (!book) book = (await jmap([['AddressBook/set', { create: { b: { name: 'Contacts', isDefault: true } } }, 's']]))[0][1].created.b.id;
+  const card = (await jmap([['ContactCard/set', { create: { c: { uid: `urn:uuid:${crypto.randomUUID()}`, addressBookIds: { [book!]: true }, name: { full: `Bob ${stamp}` }, emails: { e: { address: bob.email } } } } }, 's']]))[0][1].created.c.id;
+  let uid = '';
+  try {
+    await openAgenda(page);
+    await page.getByRole('button', { name: 'Évènement' }).click();
+    const d = editor(page);
+    await d.getByLabel('Titre').fill(title);
+    await d.getByRole('combobox', { name: 'Invités' }).fill('bo');
+    await d.getByRole('option').filter({ hasText: `Bob ${stamp}` }).click();
+    await d.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(d).toBeHidden();
+
+    const [e] = await byTitle(title);
+    uid = e.uid;
+    expect(e.organizerCalendarAddress).toBe(`mailto:${env('E2E_ALICE_EMAIL')}`);
+    const addresses = Object.values(e.participants ?? {}).map((p: any) => p.calendarAddress);
+    expect(addresses).toContain(`mailto:${bob.email}`);
+    expect(addresses).toContain(`mailto:${env('E2E_ALICE_EMAIL')}`);
+  } finally {
+    await jmap([['ContactCard/set', { destroy: [card] }, 'd']]);
+    // Invitation d'un compte local : copie ajoutée chez bob, retirée aussi.
+    if (uid) {
+      const r = await jmap([['CalendarEvent/query', { filter: { uid } }, 'q']], bob);
+      if (r[0][1].ids?.length) await jmap([['CalendarEvent/set', { destroy: r[0][1].ids }, 'd']], bob);
+    }
+  }
 });
 
 test.describe('téléphone', () => {

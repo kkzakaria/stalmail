@@ -1,11 +1,12 @@
 // Feuille d'un évènement : date et heure (fuseau du navigateur), lieu, description, répétition, rappel, organisateur, invités.
 // Textes de l'évènement en texte React seulement (jamais de HTML).
-import { useRef, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { daysCovered } from '../../app/agendaDates';
 import { useFocusTrap } from '../../app/useFocusTrap';
-import { fromEvent, zonedToUtc, type CalEvent, type Occurrence } from '../../jmap/calendar';
+import { fromEvent, zonedToUtc, type CalEvent, type Occurrence, type Reminder } from '../../jmap/calendar';
 import { t } from '../../strings';
 import { Icon } from '../icons';
+import { ReminderPicker } from './EventEditor';
 
 const allDayFmt = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'full', timeZone: 'UTC' });
 const timedFmt = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'full', timeStyle: 'short' });
@@ -31,8 +32,13 @@ function whenText(o: Occurrence, timeZone?: string | null) {
   return timeZone && timeZone !== browserZone() ? `${text} (${timeZone.split('/').pop()!.replace(/_/g, ' ')})` : text;
 }
 
-export function EventSheet({ event, occ, identities, onClose }: { event?: CalEvent; occ?: Occurrence; identities: string[]; onClose: () => void }) {
+// onEdit / onDelete : évènement modifiable ; onReminder : évènement d'un autre organisateur, seul son rappel se change.
+export function EventSheet({ event, occ, identities, onClose, onEdit, onDelete, onReminder }: {
+  event?: CalEvent; occ?: Occurrence; identities: string[]; onClose: () => void;
+  onEdit?: () => void; onDelete?: () => void; onReminder?: (r: Reminder) => Promise<void>;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const [reminder, setReminder] = useState<Reminder | null>(null); // choisi, en attendant le sync
   useFocusTrap(ref, onClose);
   const o = occurrenceOf(event, occ);
   const f = event ? fromEvent(event) : null;
@@ -66,7 +72,12 @@ export function EventSheet({ event, occ, identities, onClose }: { event?: CalEve
         {f?.location && row('pin', t.calendar.location, f.location)}
         {f?.description && row('draft', t.calendar.description, <p className="ev-desc">{f.description}</p>)}
         {f && f.repeat !== 'none' && row('calendar', t.calendar.repeat, t.calendar.repeats[f.repeat])}
-        {f && row('bell', t.calendar.reminder, t.calendar.reminders[f.reminder])}
+        {f && row('bell', t.calendar.reminder, onReminder ? (
+          <ReminderPicker allDay={f.allDay} value={reminder ?? f.reminder} onChange={(r) => {
+            setReminder(r);
+            void onReminder(r).finally(() => setReminder(null));
+          }} />
+        ) : t.calendar.reminders[f.reminder])}
         {organizer && row('user', t.calendar.organizer, orgName ? `${orgName} <${bare(organizer)}>` : bare(organizer))}
         {guests.length > 0 &&
           row('users', t.calendar.guests, (
@@ -79,6 +90,12 @@ export function EventSheet({ event, occ, identities, onClose }: { event?: CalEve
               ))}
             </ul>
           ))}
+        {(onEdit || onDelete) && (
+          <div className="modal-actions">
+            {onDelete && <button type="button" className="btn-soft" onClick={onDelete}>{t.calendar.delete}</button>}
+            {onEdit && <button type="button" className="btn-primary" onClick={onEdit}>{t.calendar.edit}</button>}
+          </div>
+        )}
       </div>
     </div>
   );
