@@ -5,7 +5,7 @@ import { placeOccurrences } from '../../app/agendaLayout';
 import { isoDay } from '../../app/format';
 import { navigate, type Route } from '../../app/route';
 import { useMedia } from '../../app/useMedia';
-import { fromEvent, newForm, reminderAlerts, toEvent, type CalEvent, type EventForm, type Occurrence, type Reminder } from '../../jmap/calendar';
+import { changedProps, fromEvent, myStatus, newForm, reminderAlerts, toEvent, type CalEvent, type EventForm, type Occurrence, type Reminder } from '../../jmap/calendar';
 import type { CalendarState, CalendarStore } from '../../jmap/calendarStore';
 import type { Suggestion } from '../../jmap/suggest';
 import { t } from '../../strings';
@@ -25,8 +25,6 @@ const monthTitle = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'nume
 const dayTitle = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const utcDate = (day: string) => new Date(`${day}T00:00:00Z`);
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-// Comparaison sans ordre des clés (le serveur ne rend pas les objets dans l'ordre écrit) ; absent = null.
-const canon = (v: unknown) => JSON.stringify(v ?? null, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 
 // Mois voisin : le 1er, pour ne pas sauter février depuis un 31.
 const shiftMonth = (day: string, n: number) => {
@@ -76,13 +74,12 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, 
   const writable = !!master && !master.calendarIds[state.birthdaysId];
   const mine = writable && master.isOrigin !== false;
 
-  // Propriétés changées seulement (rien d'envoyé aux invités pour un évènement inchangé).
   const save = async (f: EventForm) => {
     const existing = editing?.event;
     const ev = toEvent(f, { timeZone: browserZone(), me: state.identities[0] ?? null, existing });
     if (!existing) await store.create(ev);
     else {
-      const patch = Object.fromEntries(Object.entries(ev).filter(([k, v]) => k !== 'uid' && canon(v) !== canon(existing[k as keyof CalEvent])));
+      const patch = changedProps(ev, existing);
       if (Object.keys(patch).length) await store.update(existing.id, patch);
     }
     setEditing(null);
@@ -91,7 +88,8 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, 
   const setReminder = async (ev: CalEvent, r: Reminder) => {
     if (r !== 'none' && !(await beforeReminder())) return;
     try {
-      await store.update(ev.id, { alerts: reminderAlerts(r, ev.alerts) }, { send: false });
+      // useDefaultAlerts à true : le serveur ignorerait alerts (draft §5.2).
+      await store.update(ev.id, { alerts: reminderAlerts(r, ev.alerts), useDefaultAlerts: false }, { send: false });
       onToast(t.calendar.reminderSaved);
     } catch {
       onToast(t.calendar.saveFailed);
@@ -100,7 +98,8 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, 
   const remove = async (ev: CalEvent) => {
     setDeleting(null);
     try {
-      await store.destroy(ev.id);
+      // Annulé par l'organisateur : retrait local, sans « refus » envoyé pour une réunion qui n'a plus lieu.
+      await store.destroy(ev.id, { send: ev.status !== 'cancelled' });
       close();
     } catch {
       onToast(t.calendar.deleteFailed);
@@ -109,7 +108,9 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, 
   const deleteText = (ev: CalEvent) => {
     const org = ev.organizerCalendarAddress?.toLowerCase();
     const guests = Object.values(ev.participants ?? {}).some((p) => p.calendarAddress && p.calendarAddress.toLowerCase() !== org);
-    return [ev.recurrenceRule ? t.calendar.seriesDelete : t.calendar.deleteText, mine && guests ? t.calendar.guestsNotified : ''].filter(Boolean).join(' ');
+    // Invité ayant accepté (ou peut-être) : Stalwart envoie un refus à l'organisateur (rien pour « en attente » ou « refusé »).
+    const declines = !mine && ev.status !== 'cancelled' && ['accepted', 'tentative'].includes(myStatus(ev, state.identities) ?? '');
+    return [ev.recurrenceRule ? t.calendar.seriesDelete : t.calendar.deleteText, mine && guests ? t.calendar.guestsNotified : '', declines ? t.calendar.organizerNotified : ''].filter(Boolean).join(' ');
   };
   const occ = route.event ? [picked, ...items].find((o) => o && (o.baseEventId ?? o.id) === route.event) ?? undefined : undefined;
 

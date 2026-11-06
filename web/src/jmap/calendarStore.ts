@@ -213,8 +213,9 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
     await write({ update: { [id]: patch } }, opts.send ?? true);
   }
 
-  async function destroy(id: string) {
-    await write({ destroy: [id] }, true);
+  // send false : retrait local (évènement annulé), sans réponse ni annulation envoyée.
+  async function destroy(id: string, opts: { send?: boolean } = {}) {
+    await write({ destroy: [id] }, opts.send ?? true);
   }
 
   // Évènements de cet uid sur le serveur (avant de répondre à une invitation : le magasin peut être en retard).

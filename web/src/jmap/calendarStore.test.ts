@@ -258,6 +258,17 @@ describe('calendarStore', () => {
     expect(f.calls('CalendarEvent/set')[1].args.sendSchedulingMessages).toBe(true);
   });
 
+  it('destroy : send par défaut, send false transmis (retrait local d\'un évènement annulé)', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    await s.destroy('e1');
+    await s.destroy('e2', { send: false });
+    const sets = f.calls('CalendarEvent/set').map((c) => c.args);
+    expect(sets[0]).toMatchObject({ destroy: ['e1'], sendSchedulingMessages: true });
+    expect(sets[1]).toMatchObject({ destroy: ['e2'], sendSchedulingMessages: false });
+  });
+
   it('lookupUid : filtre uid sur le serveur, maîtres absents du magasin compris', async () => {
     const f = fake();
     const s = createCalendarStore(f.client);

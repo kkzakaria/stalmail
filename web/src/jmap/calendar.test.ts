@@ -2,7 +2,7 @@ process.env.TZ = 'Europe/Paris';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { t } from '../strings';
 import {
-  alertText, defaultReminder, durationMinutes, EVENT_PROPS, fromEvent, isoDuration, myParticipantId, myStatus, newForm, OCC_PROPS,
+  alertText, changedProps, defaultReminder, durationMinutes, EVENT_PROPS, fromEvent, isoDuration, myParticipantId, myStatus, newForm, OCC_PROPS,
   participantsFor, reminderOf, REMINDERS_ALLDAY, REMINDERS_TIMED, toEvent, zonedToUtc,
   type CalEvent, type EventForm, type NewEvent, type Repeat,
 } from './calendar';
@@ -234,5 +234,18 @@ describe('propriétés demandées', () => {
     expect(EVENT_PROPS).toContain('recurrenceRule');
     expect(OCC_PROPS).toContain('duration');
     expect(OCC_PROPS).toContain('baseEventId');
+  });
+});
+
+describe('changedProps', () => {
+  // Évènement tel que le serveur le rend : clés dans un autre ordre, valeurs absentes plutôt que null.
+  const server = (e: NewEvent): CalEvent => JSON.parse(JSON.stringify({ ...saved(e), participants: Object.fromEntries(Object.entries(e.participants ?? {}).reverse()) }));
+  const existing = server(toEvent(form({ invitees: 'bob@b.fr', location: 'Salle' }), ctx));
+  it('inchangé → aucun patch', () => {
+    expect(changedProps(toEvent(fromEvent(existing), { ...ctx, existing }), existing)).toEqual({});
+  });
+  it('rappel seul → alerts seul', () => {
+    const patch = changedProps(toEvent({ ...fromEvent(existing), reminder: 'h1' }, { ...ctx, existing }), existing);
+    expect(Object.keys(patch)).toEqual(['alerts']);
   });
 });

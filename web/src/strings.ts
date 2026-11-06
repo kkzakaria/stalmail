@@ -677,6 +677,7 @@ export const t = {
     seriesEdit: 'Toute la série sera modifiée.',
     seriesDelete: 'Toute la série sera supprimée.',
     guestsNotified: 'Les invités seront prévenus.',
+    organizerNotified: 'L’organisateur sera prévenu que vous ne participez pas.',
     edit: 'Modifier',
     delete: 'Supprimer',
     save: 'Enregistrer',

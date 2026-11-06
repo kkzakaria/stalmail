@@ -100,6 +100,13 @@ export function fromEvent(ev: CalEvent): EventForm {
   };
 }
 
+// Comparaison sans ordre des clés (le serveur ne rend pas les objets dans l'ordre écrit) ; absent = null.
+const canon = (v: unknown) => JSON.stringify(v ?? null, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+// Patch d'une modification : propriétés changées seulement (rien d'envoyé aux invités pour un évènement inchangé).
+export function changedProps(ev: NewEvent, existing: CalEvent): Partial<NewEvent> {
+  return Object.fromEntries(Object.entries(ev).filter(([k, v]) => k !== 'uid' && canon(v) !== canon(existing[k as keyof CalEvent])));
+}
+
 export function toEvent(f: EventForm, ctx: { timeZone: string; me: string | null; existing?: CalEvent }): NewEvent {
   const { existing, me } = ctx;
   const ev: NewEvent = { uid: existing?.uid ?? `urn:uuid:${crypto.randomUUID()}`, title: f.title, description: f.description, start: '' };

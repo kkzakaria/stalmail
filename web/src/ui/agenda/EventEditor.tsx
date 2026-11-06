@@ -32,7 +32,6 @@ export function EventEditor({ init, event, onSave, onClose, suggest, beforeRemin
   beforeReminder?: () => Promise<boolean>;
 }) {
   const [f, setF] = useState(init);
-  const [touched, setTouched] = useState(false); // rappel choisi à la main : gardé à la bascule journée entière
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLFormElement>(null);
@@ -47,8 +46,10 @@ export function EventEditor({ init, event, onSave, onClose, suggest, beforeRemin
     const iso = new Date(end).toISOString();
     return { ...next, endDate: iso.slice(0, 10), endTime: iso.slice(11, 16) };
   });
+  // Rappel remis au défaut du nouveau mode s'il était encore le défaut de l'ancien (ou n'y existe pas) ;
+  // « Aucun » et « Personnalisé » restent.
   const setAllDay = (allDay: boolean) => setF((x) => {
-    const keep = touched && (allDay ? REMINDERS_ALLDAY : REMINDERS_TIMED).includes(x.reminder);
+    const keep = x.reminder !== defaultReminder(x.allDay) && (x.reminder === 'custom' || (allDay ? REMINDERS_ALLDAY : REMINDERS_TIMED).includes(x.reminder));
     return { ...x, allDay, reminder: keep ? x.reminder : defaultReminder(allDay) };
   });
   const text = (k: 'title' | 'location' | 'description' | 'endDate' | 'endTime') => ({
@@ -122,7 +123,7 @@ export function EventEditor({ init, event, onSave, onClose, suggest, beforeRemin
           </label>
           <label className="ctf-field">
             <span>{t.calendar.reminder}</span>
-            <ReminderPicker allDay={f.allDay} value={f.reminder} onChange={(reminder) => (setTouched(true), setF((x) => ({ ...x, reminder })))} />
+            <ReminderPicker allDay={f.allDay} value={f.reminder} onChange={(reminder) => setF((x) => ({ ...x, reminder }))} />
           </label>
           <label className="ctf-field wide">
             <span>{t.calendar.location}</span>

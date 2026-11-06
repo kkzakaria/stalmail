@@ -225,6 +225,66 @@ test('invités : suggestion d’un contact, organisateur et participant', async 
   }
 });
 
+test('invitation d’un autre organisateur : rappel seul, retrait d’une réunion annulée sans réponse', async ({ page }) => {
+  const title = `Invité ${crypto.randomUUID().slice(0, 8)}`;
+  const uid = `urn:uuid:${crypto.randomUUID()}`;
+  const bob = { email: env('E2E_BOB_EMAIL'), password: env('E2E_BOB_PASSWORD') };
+  const alice = env('E2E_ALICE_EMAIL');
+  // Demain : Stalwart n'envoie aucune invitation pour un évènement déjà passé.
+  const day = new Date(Date.parse(`${todayIn()}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const cals = (await jmap([['Calendar/get', { ids: null }, 'a']], bob))[0][1].list as { id: string; isDefault: boolean }[];
+  const cal = (cals.find((c) => c.isDefault) ?? cals[0]).id;
+  const r = await jmap([['CalendarEvent/set', { sendSchedulingMessages: true, create: { e: {
+    uid, calendarIds: { [cal]: true }, title, start: `${day}T16:00:00`, duration: 'PT1H', timeZone: ZONE, organizerCalendarAddress: `mailto:${bob.email}`,
+    participants: { o: { calendarAddress: `mailto:${bob.email}`, roles: { owner: true, attendee: true }, participationStatus: 'accepted' }, a: { calendarAddress: `mailto:${alice}`, roles: { attendee: true }, expectReply: true, participationStatus: 'needs-action' } },
+  } } }, 's']], bob);
+  const bobId = r[0][1].created?.e?.id as string;
+  expect(bobId, JSON.stringify(r[0][1])).toBeTruthy();
+  const mine = async () => (await jmap([['CalendarEvent/query', { filter: { uid } }, 'q'], ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' } }, 'g']]))[1][1].list as Record<string, any>[];
+  await expect.poll(async () => (await mine()).length, { timeout: 30_000 }).toBe(1); // copie ajoutée par l'iMIP reçu
+  const [copy] = await mine();
+  created.push(copy.id);
+  expect(copy.isOrigin).toBe(false);
+  const bobMails = async () => (await jmap([['Email/query', { filter: { text: title } }, 'q']], bob))[0][1].ids.length as number;
+  try {
+    await openAgenda(page, `/agenda/list/${day}`);
+    await ev(page, title).click();
+    const sheet = page.getByRole('dialog');
+    await expect(sheet.getByRole('button', { name: 'Modifier' })).toBeHidden();
+    await sheet.getByLabel('Rappel').selectOption('h1');
+    await expect(page.getByRole('status').getByText('Rappel enregistré')).toBeVisible();
+    const [after] = await mine();
+    expect(offsetOf(after)).toEqual(['-PT1H']);
+    expect(after.useDefaultAlerts).toBe(false);
+
+    // Acceptée : la supprimer enverrait un refus, la confirmation le dit.
+    const key = Object.entries(copy.participants).find(([, p]: [string, any]) => p.calendarAddress === `mailto:${alice}`)![0];
+    await jmap([['CalendarEvent/set', { sendSchedulingMessages: true, update: { [copy.id]: { [`participants/${key}/participationStatus`]: 'accepted' } } }, 'u']]);
+    await page.reload();
+    await page.getByRole('dialog').getByRole('button', { name: 'Supprimer' }).click();
+    await expect(page.getByRole('alertdialog')).toContainText('L’organisateur sera prévenu que vous ne participez pas.');
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Annuler' }).click();
+
+    // Annulée par bob : la copie d'alice passe « cancelled » ; la retirer n'envoie rien à bob (pas de refus).
+    await expect.poll(bobMails, { timeout: 30_000 }).toBeGreaterThan(0); // réponse « accepté » reçue par bob
+    const before = await bobMails();
+    await jmap([['CalendarEvent/set', { sendSchedulingMessages: true, destroy: [bobId] }, 'd']], bob);
+    await expect.poll(async () => (await mine())[0]?.status, { timeout: 30_000 }).toBe('cancelled');
+    await page.reload(); // la feuille se rouvre (?event= dans l'URL), annulée
+    await expect(page.getByRole('dialog')).toContainText('Annulé');
+    await page.getByRole('dialog').getByRole('button', { name: 'Supprimer' }).click();
+    const confirm = page.getByRole('alertdialog');
+    await expect(confirm).not.toContainText('L’organisateur sera prévenu');
+    await confirm.getByRole('button', { name: 'Supprimer' }).click();
+    await expect(ev(page, title)).toBeHidden();
+    expect(await mine()).toHaveLength(0);
+    await page.waitForTimeout(3000);
+    expect(await bobMails()).toBe(before);
+  } finally {
+    await jmap([['CalendarEvent/set', { destroy: [bobId] }, 'd']], bob);
+  }
+});
+
 test.describe('téléphone', () => {
   test.use({ viewport: { width: 390, height: 844 } });
   test('vue Agenda par défaut', async ({ page }) => {
