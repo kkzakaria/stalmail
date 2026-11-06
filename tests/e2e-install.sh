@@ -116,6 +116,9 @@ t "relais : /.well-known/jmap → /jmap/session" bash -c 'grep -qi "^location: /
 t "relais : /api/auth servi par Stalwart" bash -c 'c=$(curl -sk -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{}" https://localhost/api/auth); [[ $c != 200 && $c != 502 ]]'
 t "relais : oauth-* (métadonnées JSON)" bash -c 'curl -sk https://localhost/.well-known/oauth-authorization-server | jq -e ".token_endpoint" >/dev/null'
 t "relais : challenge ACME relayé (ni redirection ni 502)" bash -c 'c=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/.well-known/acme-challenge/test); [[ $c != 308 && $c != 502 ]]'
+rsvp_url() { echo '[["x:CalendarScheduling/get",{"ids":["singleton"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].httpRsvpUrl'; }
+t "RSVP : liens des invitations vers Stalwart sur 8443" test "$(rsvp_url)" = https://localhost:8443/calendar/rsvp
+t "RSVP : /calendar/rsvp jamais servi sur l'origine du webmail (SPA)" bash -c 'curl -sk "https://localhost/calendar/rsvp?i=x&m=ACCEPTED" | grep -q "id=\"root\""'
 t "relais : pas de CSP ni d'en-tête Server" bash -c 'grep -q "^HTTP/" <<<"$1" && ! grep -qiE "^(content-security-policy|server):" <<<"$1"' _ "$(hdr https://localhost/.well-known/oauth-authorization-server)"
 # Un client qui scanne est banni seul : Caddy, et donc les autres utilisateurs, continuent d'être servis.
 STALWART_IMG=$(grep -oE 'stalwartlabs/stalwart:[^ ]+' docker-compose.yml | head -n 1)
@@ -403,14 +406,35 @@ t "upgrade réel : sauvegarde créée" test "$(nb_archives)" -gt "$before"
 t "upgrade réel : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
 t "upgrade réel : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 t "upgrade réel : image de l'ancienne version supprimée" bash -c '! docker image inspect stalmail-web:$1 >/dev/null 2>&1' _ "$cur"
-# Boutons Oui/Non/Peut-être des invitations : page RSVP de Stalwart sur l'origine du webmail, sous sa CSP.
-# Vérifiée sur l'image épinglée : la page de la 1.0.0 (installation initiale) a un script inline, plus celle de la 1.0.3.
-rsvp_hdr=$(curl -sk --compressed -D - -o rsvp.html -w '%{http_code}' 'https://localhost/calendar/rsvp?i=x&m=ACCEPTED' | tr -d '\r')
-t "relais : /calendar/rsvp servi par Stalwart" bash -c '[[ ${1: -3} != 502 ]] && ! grep -q "id=\"root\"" rsvp.html && grep -q "src=\"../ui-" rsvp.html' _ "$rsvp_hdr"
-t "relais : /calendar/rsvp sous la CSP du webmail" bash -c 'grep -qi "^content-security-policy: default-src" <<<"$1"' _ "$rsvp_hdr"
-t "page RSVP sans script inline" bash -c '! grep -oE "<script[^>]*>" rsvp.html | grep -v " src="'
-t "relais : script de la page RSVP (/ui-*.js) servi par Stalwart" bash -c 'js=$(grep -oE "\.\./ui-[0-9a-f]+\.js" rsvp.html | head -n 1); [[ -n $js ]] \
-  && curl -sk -o /dev/null -w "%{content_type}" "https://localhost/${js#../}" | grep -q javascript'
+# Boutons Oui/Non/Peut-être : invitation réelle d'alice à chloé (image épinglée), lien vers Stalwart sur 8443, réponse enregistrée.
+admin_jmap() { bash -c 'source ./install.sh; load_env; jq -c "{using: [\"urn:ietf:params:jmap:core\", \"urn:ietf:params:jmap:$1\"], methodCalls: .}" \
+  | curl -s -u "$STALWART_ADMIN" -H "Content-Type: application/json" --data @- "$API_URL/jmap/"' _ "$1"; }
+alice_jmap() { jq -c '{using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:calendars"], methodCalls: .}' \
+  | curl -sk -u "alice@example.test:$(envv ADMIN_EMAIL_PASSWORD)" -H 'Content-Type: application/json' --data @- https://localhost/jmap/; }
+did=$(echo '[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
+chloe=$(jq -cn --arg d "$did" --arg p "$(openssl rand -hex 16)" '[["x:Account/set",{create:{b:{"@type":"User",name:"chloe",domainId:$d,
+  credentials:{"0":{"@type":"Password",secret:$p}}}}},"c"]]' | api | jq -r '.methodResponses[0][1].created.b.id')
+aacc=$(curl -sk -u "alice@example.test:$(envv ADMIN_EMAIL_PASSWORD)" https://localhost/jmap/session | jq -r '.primaryAccounts["urn:ietf:params:jmap:calendars"]')
+acal=$(jq -cn --arg a "$aacc" '[["Calendar/get",{accountId:$a,properties:["id"]},"c"]]' | alice_jmap | jq -r '.methodResponses[0][1].list[0].id')
+jq -cn --arg a "$aacc" --arg c "$acal" '[["CalendarEvent/set",{accountId:$a,sendSchedulingMessages:true,create:{e:{calendarIds:{($c):true},
+  title:"Réunion e2e",start:"2030-01-07T10:00:00",timeZone:"Europe/Paris",duration:"PT1H",organizerCalendarAddress:"mailto:alice@example.test",
+  participants:{o:{calendarAddress:"mailto:alice@example.test",roles:{owner:true,attendee:true},participationStatus:"accepted"},
+    b:{calendarAddress:"mailto:chloe@example.test",roles:{attendee:true},participationStatus:"needs-action",expectReply:true}}}}},"s"]]' \
+  | alice_jmap >/dev/null
+blob=
+for _ in $(seq 30); do
+  blob=$(jq -cn --arg b "$chloe" '[["Email/query",{accountId:$b},"q"],
+      ["Email/get",{accountId:$b,"#ids":{resultOf:"q",name:"Email/query",path:"/ids"},properties:["blobId"]},"g"]]' \
+    | admin_jmap mail | jq -r '.methodResponses[1][1].list[0].blobId // empty')
+  [[ -n $blob ]] && break; sleep 1
+done
+# Lien lu dans la partie HTML (quoted-printable : coupures « =\n » recollées, « =3D » décodé).
+rsvp_link=$(bash -c 'source ./install.sh; load_env; curl -s -u "$STALWART_ADMIN" "$API_URL/jmap/download/$1/$2/m.eml"' _ "$chloe" "$blob" \
+  | tr -d '\r' | sed -e ':a' -e '/=$/{N;s/=\n//;ba' -e '}' | sed 's/=3D/=/g' | grep -oE 'https://[^"<> ]*/calendar/rsvp\?i=[^"&<> ]*' | head -n 1)
+t "invitation : lien de réponse vers Stalwart sur 8443" bash -c '[[ $1 == https://localhost:8443/calendar/rsvp\?i=* ]]' _ "$rsvp_link"
+t "invitation : page RSVP servie par Stalwart sur 8443" bash -c '[[ -n $1 ]] && curl -sk --compressed "$1&m=ACCEPTED" | grep -q "src=\"../ui-"' _ "$rsvp_link"
+t "invitation : réponse de chloé enregistrée (POST sur 8443)" bash -c 'jq -cn --arg t "${1#*\?i=}" "{token: \$t, partstat: \"ACCEPTED\", comment: \"\"}" \
+  | curl -sk -H "Content-Type: application/json" --data @- https://localhost:8443/api/calendar/rsvp | jq -e ".type == \"recorded\"" >/dev/null' _ "$rsvp_link"
 cur=90.0.1
 
 # --- upgrade : une installation sans listener PROXY (ancienne version) en reçoit un, relais vérifié après coup ---
@@ -420,10 +444,12 @@ echo "[[\"x:NetworkListener/set\",{\"destroy\":[\"$lid\"]},\"d\"]]" | api >/dev/
 aid=$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
 cid=$(echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
 jq -cn --arg a "$aid" --arg c "$cid" '[["x:Account/set",{update:{($a):{locale:"en-US"}}},"a"],
-  ["x:OAuthClient/set",{update:{($c):{scopes:{mail:true,contacts:true}}}},"c"]]' | api >/dev/null
+  ["x:OAuthClient/set",{update:{($c):{scopes:{mail:true,contacts:true}}}},"c"],
+  ["x:CalendarScheduling/set",{update:{singleton:{httpRsvpUrl:null}}},"r"]]' | api >/dev/null
 docker compose -p "$COMPOSE_PROJECT_NAME" restart stalwart >/dev/null 2>&1
 bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; wait_http "$API_URL/.well-known/jmap"' >/dev/null
 t "upgrade sans listener : alice en en-US avant" test "$(alice_locale)" = en-US
+t "upgrade sans listener : liens RSVP absents avant" test "$(rsvp_url)" = null
 t "upgrade sans listener : relais cassé avant (502)" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/.well-known/jmap)" = 502
 if ./install.sh upgrade 90.0.1 >out-upgrade-listener.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-listener.txt; fi
 t "upgrade sans listener : réussi" test "$rc" = 0
@@ -431,6 +457,7 @@ t "upgrade sans listener : listener recréé" test "$(listener_count)" = 1
 t "upgrade sans listener : relais rétabli" bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost/.well-known/jmap)"
 t "upgrade sans listener : alice repassée en fr-FR" test "$(alice_locale)" = fr-FR
 t "upgrade sans listener : scope calendars rétabli" test "$(echo "[[\"x:OAuthClient/get\",{\"ids\":[\"$cid\"],\"properties\":[\"scopes\"]},\"g\"]]" | api | jq -c '.methodResponses[0][1].list[0].scopes')" = '{"mail":true,"contacts":true,"calendars":true}'
+t "upgrade sans listener : liens RSVP rétablis" test "$(rsvp_url)" = https://localhost:8443/calendar/rsvp
 
 # --- upgrade vers une image introuvable : échec au pull, avant toute sauvegarde ni modification ---
 prev=$(git rev-parse HEAD)

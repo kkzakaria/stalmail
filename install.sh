@@ -518,7 +518,22 @@ account_locale_ensure() {
   return 2
 }
 
-# Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth et langue des comptes, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
+# Boutons Oui/Non/Peut-être des invitations : pages RSVP servies par Stalwart sur le port de l'admin, jamais sur l'origine
+# du webmail (leur JavaScript y lirait le jeton du webmail). Pris en compte au rechargement des réglages.
+# Renvoie 0 : déjà réglé ; 2 : modifié ; 1 : échec.
+rsvp_url_ensure() {
+  local url cur
+  url="$(webmail_origin "$MAIL_HOSTNAME" "$ADMIN_PORT")/calendar/rsvp"
+  cur=$(jq -cn '[["x:CalendarScheduling/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
+    | jq -er '.methodResponses[0][1].list[0] | .httpRsvpUrl // ""') || return 1
+  [[ $cur != "$url" ]] || return 0
+  jq -cn --arg u "$url" '[["x:CalendarScheduling/set", {update: {singleton: {httpRsvpUrl: $u}}}, "s"]]' | stalwart_api \
+    | jq -e '.methodResponses[0][1].updated | has("singleton")' >/dev/null || return 1
+  info "  Invitations : liens de réponse vers $url" >&2
+  return 2
+}
+
+# Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth, langue des comptes et liens RSVP, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
   local restart=${1:-0} rc reload=0
@@ -535,6 +550,9 @@ stalwart_hardening() {
   if ((rc == 1)); then warn "réglage impossible : scopes du client OAuth du webmail"; return 1; fi
   rc=0; account_locale_ensure || rc=$?
   if ((rc == 1)); then warn "réglage impossible : langue des comptes"; return 1; fi
+  rc=0; rsvp_url_ensure || rc=$?
+  if ((rc == 1)); then warn "réglage impossible : liens de réponse aux invitations"; return 1; fi
+  if ((rc == 2)); then reload=1; fi
   if ((restart)); then
     { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || { warn "Stalwart ne redémarre pas"; return 1; }
   elif ((reload)); then
@@ -1839,7 +1857,9 @@ back_to_start() {
 #  - check-upgrade FROM_REF TO_REF : détectée par « ^cmd_check_upgrade() », lancée avant la confirmation depuis
 #    une copie temporaire avec STALMAIL_DIR exporté ; code 0 = étape admise, sinon refus déjà affiché.
 #    Absente : l'orchestrateur applique son propre garde-fou Stalwart ;
-#  - STALMAIL_HEALTH_CHECKED=1 (environnement de apply-upgrade) : contrôle de santé de départ déjà fait.
+#  - STALMAIL_HEALTH_CHECKED=1 (environnement de apply-upgrade) : contrôle de santé de départ déjà fait ; sinon
+#    apply-upgrade et rollback_upgrade lancent le health-check du install.sh sur le disque (toute version atteignable,
+#    ≥ 0.4.2, l'a).
 # L'étape qui migre vers Stalwart 1.0 juge la santé de départ et celle de son annulation avec le health-check de la version
 # de départ (install.sh sur le disque avant et après git checkout). Après la bascule, le bilan d'échec de l'orchestrateur
 # 0.4.2 parle à la 1.0 avec l'ancien contrat OAuth et conclut à tort « ne répond pas » : migration_post_switch_msg, imprimé
@@ -1857,8 +1877,10 @@ cmd_apply_upgrade() {
   if stalwart_migrates "$(stalwart_of HEAD)" "$(stalwart_of "$ref")"; then
     migrating=1 pull=(--profile migrate pull -q stalwart stalwart-migrate) vols=(stalwart-etc stalwart-data)
   fi
+  # Santé de départ jugée par le install.sh sur le disque, celui de la version en service : le contrôle de cette version-ci
+  # peut exiger plus (scope calendars de la 1.1.0 sur une 1.0.0, deuxième étape d'un chemin 0.4.x → latest).
   if [[ ${STALMAIL_HEALTH_CHECKED:-} != 1 ]]; then
-    if ((migrating)); then health_check_on_disk; else health_check; fi \
+    health_check_on_disk \
       || die "l'installation actuelle ne passe pas le contrôle de santé : corrigez-la avant de mettre à jour"
   fi
   # Mise à jour ordinaire d'une installation en 1.0 en bonne santé : les données de la 0.16 ne servent plus (jamais lors d'une réparation).

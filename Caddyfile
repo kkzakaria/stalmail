@@ -64,14 +64,7 @@ https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 		import to-stalwart
 	}
 
-	# /calendar/* : pages RSVP de Stalwart (boutons Oui/Non/Peut-être des invitations) ; le webmail utilise /agenda.
-	# La page charge ses fichiers à la racine (../ui-<hash>.js|css depuis /calendar/rsvp) : relayés aussi.
-	# Sous la CSP du webmail : la page n'a pas de script inline (constaté sur Stalwart v1.0.3).
-	@rsvp path /calendar/* /ui-*.js /ui-*.css
-	handle @rsvp {
-		import security-headers
-		import to-stalwart
-	}
+	# Pages RSVP des invitations (/calendar/rsvp) : servies par Stalwart sur ADMIN_PORT (httpRsvpUrl), jamais ici, pour que leur JavaScript reste hors de l'origine du webmail ; le webmail utilise /agenda.
 
 	# Configuration lue par le webmail : adresse de l'espace compte Stalwart (mot de passe, 2FA ; spec §7.4).
 	handle /config.json {
