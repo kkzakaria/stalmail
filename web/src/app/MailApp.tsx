@@ -13,6 +13,7 @@ import { t } from '../strings';
 import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
 import { exactRecent, recentCalls, type RecentMail } from '../jmap/contactMail';
+import { AgendaView } from '../ui/agenda/AgendaView';
 import { ContactsView } from '../ui/contacts/ContactsView';
 import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
@@ -48,7 +49,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const route = useRoute();
   const s = useStore(store);
   const cs = useContacts(contacts); // carnet indisponible : listes vides, la rédaction fonctionne quand même
-  const calStatus = useCalendar(calendar).status;
+  const cal = useCalendar(calendar);
+  const calStatus = cal.status;
   const touch = useMedia('(hover: none) and (pointer: coarse)');
   const [theme, setTheme] = useState<Theme>(getTheme);
   const [navOpen, setNavOpen] = useState(false);
@@ -101,8 +103,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const email = shared && account ? account.name : username;
   const user = { email, name: (identity && fromOf(identity).name) || email.split('@')[0] };
 
-  // Réglages, Aide et Contacts occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
-  const mode = route.name === 'settings' || route.name === 'help' || route.name === 'contacts' ? route.name : null;
+  // Réglages, Aide, Contacts et Agenda occupent la place de la liste et du lecteur (spec §7.1 : /settings/:section, /help).
+  const mode = route.name === 'settings' || route.name === 'help' || route.name === 'contacts' || route.name === 'agenda' ? route.name : null;
   const leave = useCallback(() => navigate({ name: 'folder', folder: 'inbox' }), []);
   const prefs = usePrefs();
   useEffect(() => applyAppearance(prefs), [prefs]);
@@ -516,6 +518,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
           <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
         ) : route.name === 'contacts' ? (
           <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => exactRecent(result<{ list: RecentMail[] }>(r, 'g').list, emails))} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
+        ) : route.name === 'agenda' ? (
+          <AgendaView store={calendar} state={cal} route={route} onLogout={onLogout} onOpenNav={() => setNavOpen(true)} />
         ) : (
           <>
             <MailList

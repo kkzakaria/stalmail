@@ -1,5 +1,84 @@
-import { expect, test } from '@playwright/test';
-import { env, expectInbox, signIn } from './helpers';
+import { expect, test, type Page } from '@playwright/test';
+import { env, expectInbox, jmap, signIn } from './helpers';
+
+// Fuseau du navigateur fixé : « aujourd'hui » et les heures de la grille sont ceux de Paris.
+test.use({ timezoneId: 'Europe/Paris' });
+const ZONE = 'Europe/Paris';
+const todayIn = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: ZONE }).format(d); // AAAA-MM-JJ
+const created: string[] = [];
+
+// Évènement créé côté serveur dans l'agenda par défaut (uid unique, aucun message d'invitation).
+async function createEvent(ev: Record<string, unknown>): Promise<string> {
+  const cals = (await jmap([['Calendar/get', { ids: null }, 'a']]))[0][1].list as { id: string; isDefault: boolean }[];
+  let cal = (cals.find((c) => c.isDefault) ?? cals[0])?.id;
+  if (!cal) cal = (await jmap([['Calendar/set', { create: { c: { name: 'Agenda', timeZone: ZONE } }, onSuccessSetIsDefault: '#c' }, 's']]))[0][1].created.c.id;
+  const r = await jmap([['CalendarEvent/set', { create: { e: { uid: `urn:uuid:${crypto.randomUUID()}`, calendarIds: { [cal!]: true }, timeZone: ZONE, ...ev } } }, 's']]);
+  const id = r[0][1].created?.e?.id;
+  expect(id, JSON.stringify(r[0][1])).toBeTruthy();
+  created.push(id);
+  return id;
+}
+test.afterAll(async () => {
+  if (created.length) await jmap([['CalendarEvent/set', { destroy: created }, 'd']]);
+});
+
+const agenda = (page: Page) => page.getByRole('region', { name: 'Agenda' });
+const ev = (page: Page, title: string) => agenda(page).getByRole('button').filter({ hasText: title });
+
+test('vues Semaine, Mois et Agenda ; feuille ; navigation', async ({ page }) => {
+  const title = `Point ${crypto.randomUUID().slice(0, 8)}`;
+  await createEvent({ title, start: `${todayIn()}T10:00:00`, duration: 'PT1H', locations: { l: { name: 'Salle Rivoli' } } });
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.getByRole('navigation', { name: 'Espaces' }).getByRole('button', { name: 'Agenda' }).click();
+  await expect(page).toHaveURL(/\/agenda$/);
+  await expect(page.getByRole('tab', { name: 'Semaine' })).toHaveAttribute('aria-selected', 'true');
+  await expect(ev(page, title)).toBeVisible();
+  await expect(ev(page, title)).toContainText('10:00');
+
+  await page.getByRole('tab', { name: 'Mois' }).click();
+  await expect(agenda(page).locator(`.cal-cell[data-day="${todayIn()}"]`).getByRole('button').filter({ hasText: title })).toBeVisible();
+  await page.getByRole('tab', { name: 'Agenda' }).click();
+  await expect(ev(page, title)).toContainText('10:00 – 11:00');
+
+  await ev(page, title).click();
+  const sheet = page.getByRole('dialog');
+  await expect(sheet.getByRole('heading', { name: title })).toBeVisible();
+  await expect(sheet).toContainText('Salle Rivoli');
+  await expect(page).toHaveURL(/\?event=/);
+  await sheet.getByRole('button', { name: 'Fermer' }).click();
+  await expect(sheet).toBeHidden();
+
+  await page.getByRole('tab', { name: 'Semaine' }).click();
+  await page.getByRole('button', { name: 'Période précédente' }).click();
+  await expect(ev(page, title)).toBeHidden();
+  await page.getByRole('button', { name: 'Aujourd’hui' }).click();
+  await expect(ev(page, title)).toBeVisible();
+});
+
+test('un évènement annuel de 2020 apparaît l’an prochain', async ({ page }) => {
+  const title = `Anniv ${crypto.randomUUID().slice(0, 8)}`;
+  const md = todayIn().slice(5) === '02-29' ? '02-28' : todayIn().slice(5);
+  await createEvent({ title, start: `2020-${md}T09:00:00`, duration: 'PT1H', recurrenceRule: { '@type': 'RecurrenceRule', frequency: 'yearly' } });
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  const next = `${Number(todayIn().slice(0, 4)) + 1}-${md}`;
+  await page.goto(`/agenda/month/${next}`);
+  await expect(agenda(page).locator(`.cal-cell[data-day="${next}"]`).getByRole('button').filter({ hasText: title })).toBeVisible();
+  await ev(page, title).click();
+  await expect(page.getByRole('dialog').getByRole('heading', { name: title })).toBeVisible();
+  await expect(page.getByRole('dialog')).toContainText('Tous les ans');
+});
+
+test.describe('téléphone', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test('vue Agenda par défaut', async ({ page }) => {
+    await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+    await expectInbox(page);
+    await page.goto('/agenda');
+    await expect(page.getByRole('tab', { name: 'Agenda' })).toHaveAttribute('aria-selected', 'true');
+  });
+});
 
 test('session sans le scope agenda : reconnexion demandée une fois', async ({ page }) => {
   // Jeton comme avant l'agenda : le scope calendars est retiré de la demande d'autorisation.
@@ -19,6 +98,10 @@ test('session sans le scope agenda : reconnexion demandée une fois', async ({ p
   await expectInbox(page);
   await page.waitForTimeout(2000);
   await expect(toast).toBeHidden();
+
+  // Sans toast, la vue Agenda propose aussi la reconnexion.
+  await page.goto('/agenda');
+  await expect(agenda(page).getByRole('button', { name: 'Se reconnecter' })).toBeVisible();
 
   // Proposition remise à zéro pour tester l'action : « Se reconnecter » ramène à l'écran de connexion.
   await page.evaluate(() => localStorage.removeItem('stalmail.calendarRelogin'));

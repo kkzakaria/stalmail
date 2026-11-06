@@ -19,6 +19,11 @@ describe('routes (spec §7.1)', () => {
     ['/contacts/c1', '', { name: 'contacts', tab: 'contacts', id: 'c1' }],
     ['/contacts/groups', '', { name: 'contacts', tab: 'groups' }],
     ['/contacts/groups/abc', '', { name: 'contacts', tab: 'groups', id: 'abc' }],
+    ['/agenda', '', { name: 'agenda' }],
+    ['/agenda/month', '', { name: 'agenda', view: 'month' }],
+    ['/agenda/week/2026-11-02', '', { name: 'agenda', view: 'week', date: '2026-11-02' }],
+    ['/agenda', '?event=e1', { name: 'agenda', event: 'e1' }],
+    ['/agenda/list/2026-11-02', '?event=a%2Fb', { name: 'agenda', view: 'list', date: '2026-11-02', event: 'a/b' }],
   ])('%s%s', (path, search, route) => {
     expect(parseRoute(path, search)).toEqual(route);
     expect(roundTrip(route)).toEqual(route);
@@ -32,6 +37,11 @@ describe('routes (spec §7.1)', () => {
     expect(withThread({ name: 'folder', folder: 'inbox' }, 'T')).toEqual({ name: 'folder', folder: 'inbox', threadId: 'T' });
     expect(withThread({ name: 'search', q: 'x', threadId: 'T' }, undefined)).toEqual({ name: 'search', q: 'x' });
     expect(withThread({ name: 'help' }, 'T')).toEqual({ name: 'help' });
+  });
+
+  it('agenda : vue inconnue ou date invalide ignorées', () => {
+    expect(parseRoute('/agenda/year/2026-11-02')).toEqual({ name: 'agenda' });
+    expect(parseRoute('/agenda/week/demain')).toEqual({ name: 'agenda', view: 'week' });
   });
 
   it('URLs mal encodées ne plantent pas', () => {
