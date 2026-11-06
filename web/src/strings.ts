@@ -628,4 +628,7 @@ export const t = {
     imported: (n: number, m: number) => `${n} contact${n > 1 ? 's' : ''} importé${n > 1 ? 's' : ''} · ${m} mis à jour`,
     importFailed: 'L’import s’est arrêté sur une erreur. Ce qui a déjà été enregistré reste dans le carnet ; réimportez le fichier pour reprendre.',
   },
+  calendar: {
+    untitled: '(Sans titre)',
+  },
 } as const;
