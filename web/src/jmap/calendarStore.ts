@@ -15,6 +15,7 @@ interface Changes { newState: string; created: string[]; updated: string[]; dest
 type SetResult = { created?: Record<string, { id: string }>; notCreated?: Record<string, { type: string }>; notUpdated?: Record<string, { type: string }>; notDestroyed?: Record<string, { type: string }> };
 
 const OPTS = { calendars: true };
+const OFF_ERRORS = ['unknownMethod', 'forbidden', 'accountNotSupportedByMethod'];
 const initial = (): CalendarState => ({ status: 'idle', calendars: [], mainId: '', birthdaysId: '', events: [], identities: [], range: null });
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
@@ -67,8 +68,9 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
       ];
       const r = await call([['Calendar/get', { ids: null }, 'a'], ['ParticipantIdentity/get', {}, 'p'], ['Identity/get', {}, 'i'], ...page(0)]);
       if (g !== gen) return;
-      // Jeton sans le scope calendars : la session n'annonce pas l'agenda, ou Calendar/get répond unknownMethod / forbidden.
-      if (r.find((x) => x[2] === 'a')?.[0] === 'error') return set({ status: 'off' });
+      // Agenda inaccessible (jeton sans le scope calendars, capacité absente) : 'off'. Toute autre erreur est transitoire : 'error'.
+      const a = r.find((x) => x[2] === 'a');
+      if (a?.[0] === 'error' && OFF_ERRORS.includes(String(a[1].type))) return set({ status: 'off' });
       const cals = result<{ list: Cal[]; state: string }>(r, 'a');
       let calendars = cals.list;
       calState = cals.state;
@@ -81,6 +83,7 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
           ['Calendar/set', { ...(create && { create, onSuccessSetIsDefault: '#c' }), ...(Object.keys(update).length && { update }) }, 's'],
           ['Calendar/get', { ids: null }, 'a'],
         ]);
+        if (g !== gen) return;
         ensureOk(result<SetResult>(rs, 's'));
         const again = result<{ list: Cal[]; state: string }>(rs, 'a');
         calendars = again.list;
@@ -113,9 +116,11 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
   }
 
   async function syncOnce() {
+    // Chargement en cours : on l'attend, sans en relancer un second s'il finit 'off' ou 'error' (données fraîches ou échec récent).
+    const pending = loading;
+    if (pending) await pending;
     if (state.status === 'off') return;
-    if (loading) await loading;
-    if (!eventState) return load();
+    if (!eventState) return pending ? undefined : load();
     const g = gen;
     try {
       let events = state.events;
@@ -142,7 +147,7 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
         eventState = ch.newState;
         calState = kc.newState;
         more = ch.hasMoreChanges || kc.hasMoreChanges;
-        set({ events, ...(cals && calendarsPatch(cals)) });
+        if (ids.length || ch.destroyed.length || cals) set({ events, ...(cals && calendarsPatch(cals)) }); // rien de changé : pas de rendu
       }
       if (touched && state.range) await showRange(state.range.after, state.range.before);
     } catch (e) {

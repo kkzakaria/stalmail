@@ -134,6 +134,25 @@ describe('calendarStore', () => {
     expect(s.getState().status).toBe('off');
   });
 
+  it('Calendar/get en erreur serverFail → error (transitoire, pas de reconnexion)', async () => {
+    const f = fake();
+    f.calGetError('serverFail');
+    const s = createCalendarStore(f.client);
+    await s.load();
+    expect(s.getState().status).toBe('error');
+  });
+
+  it('load et sync simultanés au démarrage : un seul Calendar/get, même si le chargement finit off', async () => {
+    for (const err of ['', 'unknownMethod']) {
+      const f = fake();
+      if (err) f.calGetError(err);
+      const s = createCalendarStore(f.client);
+      await Promise.all([s.load(), s.sync()]);
+      expect(f.calls('Calendar/get')).toHaveLength(1);
+      expect(s.getState().status).toBe(err ? 'off' : 'ready');
+    }
+  });
+
   it('HTTP 500 → error', async () => {
     const f = fake();
     f.httpError();
@@ -157,8 +176,11 @@ describe('calendarStore', () => {
     await s.load();
     await s.showRange('2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
     f.log.length = 0;
+    let renders = 0;
+    s.subscribe(() => renders++);
     await s.sync();
     expect(f.log.map((l) => l.method).sort()).toEqual(['Calendar/changes', 'CalendarEvent/changes']);
+    expect(renders).toBe(0);
   });
 
   it('sync : créés, modifiés, détruits appliqués, puis la plage est relue', async () => {
