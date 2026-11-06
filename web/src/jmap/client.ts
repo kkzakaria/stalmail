@@ -19,10 +19,14 @@ export interface JmapSession {
   accounts: JmapAccount[];
   username: string;
   contacts: boolean; // capacité Contacts sur le compte principal
+  calendars: boolean; // capacité Calendars sur le compte principal
+  vapidKey: string | null; // clé du serveur Web Push (base64url), null si le serveur n'en annonce pas
 }
 
 const MAIL = 'urn:ietf:params:jmap:mail';
 const CONTACTS = 'urn:ietf:params:jmap:contacts';
+const CALENDARS = 'urn:ietf:params:jmap:calendars';
+const VAPID = 'urn:ietf:params:jmap:webpush-vapid';
 type RawAccount = { name?: string; isPersonal?: boolean; accountCapabilities?: Record<string, unknown> };
 
 export class JmapError extends Error {
@@ -87,21 +91,24 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       accounts,
       username: s.username,
       contacts: !!(s.accounts as Record<string, RawAccount> | undefined)?.[primary]?.accountCapabilities?.[CONTACTS],
+      calendars: !!(s.accounts as Record<string, RawAccount> | undefined)?.[primary]?.accountCapabilities?.[CALENDARS],
+      vapidKey: s.capabilities?.[VAPID]?.applicationServerKey ?? null,
     };
     if (g === gen) session = loaded;
     return loaded;
   }
 
-  // contacts: true → compte principal (les contacts ne suivent pas les boîtes partagées) et capacité Contacts.
-  async function request(calls: Invocation[], opts: { contacts?: boolean } = {}): Promise<Invocation[]> {
+  // contacts / calendars: true → compte principal (ils ne suivent pas les boîtes partagées) et capacité correspondante.
+  // noAccount: true → aucun accountId injecté (PushSubscription/get|set, RFC 8620 §7.2).
+  async function request(calls: Invocation[], opts: { contacts?: boolean; calendars?: boolean; noAccount?: boolean } = {}): Promise<Invocation[]> {
     const s = session ?? (await loadSession());
-    const accountId = opts.contacts ? s.primaryAccountId : s.accountId;
+    const accountId = opts.contacts || opts.calendars ? s.primaryAccountId : s.accountId;
     const res = await authed(s.apiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', ...(opts.contacts ? [CONTACTS] : [])],
-        methodCalls: calls.map(([m, args, id]) => [m, { accountId, ...args }, id]),
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', ...(opts.contacts ? [CONTACTS] : []), ...(opts.calendars ? [CALENDARS, `${CALENDARS}:parse`] : [])],
+        methodCalls: calls.map(([m, args, id]) => [m, opts.noAccount ? args : { accountId, ...args }, id]),
       }),
     });
     if (!res.ok) throw new JmapError('http', `HTTP ${res.status}`);

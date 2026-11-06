@@ -4,7 +4,7 @@
 // la session : d'où la relecture de `storage` avant chaque refresh (ne pas la garder en mémoire).
 export const CLIENT_ID = 'stalmail-web';
 export const REFRESH_KEY = 'stalmail.refresh';
-const SCOPES = 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts';
+const SCOPES = 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts urn:ietf:params:oauth:scope:calendars';
 const RETRY_MS = 30_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 

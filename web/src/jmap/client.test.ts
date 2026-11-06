@@ -67,6 +67,38 @@ describe('comptes partagés', () => {
   });
 });
 
+describe('agenda', () => {
+  const CAL = 'urn:ietf:params:jmap:calendars';
+  const VAPID = 'urn:ietf:params:jmap:webpush-vapid';
+  const MAIL = { 'urn:ietf:params:jmap:mail': {} };
+  const WITH = {
+    ...SESSION,
+    capabilities: { [VAPID]: { applicationServerKey: 'BAbc' } },
+    accounts: {
+      acc1: { name: 'alice@a.fr', isPersonal: true, accountCapabilities: { ...MAIL, [CAL]: {} } },
+      grp: { name: 'equipe@a.fr', isPersonal: false, accountCapabilities: MAIL },
+    },
+  };
+  it('calendars et vapidKey lus dans la session ; absents : false et null', async () => {
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T']), fetch: server(() => json(WITH)).fetch });
+    expect(await c.loadSession()).toMatchObject({ calendars: true, vapidKey: 'BAbc' });
+    const d = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(SESSION)).fetch });
+    expect(await d.loadSession()).toMatchObject({ calendars: false, vapidKey: null });
+  });
+  it('calendars : compte principal et deux URN agenda même avec un compte partagé actif ; noAccount : pas d’accountId', async () => {
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(WITH) : json({ methodResponses: [] })));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T', 'T']), fetch: s.fetch });
+    await c.loadSession();
+    c.setAccount('grp');
+    await c.request([['CalendarEvent/get', {}, 'e']], { calendars: true });
+    const b = s.seen.at(-1)!.body as { using: string[]; methodCalls: Invocation[] };
+    expect(b.methodCalls[0][1]).toMatchObject({ accountId: 'acc1' });
+    expect(b.using).toEqual(expect.arrayContaining([CAL, `${CAL}:parse`]));
+    await c.request([['PushSubscription/get', {}, 'p']], { noAccount: true });
+    expect((s.seen.at(-1)!.body as { methodCalls: Invocation[] }).methodCalls[0][1]).not.toHaveProperty('accountId');
+  });
+});
+
 describe('request', () => {
   it('session sans compte mail : erreur explicite, rien en cache', async () => {
     const s = server(() => json({ ...SESSION, primaryAccounts: {} }));

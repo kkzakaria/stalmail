@@ -35,6 +35,12 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
   D=$did jq -cn "[[\"x:Account/set\",{create:{p:{\"@type\":\"User\",name:\"perf\",domainId:env.D,
       credentials:{\"0\":{\"@type\":\"Password\",secret:\"perf-e2e-password\"}}}}},\"c\"]]" | stalwart_api | jq -e ".methodResponses[0][1].created.p.id" >/dev/null'
 
+# Compte « bob » : second utilisateur local (invitations entre comptes de l'agenda).
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
+  did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
+  D=$did jq -cn "[[\"x:Account/set\",{create:{b:{\"@type\":\"User\",name:\"bob\",domainId:env.D,
+      credentials:{\"0\":{\"@type\":\"Password\",secret:\"bob-e2e-password\"}}}}},\"c\"]]" | stalwart_api | jq -e ".methodResponses[0][1].created.b.id" >/dev/null'
+
 # Compte de groupe « equipe » dont alice est membre : boîte partagée du sélecteur de comptes (plan 4c).
 bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
   did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
@@ -54,7 +60,8 @@ E2E_ALICE_PASSWORD=$(bash -c 'source ./install.sh; env_get ADMIN_EMAIL_PASSWORD'
 export E2E_BASE_URL=https://localhost E2E_INSTALL_DIR=$W E2E_ALICE_EMAIL=alice@example.test E2E_ALICE_PASSWORD
 export E2E_TOTP_EMAIL=totp@example.test E2E_TOTP_PASSWORD=totp-e2e-password E2E_TOTP_SECRET=$TOTP_SECRET
 export E2E_PERF_EMAIL=perf@example.test E2E_PERF_PASSWORD=perf-e2e-password
+export E2E_BOB_EMAIL=bob@example.test E2E_BOB_PASSWORD=bob-e2e-password
 E2E_API_URL="http://127.0.0.1:$(bash -c 'source ./install.sh; env_get STALWART_API_PORT')"
 export E2E_API_URL
 cd "$ROOT/web"
-npx playwright test
+npx playwright test "$@"

@@ -58,7 +58,7 @@ describe('login', () => {
     const q = new URLSearchParams(a.body.query);
     expect(Object.fromEntries(q)).toMatchObject({
       client_id: 'stalmail-web', redirect_uri: ORIGIN, response_type: 'code', code_challenge_method: 'S256',
-      scope: 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts',
+      scope: 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts urn:ietf:params:oauth:scope:calendars',
     });
     expect(q.get('state')).toMatch(/.+/);
     expect(tk.body).toMatchObject({ grant_type: 'authorization_code', code: 'C1', client_id: 'stalmail-web', redirect_uri: ORIGIN });
