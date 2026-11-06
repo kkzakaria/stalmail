@@ -1,0 +1,247 @@
+// Cache JMAP de l'agenda (compte principal) : agendas, évènements maîtres, identités, occurrences de la plage affichée.
+// Synchronisation par CalendarEvent/changes + Calendar/changes ; écritures suivies d'un sync (pas de mise à jour optimiste).
+import { useSyncExternalStore } from 'react';
+import { t } from '../strings';
+import { JmapError, result, type Client, type Invocation } from './client';
+import { BIRTHDAY_MARK, EVENT_PROPS, OCC_PROPS, type Cal, type CalEvent, type NewEvent, type Occurrence } from './calendar';
+
+export interface RangeState { after: string; before: string; status: 'loading' | 'ready' | 'error'; items: Occurrence[] }
+export interface CalendarState {
+  status: 'idle' | 'loading' | 'ready' | 'error' | 'off'; calendars: Cal[]; mainId: string; birthdaysId: string; events: CalEvent[];
+  identities: string[]; // mailto: en minuscules, défaut en premier
+  range: RangeState | null;
+}
+interface Changes { newState: string; created: string[]; updated: string[]; destroyed: string[]; hasMoreChanges: boolean }
+type SetResult = { created?: Record<string, { id: string }>; notCreated?: Record<string, { type: string }>; notUpdated?: Record<string, { type: string }>; notDestroyed?: Record<string, { type: string }> };
+
+const OPTS = { calendars: true };
+const initial = (): CalendarState => ({ status: 'idle', calendars: [], mainId: '', birthdaysId: '', events: [], identities: [], range: null });
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+export function createCalendarStore(client: Pick<Client, 'request' | 'session'>) {
+  let state = initial();
+  const listeners = new Set<() => void>();
+  let eventState = '';
+  let calState = '';
+  let gen = 0; // incrémenté par reset() : les réponses d'une session précédente sont ignorées
+  let rangeSeq = 0; // la réponse d'une plage remplacée entre-temps est ignorée
+  let syncing: Promise<void> | null = null;
+  let queued: Promise<void> | null = null;
+  let loading: Promise<void> | null = null;
+
+  const set = (patch: Partial<CalendarState>) => {
+    state = { ...state, ...patch };
+    listeners.forEach((l) => l());
+  };
+  const call = (calls: Invocation[]) => client.request(calls, OPTS);
+  // Stalwart tronque en silence un /get au-delà de maxObjectsInGet (500) : tout /get est borné par cette valeur.
+  const maxGet = () => client.session()?.maxObjectsInGet || 500;
+  const ensureOk = (r: SetResult) => {
+    const bad = Object.values({ ...r.notCreated, ...r.notUpdated, ...r.notDestroyed })[0];
+    if (bad) throw new JmapError(bad.type);
+  };
+  const calendarsPatch = (list: Cal[]) => ({
+    calendars: list,
+    mainId: list.find((c) => c.isDefault)?.id ?? '',
+    birthdaysId: list.find((c) => c.description === BIRTHDAY_MARK)?.id ?? '',
+  });
+
+  // Un seul chargement à la fois : les appels concurrents partagent la promesse (sinon agendas en double).
+  function load(): Promise<void> {
+    if (loading) return loading;
+    const p: Promise<void> = loadOnce().finally(() => {
+      if (loading === p) loading = null;
+    });
+    return (loading = p);
+  }
+
+  async function loadOnce(retries = 3): Promise<void> {
+    if (!client.session()?.calendars) return set({ status: 'off' });
+    const g = gen;
+    set({ status: 'loading' });
+    try {
+      const max = maxGet();
+      const page = (position: number): Invocation[] => [
+        ['CalendarEvent/query', { position, limit: max }, 'q'],
+        ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' }, properties: EVENT_PROPS }, 'e'],
+      ];
+      const r = await call([['Calendar/get', { ids: null }, 'a'], ['ParticipantIdentity/get', {}, 'p'], ['Identity/get', {}, 'i'], ...page(0)]);
+      if (g !== gen) return;
+      // Jeton sans le scope calendars : la session n'annonce pas l'agenda, ou Calendar/get répond unknownMethod / forbidden.
+      if (r.find((x) => x[2] === 'a')?.[0] === 'error') return set({ status: 'off' });
+      const cals = result<{ list: Cal[]; state: string }>(r, 'a');
+      let calendars = cals.list;
+      calState = cals.state;
+      // Agenda par défaut absent, agendas sans fuseau (agenda neuf de Stalwart) : réparés une fois, puis relus.
+      const zone = browserZone();
+      const create = calendars.some((c) => c.isDefault) ? undefined : { c: { name: t.calendar.main, timeZone: zone } };
+      const update = Object.fromEntries(calendars.filter((c) => !c.timeZone).map((c) => [c.id, { timeZone: zone }]));
+      if (create || Object.keys(update).length) {
+        const rs = await call([
+          ['Calendar/set', { ...(create && { create, onSuccessSetIsDefault: '#c' }), ...(Object.keys(update).length && { update }) }, 's'],
+          ['Calendar/get', { ids: null }, 'a'],
+        ]);
+        ensureOk(result<SetResult>(rs, 's'));
+        const again = result<{ list: Cal[]; state: string }>(rs, 'a');
+        calendars = again.list;
+        calState = again.state;
+      }
+      const seen = new Set<string>();
+      const identities = [
+        ...[...result<{ list: { calendarAddress: string; isDefault?: boolean }[] }>(r, 'p').list]
+          .sort((a, b) => Number(!!b.isDefault) - Number(!!a.isDefault)).map((p) => p.calendarAddress),
+        ...result<{ list: { email: string }[] }>(r, 'i').list.map((i) => `mailto:${i.email}`),
+      ].map((a) => a.toLowerCase()).filter((a) => !seen.has(a) && !!seen.add(a));
+      const e = result<{ list: CalEvent[]; state: string }>(r, 'e');
+      const events = [...e.list];
+      // Pages suivantes ; agenda modifié entre deux pages (positions décalées) : on recommence, 3 fois au plus.
+      const q0 = result<{ ids: string[]; queryState: string }>(r, 'q');
+      for (let n = q0.ids.length, pos = n; n === max; pos += n) {
+        const rp = await call(page(pos));
+        const q = result<{ ids: string[]; queryState: string }>(rp, 'q');
+        if (g !== gen) return;
+        if (q.queryState !== q0.queryState) return retries ? loadOnce(retries - 1) : set({ status: 'error' });
+        n = q.ids.length;
+        events.push(...result<{ list: CalEvent[] }>(rp, 'e').list);
+      }
+      if (g !== gen) return;
+      eventState = e.state;
+      set({ status: 'ready', ...calendarsPatch(calendars), events, identities });
+    } catch {
+      if (g === gen) set({ status: 'error' });
+    }
+  }
+
+  async function syncOnce() {
+    if (state.status === 'off') return;
+    if (loading) await loading;
+    if (!eventState) return load();
+    const g = gen;
+    try {
+      let events = state.events;
+      let touched = false;
+      for (let more = true; more; ) {
+        const r = await call([
+          ['CalendarEvent/changes', { sinceState: eventState, maxChanges: maxGet() }, 'h'],
+          ['Calendar/changes', { sinceState: calState }, 'k'],
+        ]);
+        const ch = result<Changes>(r, 'h');
+        const kc = result<Changes>(r, 'k');
+        const ids = [...ch.created, ...ch.updated];
+        const calsChanged = kc.created.length + kc.updated.length + kc.destroyed.length > 0;
+        const [fetched, cals] = await Promise.all([
+          ids.length ? call([['CalendarEvent/get', { ids, properties: EVENT_PROPS }, 'g']]).then((x) => result<{ list: CalEvent[] }>(x, 'g').list) : [],
+          calsChanged ? call([['Calendar/get', { ids: null }, 'a']]).then((x) => result<{ list: Cal[] }>(x, 'a').list) : null,
+        ]);
+        if (g !== gen) return;
+        if (ids.length || ch.destroyed.length) {
+          const gone = new Set([...ch.destroyed, ...ids]);
+          events = [...events.filter((e) => !gone.has(e.id)), ...fetched];
+          touched = true;
+        }
+        eventState = ch.newState;
+        calState = kc.newState;
+        more = ch.hasMoreChanges || kc.hasMoreChanges;
+        set({ events, ...(cals && calendarsPatch(cals)) });
+      }
+      if (touched && state.range) await showRange(state.range.after, state.range.before);
+    } catch (e) {
+      if (g !== gen) return;
+      if (e instanceof JmapError && e.type === 'cannotCalculateChanges') await load();
+      // Erreur transitoire : état conservé, le prochain évènement push réessaie.
+    }
+  }
+
+  // Une seule synchronisation à la fois ; les appels pendant l'une d'elles partagent une seule relance ensuite.
+  function sync(): Promise<void> {
+    if (syncing) {
+      if (!queued) {
+        const q: Promise<void> = syncing.then(() => {
+          if (queued === q) queued = null;
+          return sync();
+        });
+        queued = q;
+      }
+      return queued;
+    }
+    const p: Promise<void> = syncOnce().finally(() => {
+      if (syncing === p) syncing = null;
+    });
+    return (syncing = p);
+  }
+
+  // Occurrences de la plage affichée (répétitions dépliées par le serveur).
+  // ponytail : au-delà de maxObjectsInGet occurrences dans une plage, tronqué ; paginer si cela arrive.
+  async function showRange(after: string, before: string) {
+    if (!client.session()?.calendars || state.status === 'off') return;
+    const g = gen;
+    const seq = ++rangeSeq;
+    const same = state.range?.after === after && state.range.before === before;
+    set({ range: { after, before, status: 'loading', items: same ? state.range!.items : [] } });
+    try {
+      const r = await call([
+        ['CalendarEvent/query', { filter: { after, before }, expandRecurrences: true, timeZone: browserZone(), limit: maxGet() }, 'q'],
+        ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' }, properties: OCC_PROPS }, 'o'],
+      ]);
+      if (g !== gen || seq !== rangeSeq) return;
+      set({ range: { after, before, status: 'ready', items: result<{ list: Occurrence[] }>(r, 'o').list } });
+    } catch {
+      if (g === gen && seq === rangeSeq) set({ range: { after, before, status: 'error', items: state.range?.items ?? [] } });
+    }
+  }
+
+  async function write(args: Record<string, unknown>, send: boolean) {
+    const r = result<SetResult>(await call([['CalendarEvent/set', { ...args, sendSchedulingMessages: send }, 's']]), 's');
+    ensureOk(r);
+    await sync();
+    return r;
+  }
+
+  async function create(ev: NewEvent, calendarId = state.mainId) {
+    if (!calendarId) throw new JmapError('noCalendar');
+    const r = await write({ create: { e: { ...ev, calendarIds: { [calendarId]: true } } } }, true);
+    return r.created!.e.id;
+  }
+
+  // Patch JMAP : propriétés entières ou chemins (participants/<id>/participationStatus).
+  async function update(id: string, patch: Record<string, unknown>, opts: { send?: boolean } = {}) {
+    await write({ update: { [id]: patch } }, opts.send ?? true);
+  }
+
+  async function destroy(id: string) {
+    await write({ destroy: [id] }, true);
+  }
+
+  // Évènements de cet uid sur le serveur (avant de répondre à une invitation : le magasin peut être en retard).
+  async function lookupUid(uid: string): Promise<CalEvent[]> {
+    const r = await call([
+      ['CalendarEvent/query', { filter: { uid } }, 'q'],
+      ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' }, properties: EVENT_PROPS }, 'e'],
+    ]);
+    return result<{ list: CalEvent[] }>(r, 'e').list;
+  }
+
+  function reset() {
+    gen++;
+    rangeSeq++;
+    eventState = '';
+    calState = '';
+    syncing = null;
+    queued = null;
+    loading = null;
+    state = initial();
+    listeners.forEach((l) => l());
+  }
+
+  return {
+    getState: () => state,
+    subscribe: (l: () => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    load, sync, showRange, create, update, destroy, lookupUid, reset,
+  };
+}
+
+export type CalendarStore = ReturnType<typeof createCalendarStore>;
+export const useCalendar = (s: CalendarStore) => useSyncExternalStore(s.subscribe, s.getState);

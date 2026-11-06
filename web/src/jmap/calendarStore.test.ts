@@ -1,0 +1,249 @@
+import { describe, expect, it } from 'vitest';
+import { JmapError, type Invocation } from './client';
+import type { Cal, CalEvent } from './calendar';
+import { createCalendarStore } from './calendarStore';
+
+type Args = Record<string, any>;
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const cal = (id: string, o: Partial<Cal> = {}): Cal => ({ id, name: id, description: null, color: null, isVisible: true, isDefault: false, timeZone: 'Europe/Paris', sortOrder: 0, ...o });
+const ev = (id: string): CalEvent => ({ id, uid: `u-${id}`, calendarIds: { k1: true }, title: id, start: '2026-11-06T10:00:00', duration: 'PT1H', timeZone: 'Europe/Paris' });
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+// Faux serveur : évènements en mémoire, états incrémentés à chaque changement annoncé par setChanges.
+function fake(opts: { calendars?: Cal[]; enabled?: boolean } = {}) {
+  const db = new Map<string, CalEvent>();
+  const log: { method: string; args: Args; calendars?: boolean }[] = [];
+  let calendars = opts.calendars ?? [cal('k1', { isDefault: true })];
+  let version = 1;
+  let changes: { created: string[]; updated: string[]; destroyed: string[] } = { created: [], updated: [], destroyed: [] };
+  let calChanges: string[] = [];
+  let cannot = false;
+  let calGetError = '';
+  let httpError = false;
+  let queried: string[] = [];
+  let n = 0;
+  const handle = (method: string, a: Args, id: string): Invocation => {
+    switch (method) {
+      case 'Calendar/get':
+        if (calGetError) return ['error', { type: calGetError }, id];
+        return [method, { list: calendars, state: `C${version}` }, id];
+      case 'Calendar/set': {
+        const created: Record<string, { id: string }> = {};
+        for (const [k, v] of Object.entries<Args>(a.create ?? {})) {
+          calendars = calendars.map((c) => ({ ...c, isDefault: a.onSuccessSetIsDefault ? false : c.isDefault }));
+          calendars.push(cal('nk', { ...v, isDefault: a.onSuccessSetIsDefault === `#${k}` }));
+          created[k] = { id: 'nk' };
+        }
+        for (const [cid, p] of Object.entries<Args>(a.update ?? {})) calendars = calendars.map((c) => (c.id === cid ? { ...c, ...p } : c));
+        return [method, { created, updated: a.update }, id];
+      }
+      case 'ParticipantIdentity/get': return [method, { list: [{ id: 'p0', calendarAddress: 'mailto:Alice@a.fr', isDefault: true }] }, id];
+      case 'Identity/get': return [method, { list: [{ id: 'i0', email: 'alice@a.fr' }, { id: 'i1', email: 'postmaster@a.fr' }] }, id];
+      case 'CalendarEvent/query': {
+        const all = [...db.keys()];
+        queried = a.filter?.uid ? all.filter((k) => db.get(k)!.uid === a.filter.uid) : all.slice(a.position ?? 0, (a.position ?? 0) + (a.limit ?? all.length));
+        return [method, { ids: queried, position: a.position ?? 0, queryState: `Q${db.size}` }, id];
+      }
+      case 'CalendarEvent/get': {
+        const ids: string[] = a['#ids'] ? queried : a.ids;
+        if (ids.length > 500) return ['error', { type: 'requestTooLarge' }, id];
+        return [method, { list: ids.flatMap((i) => db.get(i) ?? []), state: `E${version}` }, id];
+      }
+      case 'CalendarEvent/changes':
+        if (cannot) return ['error', { type: 'cannotCalculateChanges' }, id];
+        return [method, { newState: `E${version}`, hasMoreChanges: false, ...changes }, id];
+      case 'Calendar/changes':
+        return [method, { newState: `C${version}`, hasMoreChanges: false, created: [], updated: calChanges, destroyed: [] }, id];
+      case 'CalendarEvent/set': {
+        const created: Record<string, { id: string }> = {};
+        for (const [k, v] of Object.entries<Args>(a.create ?? {})) { const cid = `n${++n}`; db.set(cid, { ...v, id: cid } as CalEvent); created[k] = { id: cid }; }
+        if (a.update?.bad) return [method, { notUpdated: { bad: { type: 'invalidPatch' } } }, id];
+        return [method, { created }, id];
+      }
+    }
+    throw new Error(method);
+  };
+  const client = {
+    session: () => ({ calendars: opts.enabled ?? true, maxObjectsInGet: 500 }) as any,
+    request: async (calls: Invocation[], o?: { calendars?: boolean }) => {
+      if (httpError) throw new JmapError('http', 'HTTP 500');
+      calls.forEach(([m, a]) => log.push({ method: m, args: a, calendars: o?.calendars }));
+      return calls.map(([m, a, id]) => handle(m, a, id));
+    },
+  };
+  return {
+    client, log, db,
+    calls: (m: string) => log.filter((l) => l.method === m),
+    setChanges: (c: Partial<typeof changes>, cals: string[] = []) => { version++; changes = { created: [], updated: [], destroyed: [], ...c }; calChanges = cals; },
+    cannot: () => { cannot = true; },
+    calGetError: (t: string) => { calGetError = t; },
+    httpError: () => { httpError = true; },
+  };
+}
+
+describe('calendarStore', () => {
+  it('load : agendas, agenda principal, évènements et identités', async () => {
+    const f = fake();
+    f.db.set('e1', ev('e1'));
+    const s = createCalendarStore(f.client);
+    await s.load();
+    expect(s.getState()).toMatchObject({ status: 'ready', mainId: 'k1', birthdaysId: '', events: [{ id: 'e1' }] });
+    expect(s.getState().identities).toEqual(['mailto:alice@a.fr', 'mailto:postmaster@a.fr']);
+    expect(f.log.every((l) => l.calendars)).toBe(true);
+    expect(f.calls('Calendar/set')).toHaveLength(0);
+  });
+
+  it('load : agenda sans fuseau → fuseau du navigateur', async () => {
+    const f = fake({ calendars: [cal('k1', { isDefault: true, timeZone: null })] });
+    const s = createCalendarStore(f.client);
+    await s.load();
+    expect(f.calls('Calendar/set')[0].args.update).toEqual({ k1: { timeZone: TZ } });
+    expect(s.getState().calendars[0].timeZone).toBe(TZ);
+  });
+
+  it('load : aucun agenda par défaut → création, désigné par onSuccessSetIsDefault', async () => {
+    const f = fake({ calendars: [] });
+    const s = createCalendarStore(f.client);
+    await s.load();
+    const set = f.calls('Calendar/set')[0].args;
+    expect(set.create).toEqual({ c: { name: 'Agenda', timeZone: TZ } });
+    expect(set.onSuccessSetIsDefault).toBe('#c');
+    expect(s.getState()).toMatchObject({ status: 'ready', mainId: 'nk' });
+  });
+
+  it('load : agenda des anniversaires reconnu à sa description', async () => {
+    const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: 'stalmail:birthdays' })] });
+    const s = createCalendarStore(f.client);
+    await s.load();
+    expect(s.getState().birthdaysId).toBe('k2');
+  });
+
+  it('session sans agenda → off, sans aucun appel', async () => {
+    const f = fake({ enabled: false });
+    const s = createCalendarStore(f.client);
+    await s.load();
+    expect(s.getState().status).toBe('off');
+    expect(f.log).toHaveLength(0);
+  });
+
+  it.each(['forbidden', 'unknownMethod'])('Calendar/get en erreur %s → off', async (type) => {
+    const f = fake();
+    f.calGetError(type);
+    const s = createCalendarStore(f.client);
+    await s.load();
+    expect(s.getState().status).toBe('off');
+  });
+
+  it('HTTP 500 → error', async () => {
+    const f = fake();
+    f.httpError();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    expect(s.getState().status).toBe('error');
+  });
+
+  it('load : 520 évènements en 2 pages', async () => {
+    const f = fake();
+    for (let i = 0; i < 520; i++) f.db.set(`e${i}`, ev(`e${i}`));
+    const s = createCalendarStore(f.client);
+    await s.load();
+    expect(s.getState().events).toHaveLength(520);
+    expect(f.calls('CalendarEvent/query').map((l) => l.args.position)).toEqual([0, 500]);
+  });
+
+  it('sync sans changement : aucun query, /get ni Calendar/get', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    await s.showRange('2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
+    f.log.length = 0;
+    await s.sync();
+    expect(f.log.map((l) => l.method).sort()).toEqual(['Calendar/changes', 'CalendarEvent/changes']);
+  });
+
+  it('sync : créés, modifiés, détruits appliqués, puis la plage est relue', async () => {
+    const f = fake();
+    f.db.set('e1', ev('e1'));
+    f.db.set('e2', ev('e2'));
+    const s = createCalendarStore(f.client);
+    await s.load();
+    await s.showRange('2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
+    f.db.set('e3', ev('e3'));
+    f.db.set('e1', { ...ev('e1'), title: 'neuf' });
+    f.db.delete('e2');
+    f.setChanges({ created: ['e3'], updated: ['e1'], destroyed: ['e2'] }, ['k1']);
+    f.log.length = 0;
+    await s.sync();
+    expect(s.getState().events.map((e) => [e.id, e.title]).sort()).toEqual([['e1', 'neuf'], ['e3', 'e3']]);
+    expect(f.calls('Calendar/get')).toHaveLength(1);
+    expect(f.calls('CalendarEvent/query')[0].args).toMatchObject({ filter: { after: '2026-11-01T00:00:00Z' }, expandRecurrences: true });
+  });
+
+  it('sync : cannotCalculateChanges → rechargement', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    f.cannot();
+    f.db.set('e9', ev('e9'));
+    await s.sync();
+    expect(s.getState().events.map((e) => e.id)).toEqual(['e9']);
+  });
+
+  it('showRange : expandRecurrences, after, before, fuseau du navigateur', async () => {
+    const f = fake();
+    f.db.set('e1', ev('e1'));
+    const s = createCalendarStore(f.client);
+    await s.load();
+    await s.showRange('2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
+    expect(f.calls('CalendarEvent/query').at(-1)!.args).toMatchObject({ filter: { after: '2026-11-01T00:00:00Z', before: '2026-12-01T00:00:00Z' }, expandRecurrences: true, timeZone: TZ, limit: 500 });
+    expect(f.calls('CalendarEvent/get').at(-1)!.args.properties).toContain('baseEventId');
+    expect(s.getState().range).toMatchObject({ status: 'ready', items: [{ id: 'e1' }] });
+  });
+
+  it('deux showRange : seule la seconde reste', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    const base = f.client.request;
+    // La première plage répond après la seconde.
+    f.client.request = async (c, o) => ((c[0][1] as Args).filter?.after === '2026-10-01T00:00:00Z' && (await tick()), base(c, o));
+    const a = s.showRange('2026-10-01T00:00:00Z', '2026-11-01T00:00:00Z');
+    const b = s.showRange('2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
+    await Promise.all([a, b]);
+    await tick();
+    expect(s.getState().range).toMatchObject({ after: '2026-11-01T00:00:00Z', status: 'ready' });
+  });
+
+  it('create : sendSchedulingMessages et agenda principal', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    const { id: _, calendarIds: __, ...body } = ev('x');
+    const id = await s.create(body);
+    const set = f.calls('CalendarEvent/set')[0].args;
+    expect(set.sendSchedulingMessages).toBe(true);
+    expect(Object.values<Args>(set.create)[0].calendarIds).toEqual({ k1: true });
+    expect(id).toBe('n1');
+  });
+
+  it('update : send false transmis ; refus → JmapError', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    await s.update('e1', { alerts: null }, { send: false });
+    expect(f.calls('CalendarEvent/set')[0].args).toMatchObject({ update: { e1: { alerts: null } }, sendSchedulingMessages: false });
+    await expect(s.update('bad', {})).rejects.toMatchObject({ type: 'invalidPatch' });
+    expect(f.calls('CalendarEvent/set')[1].args.sendSchedulingMessages).toBe(true);
+  });
+
+  it('lookupUid : filtre uid sur le serveur, maîtres absents du magasin compris', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    f.db.set('e7', { ...ev('e7'), uid: 'abc' });
+    const found = await s.lookupUid('abc');
+    expect(f.calls('CalendarEvent/query').at(-1)!.args.filter).toEqual({ uid: 'abc' });
+    expect(found.map((e) => e.id)).toEqual(['e7']);
+    expect(s.getState().events).toHaveLength(0);
+  });
+});

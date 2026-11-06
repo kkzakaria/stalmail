@@ -629,6 +629,9 @@ export const t = {
     importFailed: 'L’import s’est arrêté sur une erreur. Ce qui a déjà été enregistré reste dans le carnet ; réimportez le fichier pour reprendre.',
   },
   calendar: {
+    main: 'Agenda',
+    relogin: 'L’agenda est arrivé : reconnectez-vous une fois pour l’activer.',
+    reloginAction: 'Se reconnecter',
     untitled: '(Sans titre)',
     errNoIdentity: 'Votre adresse d’agenda n’est pas encore chargée : impossible de modifier les invités. Réessayez dans un instant.',
   },

@@ -31,10 +31,15 @@ export function createSseParser(onEvent: (e: SseEvent) => void) {
   };
 }
 
+// Rappel d'agenda (Stalwart : `event: calendarAlert`, même objet qu'en Web Push).
+export interface CalendarAlert { calendarEventId: string; uid: string; recurrenceId: string | null; alertId: string }
+
 export interface PushDeps {
+  types: string; // Email,Mailbox,ContactCard, plus Calendar,CalendarEvent,CalendarAlert si le compte a l'agenda
   url: () => string;
   authed: (url: string, init?: RequestInit) => Promise<Response>;
   onChange: () => void;
+  onCalendarAlert?: (a: CalendarAlert) => void;
   sleep?: (ms: number) => Promise<void>;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -65,7 +70,7 @@ export function startPush(deps: PushDeps) {
       let silence = 2 * DEFAULT_PING_MS;
       const ctl = controller;
       try {
-        const url = deps.url().replace('{types}', 'Email,Mailbox,ContactCard').replace('{closeafter}', 'no').replace('{ping}', '30');
+        const url = deps.url().replace('{types}', deps.types).replace('{closeafter}', 'no').replace('{ping}', '30');
         if (!url) throw new Error('push: URL de session absente'); // pas de requête : backoff
         arm(silence); // armé avant authed : une connexion à moitié ouverte est aussi coupée
         const res = await deps.authed(url, { headers: { Accept: 'text/event-stream' }, signal: ctl.signal });
@@ -87,6 +92,16 @@ export function startPush(deps: PushDeps) {
           } else if (e.event === 'state') {
             arm(silence); // le contenu n'est pas lu : « quelque chose a changé » suffit
             deps.onChange();
+          } else if (e.event === 'calendarAlert') {
+            arm(silence);
+            let a: CalendarAlert;
+            try {
+              const d = JSON.parse(e.data);
+              a = { calendarEventId: d.calendarEventId, uid: d.uid, recurrenceId: d.recurrenceId ?? null, alertId: d.alertId };
+            } catch {
+              return; // rappel illisible : ignoré
+            }
+            deps.onCalendarAlert?.(a);
           }
         });
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();

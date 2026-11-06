@@ -4,6 +4,7 @@ import { JmapError, result, type Client, type JmapAccount } from '../jmap/client
 import { emailInit, type ComposeInit } from '../jmap/compose';
 import { rolesOf, type Action, type ListItem, type ListParams, type View } from '../jmap/mail';
 import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
+import { useCalendar, type CalendarStore } from '../jmap/calendarStore';
 import { useContacts, type ContactStore } from '../jmap/contactStore';
 import { startPush } from '../jmap/push';
 import { suggest } from '../jmap/suggest';
@@ -36,16 +37,18 @@ import { useShortcuts } from './useShortcuts';
 import { useToast } from './useToast';
 
 const SHARED_POLL_MS = 60_000;
+const RELOGIN_KEY = 'stalmail.calendarRelogin';
 const ARRIVAL_WINDOW_MS = 6_000; // durée d'un toast à action
 
 const viewOf = (r: Route): View | null =>
   r.name === 'folder' ? { kind: 'folder', folder: r.folder } : r.name === 'label' ? { kind: 'label', id: r.id } : r.name === 'search' ? { kind: 'search', q: r.q } : null;
 const threadOf = (r: Route) => (r.name === 'folder' || r.name === 'label' || r.name === 'search' ? r.threadId : undefined);
 
-export function MailApp({ client, store, contacts, onLogout }: { client: Client; store: Store; contacts: ContactStore; onLogout: () => void }) {
+export function MailApp({ client, store, contacts, calendar, onLogout }: { client: Client; store: Store; contacts: ContactStore; calendar: CalendarStore; onLogout: () => void }) {
   const route = useRoute();
   const s = useStore(store);
   const cs = useContacts(contacts); // carnet indisponible : listes vides, la rédaction fonctionne quand même
+  const calStatus = useCalendar(calendar).status;
   const touch = useMedia('(hover: none) and (pointer: coarse)');
   const [theme, setTheme] = useState<Theme>(getTheme);
   const [navOpen, setNavOpen] = useState(false);
@@ -125,7 +128,12 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
       void contacts.load(); // un échec n'affecte pas le courrier (état 'error')
-      push = startPush({ url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed, onChange: () => { void store.sync(); void contacts.sync(); } });
+      void calendar.load(); // idem ; sans le scope calendars : état 'off'
+      const types = `Email,Mailbox,ContactCard${client.session()!.calendars ? ',Calendar,CalendarEvent,CalendarAlert' : ''}`;
+      push = startPush({
+        types, url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed,
+        onChange: () => { void store.sync(); void contacts.sync(); void calendar.sync(); },
+      });
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
       // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
       const s = client.session()!;
@@ -142,7 +150,7 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
       clearInterval(poll);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [store, contacts, client, boot]);
+  }, [store, contacts, calendar, client, boot]);
 
   // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
   // Arrivées rapprochées (moins de 6 s) : le toast affiche leur total, pas seulement la dernière.
@@ -242,6 +250,7 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
     rememberAccount(a.id);
     store.reset();
     contacts.reset();
+    calendar.reset();
     identityLoad.current = null;
     setIdentity(null);
     setCanSend(true);
@@ -249,6 +258,13 @@ export function MailApp({ client, store, contacts, onLogout }: { client: Client;
     setBoot((b) => b + 1);
     show(t.accounts.active(a.name));
   };
+
+  // Session ouverte avant l'agenda (jeton sans le scope calendars) : une reconnexion l'active ; proposée une fois par appareil.
+  useEffect(() => {
+    if (calStatus !== 'off' || localStorage.getItem(RELOGIN_KEY)) return;
+    localStorage.setItem(RELOGIN_KEY, '1');
+    show(t.calendar.relogin, { label: t.calendar.reloginAction, run: onLogout }, 15_000);
+  }, [calStatus, show, onLogout]);
 
   // Boîte partagée sans réception (partage d'une seule boîte) : on ouvre la première boîte disponible.
   const noInbox = s.status === 'ready' && !rolesOf(s.mailboxes).inbox;
