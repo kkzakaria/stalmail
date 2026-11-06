@@ -56,6 +56,7 @@ export interface EventForm { title: string; allDay: boolean; date: string; endDa
 // Heure locale « AAAA-MM-JJTHH:MM:SS » ↔ millisecondes, comptées comme en UTC (aucun changement d'heure).
 const wallMs = (local: string) => Date.parse(`${local.slice(0, 19)}Z`);
 const wall = (ms: number) => new Date(ms).toISOString().slice(0, 19);
+const DAY = 86_400_000;
 const pad = (n: number) => String(n).padStart(2, '0');
 
 export function newForm(day: string, now: Date): EventForm {
@@ -78,8 +79,15 @@ const bare = (address?: string) => (address ?? '').replace(/^mailto:/i, '');
 // Heures lues dans le fuseau de l'évènement (start est déjà une heure locale de ce fuseau).
 export function fromEvent(ev: CalEvent): EventForm {
   const allDay = !!ev.showWithoutTime;
-  const mins = durationMinutes(ev.duration ?? (allDay ? 'P1D' : 'PT0S'));
-  const end = wall(wallMs(ev.start) + (allDay ? Math.max(mins, 1440) - 1440 : mins) * 60_000);
+  let end: string;
+  if (allDay) end = wall(wallMs(ev.start) + (Math.max(durationMinutes(ev.duration ?? 'P1D'), 1440) - 1440) * 60_000);
+  else {
+    // RFC 8984 : jours nominaux (heure murale), puis heures et minutes exactes ; sans fuseau (flottant), tout est mural.
+    const tz = ev.timeZone || 'UTC';
+    const { days, mins } = parseDuration(ev.duration ?? 'PT0S');
+    const at = zonedMs(wall(wallMs(ev.start) + days * DAY), tz) + mins * 60_000;
+    end = wall(at + tzOffset(at, tz));
+  }
   const invitees = Object.values(ev.participants ?? {})
     .filter((p) => !p.roles?.owner && p.calendarAddress && p.calendarAddress.toLowerCase() !== ev.organizerCalendarAddress?.toLowerCase())
     .map((p) => (p.name ? { name: p.name, email: bare(p.calendarAddress) } : { email: bare(p.calendarAddress) }));
@@ -96,13 +104,19 @@ export function toEvent(f: EventForm, ctx: { timeZone: string; me: string | null
   const { existing, me } = ctx;
   const ev: NewEvent = { uid: existing?.uid ?? `urn:uuid:${crypto.randomUUID()}`, title: f.title, description: f.description, start: '' };
   if (f.allDay) {
-    const days = Math.max(1, Math.round((wallMs(`${f.endDate}T00:00:00`) - wallMs(`${f.date}T00:00:00`)) / 86_400_000) + 1);
+    const days = Math.max(1, Math.round((wallMs(`${f.endDate}T00:00:00`) - wallMs(`${f.date}T00:00:00`)) / DAY) + 1);
     Object.assign(ev, { showWithoutTime: true, start: `${f.date}T00:00:00`, duration: `P${days}D` });
     if (existing?.timeZone) ev.timeZone = null;
   } else {
     const start = `${f.date}T${f.startTime}:00`;
-    const mins = Math.max(0, (wallMs(`${f.endDate}T${f.endTime}:00`) - wallMs(start)) / 60_000);
-    Object.assign(ev, { showWithoutTime: false, start, duration: isoDuration(mins), timeZone: existing?.timeZone ?? ctx.timeZone });
+    const timeZone = existing?.timeZone ?? ctx.timeZone;
+    // Durée nominale : jours du calendrier (la fin garde son heure murale), puis le reste en temps exact dans le fuseau
+    // (une soirée qui traverse le changement d'heure dure 1 h de plus ou de moins que l'écart des heures murales).
+    const days = Math.max(0, (wallMs(`${f.endDate}T00:00:00`) - wallMs(`${f.date}T00:00:00`)) / DAY - (f.endTime < f.startTime ? 1 : 0));
+    const mid = wall(wallMs(start) + days * DAY);
+    const mins = Math.max(0, Math.round((zonedMs(`${f.endDate}T${f.endTime}:00`, timeZone) - zonedMs(mid, timeZone)) / 60_000));
+    const duration = days ? `P${days}D${mins ? isoDuration(mins).slice(1) : ''}` : isoDuration(mins);
+    Object.assign(ev, { showWithoutTime: false, start, duration, timeZone });
   }
   const loc = f.location.trim();
   const locKey = Object.keys(existing?.locations ?? {})[0] ?? 'l';
@@ -111,9 +125,17 @@ export function toEvent(f: EventForm, ctx: { timeZone: string; me: string | null
   ev.recurrenceRule = f.repeat === 'custom' ? existing?.recurrenceRule ?? null : f.repeat === 'none' ? null : { '@type': 'RecurrenceRule', frequency: f.repeat };
   ev.alerts = reminderAlerts(f.reminder, existing?.alerts) ?? null;
   ev.useDefaultAlerts = false; // un seul rappel : celui du formulaire
-  const participants = me ? participantsFor(parseRecipients(f.invitees).valid.map((a) => a.email), me, existing?.participants) : null;
-  if (participants) Object.assign(ev, { participants, organizerCalendarAddress: me });
-  else if (existing?.participants || existing?.organizerCalendarAddress) Object.assign(ev, { participants: null, organizerCalendarAddress: null });
+  const emails = parseRecipients(f.invitees).valid.map((a) => a.email);
+  if (me) {
+    const participants = participantsFor(emails, me, existing?.participants);
+    if (participants) Object.assign(ev, { participants, organizerCalendarAddress: me });
+    else if (existing?.participants || existing?.organizerCalendarAddress) Object.assign(ev, { participants: null, organizerCalendarAddress: null });
+  } else {
+    // Identité d'agenda inconnue : ne jamais écrire les participants (un null partirait en annulation chez chaque invité).
+    const same = (a: string[], b: string[]) => a.map((x) => x.toLowerCase()).sort().join() === b.map((x) => x.toLowerCase()).sort().join();
+    const before = existing ? parseRecipients(fromEvent(existing).invitees).valid.map((a) => a.email) : [];
+    if (!same(emails, before)) throw new Error(t.calendar.errNoIdentity);
+  }
   return ev;
 }
 
@@ -148,14 +170,18 @@ export function myStatus(ev: CalEvent, identities: string[]): PartStat | null {
 }
 
 // Durée ISO 8601 (semaines, jours, heures, minutes, secondes ; signe permis pour les décalages de rappel).
-export const durationMinutes = (iso: string): number => {
+function parseDuration(iso: string): { neg: boolean; days: number; mins: number } {
   const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(iso);
-  if (!m) return 0;
+  if (!m) return { neg: false, days: 0, mins: 0 };
   const [w, d, h, min, s] = m.slice(2).map((x) => Number(x ?? 0));
-  const total = (w * 7 + d) * 1440 + h * 60 + min + Math.floor(s / 60);
-  return m[1] === '-' ? -total : total;
+  return { neg: m[1] === '-', days: w * 7 + d, mins: h * 60 + min + Math.floor(s / 60) };
+}
+export const durationMinutes = (iso: string): number => {
+  const { neg, days, mins } = parseDuration(iso);
+  const total = days * 1440 + mins;
+  return neg ? -total : total;
 };
-// Heures seulement (jamais de jours) : durée exacte, juste même à travers un changement d'heure.
+// Partie horaire seule (exacte en RFC 8984) ; toEvent la préfixe des jours nominaux.
 export const isoDuration = (minutes: number): string => {
   const h = Math.floor(minutes / 60), m = minutes % 60;
   return minutes ? `PT${h ? `${h}H` : ''}${m ? `${m}M` : ''}` : 'PT0S';
@@ -168,11 +194,17 @@ function tzOffset(ms: number, timeZone: string): number {
   return Date.UTC(v('year'), v('month') - 1, v('day'), v('hour'), v('minute'), v('second')) - Math.floor(ms / 1000) * 1000;
 }
 
-// Deux passes : le décalage pris à l'instant approché peut changer de part et d'autre d'un changement d'heure.
-export function zonedToUtc(local: string, timeZone: string): string {
+// RFC 5545 §3.3.5 : heure ambiguë (retour à l'heure d'hiver) → première occurrence ; heure inexistante (passage à l'heure
+// d'été) → avancée de la durée du saut, soit l'heure murale lue avec le décalage d'avant le changement.
+// ponytail: décalages pris à ±1 jour, faux si deux changements d'heure tombent à moins d'un jour l'un de l'autre.
+function zonedMs(local: string, timeZone: string): number {
   const guess = wallMs(local);
-  const first = guess - tzOffset(guess, timeZone);
-  return `${new Date(guess - tzOffset(first, timeZone)).toISOString().slice(0, 19)}Z`;
+  const before = guess - tzOffset(guess - DAY, timeZone), after = guess - tzOffset(guess + DAY, timeZone);
+  const valid = [before, after].filter((ms) => ms + tzOffset(ms, timeZone) === guess);
+  return valid.length ? Math.min(...valid) : before;
+}
+export function zonedToUtc(local: string, timeZone: string): string {
+  return `${new Date(zonedMs(local, timeZone)).toISOString().slice(0, 19)}Z`;
 }
 
 export function alertText(title: string | undefined, at: { utc: string; timeZone?: string | null } | { day: string }): { title: string; body: string } {

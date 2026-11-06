@@ -630,5 +630,6 @@ export const t = {
   },
   calendar: {
     untitled: '(Sans titre)',
+    errNoIdentity: 'Votre adresse d’agenda n’est pas encore chargée : impossible de modifier les invités. Réessayez dans un instant.',
   },
 } as const;

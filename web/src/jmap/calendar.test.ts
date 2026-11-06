@@ -1,5 +1,5 @@
 process.env.TZ = 'Europe/Paris';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { t } from '../strings';
 import {
   alertText, defaultReminder, durationMinutes, EVENT_PROPS, fromEvent, isoDuration, myParticipantId, myStatus, newForm, OCC_PROPS,
@@ -64,6 +64,46 @@ describe('toEvent', () => {
     expect(e.participants).toBeNull();
     expect(e.organizerCalendarAddress).toBeNull();
   });
+});
+
+// Fin calculée comme le serveur (RFC 8984) : jours nominaux en heure murale, puis partie horaire exacte.
+const serverEnd = (e: NewEvent) => {
+  const days = /P(\d+)D/.exec(e.duration!)?.[1] ?? '0';
+  const d = new Date(`${e.start}Z`); d.setUTCDate(d.getUTCDate() + Number(days));
+  return new Date(Date.parse(zonedToUtc(d.toISOString().slice(0, 19), e.timeZone!)) + (durationMinutes(e.duration!) - Number(days) * 1440) * 60_000).toISOString().replace('.000', '');
+};
+
+describe('toEvent à travers un changement d\'heure (Europe/Paris)', () => {
+  it.each([
+    ['vendredi → lundi, heure d\'hiver', '2026-10-23', '09:00', '2026-10-26', '09:00', 'P3D', '2026-10-26T08:00:00Z'],
+    ['soirée qui traverse 3 h le 25 octobre', '2026-10-24', '22:00', '2026-10-25', '04:00', 'PT7H', '2026-10-25T03:00:00Z'],
+    ['vendredi → lundi, heure d\'été', '2027-03-26', '09:00', '2027-03-29', '10:30', 'P3DT1H30M', '2027-03-29T08:30:00Z'],
+    ['soirée qui traverse 2 h le 28 mars', '2027-03-27', '22:00', '2027-03-28', '04:00', 'PT5H', '2027-03-28T02:00:00Z'],
+  ])('%s', (_, date, startTime, endDate, endTime, duration, utcEnd) => {
+    const f = form({ date, startTime, endDate, endTime });
+    const e = toEvent(f, ctx);
+    expect(e.duration).toBe(duration);
+    expect(serverEnd(e)).toBe(utcEnd);
+    expect(fromEvent(saved(e))).toEqual(f);
+  });
+  it('durée exacte en heures venue d\'un autre client : fin murale juste', () =>
+    expect(fromEvent(saved({ uid: 'u', start: '2026-10-23T09:00:00', duration: 'PT72H', timeZone: 'Europe/Paris' }))).toMatchObject({ endDate: '2026-10-26', endTime: '08:00' }));
+});
+
+describe('toEvent sans identité d\'agenda (me null)', () => {
+  const existing = saved(toEvent(form({ invitees: 'bob@b.fr' }), ctx));
+  it('évènement existant : participants et organisateur jamais écrits', () => {
+    const e = toEvent(form({ title: 'Autre', invitees: 'bob@b.fr' }), { ...ctx, me: null, existing });
+    expect(e).not.toHaveProperty('participants');
+    expect(e).not.toHaveProperty('organizerCalendarAddress');
+    expect(e.title).toBe('Autre');
+  });
+  it('invités ajoutés ou retirés, ou nouvel évènement avec invités : erreur', () => {
+    expect(() => toEvent(form({ invitees: 'bob@b.fr' }), { ...ctx, me: null })).toThrow(t.calendar.errNoIdentity);
+    expect(() => toEvent(form({ invitees: '' }), { ...ctx, me: null, existing })).toThrow(t.calendar.errNoIdentity);
+    expect(() => toEvent(form({ invitees: 'bob@b.fr, c@c.fr' }), { ...ctx, me: null, existing })).toThrow(t.calendar.errNoIdentity);
+  });
+  it('nouvel évènement sans invités : accepté', () => expect(toEvent(form(), { ...ctx, me: null })).not.toHaveProperty('participants'));
 });
 
 describe('fromEvent ∘ toEvent', () => {
@@ -156,6 +196,22 @@ describe('zonedToUtc', () => {
   it('passage à l\'heure d\'hiver à Paris : 10 h reste 10 h', () => {
     expect(zonedToUtc('2026-10-24T10:00:00', 'Europe/Paris')).toBe('2026-10-24T08:00:00Z');
     expect(zonedToUtc('2026-10-26T10:00:00', 'Europe/Paris')).toBe('2026-10-26T09:00:00Z');
+  });
+});
+
+describe.each(['Europe/Paris', 'America/New_York'])('zonedToUtc aux changements d\'heure (RFC 5545), navigateur %s', (tz) => {
+  const prev = process.env.TZ;
+  beforeAll(() => { process.env.TZ = tz; });
+  afterAll(() => { process.env.TZ = prev; });
+  it.each([
+    ['inexistante, New York', '2027-03-14T02:30:00', 'America/New_York', '2027-03-14T07:30:00Z'],
+    ['inexistante, Paris', '2027-03-28T02:30:00', 'Europe/Paris', '2027-03-28T01:30:00Z'],
+    ['ambiguë, New York', '2026-11-01T01:30:00', 'America/New_York', '2026-11-01T05:30:00Z'],
+    ['ambiguë, Paris', '2026-10-25T02:30:00', 'Europe/Paris', '2026-10-25T00:30:00Z'],
+    ['ordinaire, Paris', '2026-10-25T04:00:00', 'Europe/Paris', '2026-10-25T03:00:00Z'],
+  ])('%s', (_, local, zone, utc) => {
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(tz);
+    expect(zonedToUtc(local, zone)).toBe(utc);
   });
 });
 
