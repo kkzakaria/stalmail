@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { env, expectInbox, jmap, signIn } from './helpers';
+import { env, expectInbox, jmap, row, signIn } from './helpers';
 
 // Fuseau du navigateur fixé : « aujourd'hui » et les heures de la grille sont ceux de Paris.
 test.use({ timezoneId: 'Europe/Paris' });
@@ -282,6 +282,94 @@ test('invitation d’un autre organisateur : rappel seul, retrait d’une réuni
     expect(await bobMails()).toBe(before);
   } finally {
     await jmap([['CalendarEvent/set', { destroy: [bobId] }, 'd']], bob);
+  }
+});
+
+test('invitation entre deux comptes locaux : répondre depuis le message, rappel, annulation', async ({ page, browser }) => {
+  test.setTimeout(240_000);
+  const title = `Réunion ${crypto.randomUUID().slice(0, 8)}`;
+  const bob = { email: env('E2E_BOB_EMAIL'), password: env('E2E_BOB_PASSWORD') };
+  // Demain : Stalwart n'envoie aucune invitation pour un évènement déjà passé.
+  const day = new Date(Date.parse(`${todayIn()}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const bySubject = async (as?: typeof bob) => (await jmap([
+    ['Email/query', { filter: { subject: title } }, 'q'],
+    ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['subject'] }, 'g'],
+  ], as))[1][1].list.map((m: { subject: string }) => m.subject) as string[];
+  const bobCopy = async () => (await jmap([['CalendarEvent/query', { filter: { uid } }, 'q'], ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' } }, 'g']], bob))[1][1].list as Record<string, any>[];
+  const bobOf = (e: Record<string, any>) => Object.values(e.participants ?? {}).find((p: any) => p.calendarAddress === `mailto:${bob.email}`) as Record<string, any> | undefined;
+  let uid = '';
+
+  await openAgenda(page);
+  await page.getByRole('button', { name: 'Évènement' }).click();
+  const d = editor(page);
+  await d.getByLabel('Titre').fill(title);
+  await d.getByLabel('Date de début').fill(day);
+  await d.getByLabel('Heure de début').fill('10:00');
+  await d.getByRole('combobox', { name: 'Invités' }).fill(bob.email);
+  await d.getByRole('combobox', { name: 'Invités' }).press('Enter');
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d).toBeHidden();
+  uid = (await byTitle(title))[0].uid;
+
+  // Bob se connecte aussitôt : la copie auto-ajoutée par le serveur peut arriver avant ou après son premier sync.
+  const ctx = await browser.newContext({ timezoneId: ZONE });
+  const bp = await ctx.newPage();
+  try {
+    await signIn(bp, bob.email, bob.password);
+    await expectInbox(bp);
+    await expect.poll(async () => (await bySubject(bob)).find((s) => s.startsWith('Invitation:')) ?? '', { timeout: 60_000 })
+      .toMatch(/janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre/);
+    await row(bp, title).first().click();
+    const card = bp.getByRole('region', { name: 'Invitation' });
+    await expect(card).toContainText(title);
+    await expect(card.getByRole('button', { name: 'Accepter' })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Peut-être' })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Refuser' })).toBeVisible();
+    await card.getByRole('button', { name: 'Accepter' }).click();
+    await expect(card.getByText('Réponse envoyée')).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Accepter' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Une seule copie chez bob (jamais de double ajout), acceptée, avec le rappel par défaut.
+    const copies = await bobCopy();
+    expect(copies).toHaveLength(1);
+    expect(bobOf(copies[0])?.participationStatus).toBe('accepted');
+    expect(offsetOf(copies[0])).toEqual(['-PT15M']);
+
+    // Chez alice : bob accepté, la réponse reçue ; le rappel de bob ensuite ne lui envoie rien.
+    await expect.poll(async () => bobOf((await byTitle(title))[0])?.participationStatus, { timeout: 30_000 }).toBe('accepted');
+    await expect.poll(async () => (await bySubject()).length, { timeout: 30_000 }).toBeGreaterThan(0);
+    const aliceMails = (await bySubject()).length;
+    await bp.goto(`/agenda/list/${day}`);
+    await ev(bp, title).click();
+    await bp.getByRole('dialog').getByLabel('Rappel').selectOption({ label: '1 heure avant' });
+    await expect(bp.getByRole('status').getByText('Rappel enregistré')).toBeVisible();
+    expect(offsetOf((await bobCopy())[0])).toEqual(['-PT1H']);
+    await bp.getByRole('dialog').getByRole('button', { name: 'Fermer' }).click();
+
+    await page.goto(`/agenda/list/${day}`);
+    await ev(page, title).click();
+    const sheet = page.getByRole('dialog');
+    await expect(sheet.getByRole('listitem').filter({ hasText: /bob/i })).toContainText('Accepté');
+    await page.waitForTimeout(3000);
+    expect((await bySubject()).length).toBe(aliceMails);
+
+    // Alice supprime : bob reçoit « Annulé: … », l'encart le dit, sa copie est annulée et barrée.
+    await sheet.getByRole('button', { name: 'Supprimer' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
+    await expect.poll(async () => (await bySubject(bob)).some((s) => s.startsWith('Annulé:')), { timeout: 60_000 }).toBe(true);
+    await bp.goto('/');
+    await expectInbox(bp);
+    await row(bp, title).first().click();
+    await expect(bp.getByRole('region', { name: 'Invitation' }).filter({ hasText: 'Cet évènement a été annulé' })).toBeVisible();
+    await expect.poll(async () => (await bobCopy())[0]?.status, { timeout: 30_000 }).toBe('cancelled');
+    await bp.goto(`/agenda/week/${day}`);
+    await expect(ev(bp, title)).toHaveClass(/muted/);
+  } finally {
+    await ctx.close();
+    if (uid) {
+      const r = await jmap([['CalendarEvent/query', { filter: { uid } }, 'q']], bob);
+      if (r[0][1].ids?.length) await jmap([['CalendarEvent/set', { destroy: r[0][1].ids }, 'd']], bob);
+    }
   }
 });
 

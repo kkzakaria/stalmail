@@ -3,7 +3,8 @@
 import { useSyncExternalStore } from 'react';
 import { t } from '../strings';
 import { JmapError, result, type Client, type Invocation } from './client';
-import { BIRTHDAY_MARK, EVENT_PROPS, OCC_PROPS, type Cal, type CalEvent, type NewEvent, type Occurrence } from './calendar';
+import { BIRTHDAY_MARK, EVENT_PROPS, OCC_PROPS, defaultReminder, reminderAlerts, type Cal, type CalEvent, type NewEvent, type Occurrence, type PartStat } from './calendar';
+import { eventToCreate, inviteAction, type ParsedEvent } from './invite';
 
 export interface RangeState { after: string; before: string; status: 'loading' | 'ready' | 'error'; items: Occurrence[] }
 export interface CalendarState {
@@ -227,6 +228,32 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
     return result<{ list: CalEvent[] }>(r, 'e').list;
   }
 
+  // Pièce text/calendar d'un message (compte principal) : premier évènement du blob.
+  async function parse(blobId: string): Promise<ParsedEvent | undefined> {
+    const r = result<{ parsed?: Record<string, ParsedEvent[]> | null }>(await call([['CalendarEvent/parse', { blobIds: [blobId] }, 'p']]), 'p');
+    return r.parsed?.[blobId]?.[0];
+  }
+
+  // Réponse à une invitation : maîtres relus sur le serveur et décision recalculée juste avant d'écrire
+  // (l'auto-ajout du serveur peut avoir eu lieu, ou le maître être devenu le mien, depuis l'affichage).
+  async function respond(p: ParsedEvent, status: PartStat) {
+    const masters = await lookupUid(p.uid);
+    const a = inviteAction(p, masters, state.identities, '');
+    if (a.kind !== 'reply') throw new JmapError('notOrganizer');
+    if (!a.masterId) {
+      await create(eventToCreate(p, a.key, status));
+      return;
+    }
+    const m = masters.find((e) => e.id === a.masterId);
+    const alerts = Object.keys(m?.alerts ?? {}).length ? {} : { alerts: reminderAlerts(defaultReminder(!!p.showWithoutTime)), useDefaultAlerts: false };
+    await update(a.masterId, { [`participants/${a.key}/participationStatus`]: status, ...alerts });
+  }
+
+  // Annulation reçue de l'organisateur : marquage local, rien d'envoyé.
+  async function markCancelled(ids: string[]) {
+    for (const id of ids) await update(id, { status: 'cancelled' }, { send: false });
+  }
+
   function reset() {
     gen++;
     rangeSeq++;
@@ -245,7 +272,7 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    load, sync, showRange, create, update, destroy, lookupUid, reset,
+    load, sync, showRange, create, update, destroy, lookupUid, parse, respond, markCancelled, reset,
   };
 }
 

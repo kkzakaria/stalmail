@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { JmapError, type Invocation } from './client';
 import type { Cal, CalEvent } from './calendar';
+import type { ParsedEvent } from './invite';
 import { createCalendarStore } from './calendarStore';
 
 type Args = Record<string, any>;
@@ -21,6 +22,7 @@ function fake(opts: { calendars?: Cal[]; enabled?: boolean } = {}) {
   let calGetError = '';
   let httpError = false;
   let queried: string[] = [];
+  const blobs = new Map<string, unknown>();
   let n = 0;
   const handle = (method: string, a: Args, id: string): Invocation => {
     switch (method) {
@@ -49,6 +51,8 @@ function fake(opts: { calendars?: Cal[]; enabled?: boolean } = {}) {
         if (ids.length > 500) return ['error', { type: 'requestTooLarge' }, id];
         return [method, { list: ids.flatMap((i) => db.get(i) ?? []), state: `E${version}` }, id];
       }
+      case 'CalendarEvent/parse':
+        return [method, { parsed: Object.fromEntries((a.blobIds as string[]).filter((b) => blobs.has(b)).map((b) => [b, blobs.get(b)])) }, id];
       case 'CalendarEvent/changes':
         if (cannot) return ['error', { type: 'cannotCalculateChanges' }, id];
         return [method, { newState: `E${version}`, hasMoreChanges: false, ...changes }, id];
@@ -72,7 +76,7 @@ function fake(opts: { calendars?: Cal[]; enabled?: boolean } = {}) {
     },
   };
   return {
-    client, log, db,
+    client, log, db, blobs,
     calls: (m: string) => log.filter((l) => l.method === m),
     setChanges: (c: Partial<typeof changes>, cals: string[] = []) => { version++; changes = { created: [], updated: [], destroyed: [], ...c }; calChanges = cals; },
     cannot: () => { cannot = true; },
@@ -278,5 +282,79 @@ describe('calendarStore', () => {
     expect(f.calls('CalendarEvent/query').at(-1)!.args.filter).toEqual({ uid: 'abc' });
     expect(found.map((e) => e.id)).toEqual(['e7']);
     expect(s.getState().events).toHaveLength(0);
+  });
+
+  // Invitation reçue : alice (ParticipantIdentity mailto:Alice@a.fr) invitée par org@o.fr.
+  const invite = (o: Partial<ParsedEvent> = {}): ParsedEvent => ({
+    id: null as unknown as string, calendarIds: null as unknown as Record<string, true>, uid: 'inv', method: 'request', title: 'Réunion',
+    start: '2026-11-20T10:00:00', duration: 'PT1H', timeZone: 'Europe/Paris', organizerCalendarAddress: 'mailto:org@o.fr',
+    participants: { o: { calendarAddress: 'mailto:org@o.fr' }, a: { calendarAddress: 'mailto:alice@a.fr', participationStatus: 'needs-action' } }, ...o,
+  });
+  const copy = (o: Partial<CalEvent> = {}): CalEvent => ({ ...invite(), method: undefined, id: 'm1', calendarIds: { k1: true }, isOrigin: false,
+    participants: { k: { calendarAddress: 'mailto:alice@a.fr', participationStatus: 'needs-action' } }, ...o } as CalEvent);
+
+  it('parse : premier évènement du blob ; blob illisible → undefined', async () => {
+    const f = fake();
+    f.blobs.set('b1', [invite(), invite({ uid: 'other' })]);
+    const s = createCalendarStore(f.client);
+    expect((await s.parse('b1'))?.uid).toBe('inv');
+    expect(f.calls('CalendarEvent/parse')[0]).toMatchObject({ args: { blobIds: ['b1'] }, calendars: true });
+    expect(await s.parse('b2')).toBeUndefined();
+  });
+
+  it('respond : maître sur le serveur mais absent du magasin → update (avec le rappel par défaut), jamais create', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    f.db.set('m1', copy()); // auto-ajouté par le serveur, pas encore synchronisé
+    expect(s.getState().events).toHaveLength(0);
+    await s.respond(invite(), 'accepted');
+    const sets = f.calls('CalendarEvent/set');
+    expect(sets).toHaveLength(1);
+    expect(sets[0].args.create).toBeUndefined();
+    expect(sets[0].args.sendSchedulingMessages).toBe(true);
+    const patch = sets[0].args.update.m1;
+    expect(patch['participants/k/participationStatus']).toBe('accepted');
+    expect(patch.alerts.a.trigger.offset).toBe('-PT15M');
+    expect(patch.useDefaultAlerts).toBe(false);
+  });
+
+  it('respond : maître avec un rappel → statut seul', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    f.db.set('m1', copy({ alerts: { z: { '@type': 'Alert', trigger: { '@type': 'OffsetTrigger', offset: '-PT1H' }, action: 'display' } } }));
+    await s.respond(invite(), 'declined');
+    expect(f.calls('CalendarEvent/set')[0].args.update.m1).toEqual({ 'participants/k/participationStatus': 'declined' });
+  });
+
+  it('respond : aucun maître → create avec sendSchedulingMessages', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    await s.respond(invite(), 'tentative');
+    const set = f.calls('CalendarEvent/set')[0].args;
+    expect(set.sendSchedulingMessages).toBe(true);
+    const created = Object.values<Args>(set.create)[0];
+    expect(created).toMatchObject({ uid: 'inv', calendarIds: { k1: true }, participants: { a: { participationStatus: 'tentative' } } });
+    expect(created).not.toHaveProperty('method');
+    expect(created).not.toHaveProperty('id');
+  });
+
+  it('respond : maître devenu le mien entre l’affichage et le clic → notOrganizer, aucune écriture', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    f.db.set('m1', copy({ isOrigin: true }));
+    await expect(s.respond(invite(), 'accepted')).rejects.toMatchObject({ type: 'notOrganizer' });
+    expect(f.calls('CalendarEvent/set')).toHaveLength(0);
+  });
+
+  it('markCancelled : status cancelled sans message envoyé', async () => {
+    const f = fake();
+    const s = createCalendarStore(f.client);
+    await s.load();
+    await s.markCancelled(['m1']);
+    expect(f.calls('CalendarEvent/set')[0].args).toMatchObject({ update: { m1: { status: 'cancelled' } }, sendSchedulingMessages: false });
   });
 });

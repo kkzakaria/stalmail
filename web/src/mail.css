@@ -1044,6 +1044,15 @@ button.cal-list-ev { display: flex; align-items: baseline; gap: 12px; padding: 9
 .ev-guests li.me span { font-weight: 600; }
 .ev-guests small { color: var(--muted); font-size: 12px; flex: none; }
 .ev-sheet .set-select { min-width: 0; max-width: 100%; }
+.invite-card { display: flex; gap: 12px; margin: 4px 0 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); font-size: 13.5px; line-height: 1.45; }
+.invite-card .ico { flex: none; margin-top: 2px; color: var(--muted); }
+.invite-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.invite-main b.muted { text-decoration: line-through; color: var(--muted); }
+.invite-when::first-letter { text-transform: uppercase; }
+.invite-org, .invite-note { color: var(--muted); font-size: 12.5px; }
+.invite-card > .invite-note, .invite-card > .msg-error { margin: 0; }
+.invite-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.invite-actions .btn-soft[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
 
 /* formulaire d'un évènement (champs .ctf-* du formulaire de contact) */
 .cal-new { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; }
