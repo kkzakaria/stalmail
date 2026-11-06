@@ -114,7 +114,7 @@ button { font-family: inherit; cursor: pointer; }
 }
 .app > * { min-height: 0; }
 .app.two-col { grid-template-columns: var(--nav-w, 248px) 1fr; }
-.app.calendar-mode { grid-template-columns: var(--nav-w, 248px) 1fr; }
+.app.agenda-mode { grid-template-columns: var(--nav-w, 248px) 1fr; }
 
 /* ============================================================
    Sidebar
@@ -1199,7 +1199,7 @@ button { font-family: inherit; cursor: pointer; }
   /* liste + lecteur seulement */
   .app,
   .app.two-col { grid-template-columns: clamp(296px, 38cqw, 360px) 1fr; }
-  .app.calendar-mode { grid-template-columns: 1fr; }
+  .app.agenda-mode { grid-template-columns: 1fr; }
 
   .reader-inner { max-width: 720px; padding: 22px 24px 80px; }
 
@@ -1216,7 +1216,7 @@ button { font-family: inherit; cursor: pointer; }
 @container app (max-width: 639px) {
   .app,
   .app.two-col,
-  .app.calendar-mode { grid-template-columns: 1fr; grid-template-rows: 100%; }
+  .app.agenda-mode { grid-template-columns: 1fr; grid-template-rows: 100%; }
 
   /* avatar du compte à droite de la recherche → menu utilisateur en feuille */
   .top-avatar { display: inline-flex; }

@@ -38,7 +38,7 @@ ensure_user totp totp-dev-password "otpauth://totp/stalmail:totp@example.test?se
 
 cid=$(api <<<'[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"]]' | jq -r '.methodResponses[0][1].ids[0] // empty')
 uris='{"http://localhost:5173":true,"https://mail.example.test":true}'
-scopes='{"mail":true,"contacts":true}' # Stalwart 1.0 : sans scopes, jetons sans accès JMAP
+scopes='{"mail":true,"contacts":true,"calendars":true}' # Stalwart 1.0 : sans scopes, jetons sans accès JMAP
 if [[ -z $cid ]]; then
   jq -cn --argjson u "$uris" --argjson s "$scopes" '[["x:OAuthClient/set",{create:{c:{clientId:"stalmail-web",redirectUris:$u,contacts:{},scopes:$s}}},"c"]]' | api_set "client OAuth"
 else

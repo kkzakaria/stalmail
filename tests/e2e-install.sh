@@ -77,9 +77,11 @@ t "nom affiché d'alice : description du compte" test "$(printf '%s' '[["x:Accou
 t "client OAuth stalmail-web (origine https://localhost)" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
     | api | jq -r '.methodResponses[1][1].list[0].redirectUris | keys[0]')" = "https://localhost"
-t "client OAuth stalmail-web : scopes mail et contacts (Stalwart 1.0)" test "$(
+t "client OAuth stalmail-web : scopes mail, contacts et calendars (Stalwart 1.0)" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
-    | api | jq -c '.methodResponses[1][1].list[0].scopes')" = '{"mail":true,"contacts":true}'
+    | api | jq -c '.methodResponses[1][1].list[0].scopes')" = '{"mail":true,"contacts":true,"calendars":true}'
+alice_locale() { echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"],["x:Account/get",{"#ids":{"resultOf":"q","name":"x:Account/query","path":"/ids"},"properties":["locale"]},"g"]]' | api | jq -r '.methodResponses[1][1].list[0].locale'; }
+t "compte d'alice en fr-FR (invitations en français)" test "$(alice_locale)" = fr-FR
 t "connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
 t "DNS : MX, SPF du domaine, 2 DKIM, DMARC, _mta-sts, _smtp._tls, A (hôte hors zone en mode localhost)" test "$(grep -cE '^[^ ]+ +(MX|TXT|A) ' out-install.txt)" = 8
 t "DNS : CNAME mta-sts, autoconfig, autodiscover affichés" test "$(grep -cE '^(mta-sts|autoconfig|autodiscover)\.example\.test\. +CNAME ' out-install.txt)" = 3
@@ -401,18 +403,34 @@ t "upgrade réel : sauvegarde créée" test "$(nb_archives)" -gt "$before"
 t "upgrade réel : compte alice présent" test "$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length')" = 1
 t "upgrade réel : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'
 t "upgrade réel : image de l'ancienne version supprimée" bash -c '! docker image inspect stalmail-web:$1 >/dev/null 2>&1' _ "$cur"
+# Boutons Oui/Non/Peut-être des invitations : page RSVP de Stalwart sur l'origine du webmail, sous sa CSP.
+# Vérifiée sur l'image épinglée : la page de la 1.0.0 (installation initiale) a un script inline, plus celle de la 1.0.3.
+rsvp_hdr=$(curl -sk --compressed -D - -o rsvp.html -w '%{http_code}' 'https://localhost/calendar/rsvp?i=x&m=ACCEPTED' | tr -d '\r')
+t "relais : /calendar/rsvp servi par Stalwart" bash -c '[[ ${1: -3} != 502 ]] && ! grep -q "id=\"root\"" rsvp.html && grep -q "src=\"../ui-" rsvp.html' _ "$rsvp_hdr"
+t "relais : /calendar/rsvp sous la CSP du webmail" bash -c 'grep -qi "^content-security-policy: default-src" <<<"$1"' _ "$rsvp_hdr"
+t "page RSVP sans script inline" bash -c '! grep -oE "<script[^>]*>" rsvp.html | grep -v " src="'
+t "relais : script de la page RSVP (/ui-*.js) servi par Stalwart" bash -c 'js=$(grep -oE "\.\./ui-[0-9a-f]+\.js" rsvp.html | head -n 1); [[ -n $js ]] \
+  && curl -sk -o /dev/null -w "%{content_type}" "https://localhost/${js#../}" | grep -q javascript'
 cur=90.0.1
 
 # --- upgrade : une installation sans listener PROXY (ancienne version) en reçoit un, relais vérifié après coup ---
 lid=$(echo '[["x:NetworkListener/query",{"filter":{"name":"http-proxy"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
 echo "[[\"x:NetworkListener/set\",{\"destroy\":[\"$lid\"]},\"d\"]]" | api >/dev/null
+# Installation d'avant l'agenda : alice en en-US (défaut de Stalwart), client OAuth sans le scope calendars.
+aid=$(echo '[["x:Account/query",{"filter":{"name":"alice"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
+cid=$(echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
+jq -cn --arg a "$aid" --arg c "$cid" '[["x:Account/set",{update:{($a):{locale:"en-US"}}},"a"],
+  ["x:OAuthClient/set",{update:{($c):{scopes:{mail:true,contacts:true}}}},"c"]]' | api >/dev/null
 docker compose -p "$COMPOSE_PROJECT_NAME" restart stalwart >/dev/null 2>&1
 bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; wait_http "$API_URL/.well-known/jmap"' >/dev/null
+t "upgrade sans listener : alice en en-US avant" test "$(alice_locale)" = en-US
 t "upgrade sans listener : relais cassé avant (502)" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/.well-known/jmap)" = 502
 if ./install.sh upgrade 90.0.1 >out-upgrade-listener.txt 2>&1; then rc=0; else rc=$?; cat out-upgrade-listener.txt; fi
 t "upgrade sans listener : réussi" test "$rc" = 0
 t "upgrade sans listener : listener recréé" test "$(listener_count)" = 1
 t "upgrade sans listener : relais rétabli" bash -c 'grep -qi "^location: /jmap/session" <<<"$1"' _ "$(hdr https://localhost/.well-known/jmap)"
+t "upgrade sans listener : alice repassée en fr-FR" test "$(alice_locale)" = fr-FR
+t "upgrade sans listener : scope calendars rétabli" test "$(echo "[[\"x:OAuthClient/get\",{\"ids\":[\"$cid\"],\"properties\":[\"scopes\"]},\"g\"]]" | api | jq -c '.methodResponses[0][1].list[0].scopes')" = '{"mail":true,"contacts":true,"calendars":true}'
 
 # --- upgrade vers une image introuvable : échec au pull, avant toute sauvegarde ni modification ---
 prev=$(git rev-parse HEAD)

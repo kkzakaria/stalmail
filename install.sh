@@ -491,17 +491,34 @@ log_tracer_ensure() {
 oauth_scopes_ensure() {
   local upd
   upd=$(jq -cn '[["x:OAuthClient/get", {ids: null}, "g"]]' | stalwart_api \
-    | jq -c '[.methodResponses[0][1].list[] | select(.clientId == "stalmail-web" and ((.scopes.mail and .scopes.contacts) | not))
-        | {(.id): {scopes: ((.scopes // {}) + {mail: true, contacts: true})}}] | add // {}') \
+    | jq -c '[.methodResponses[0][1].list[] | select(.clientId == "stalmail-web" and ((.scopes.mail and .scopes.contacts and .scopes.calendars) | not))
+        | {(.id): {scopes: ((.scopes // {}) + {mail: true, contacts: true, calendars: true})}}] | add // {}') \
     || return 1
   [[ $upd != '{}' ]] || return 0
   jq -cn --argjson u "$upd" '[["x:OAuthClient/set", {update: $u}, "s"]]' | stalwart_api \
     | jq -e --argjson u "$upd" '($u | keys) - (.methodResponses[0][1].updated // {} | keys) == []' >/dev/null || return 1
-  info "  Client OAuth du webmail : accès au courrier et aux contacts" >&2
+  info "  Client OAuth du webmail : accès au courrier, aux contacts et à l'agenda" >&2
   return 2
 }
 
-# Listener PROXY, durée des bans, journaux sans couleurs et scopes OAuth, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
+# Langue des invitations envoyées par Stalwart : fr-FR pour les comptes User sans langue ou en en-US (défaut de Stalwart,
+# indiscernable d'un choix) ; les autres langues sont gardées. Renvoie 0 : rien à faire ; 2 : corrigé (sans redémarrage) ; 1 : échec.
+account_locale_ensure() {
+  local upd
+  upd=$(jq -cn '[["x:Account/query", {}, "q"],
+      ["x:Account/get", {"#ids": {resultOf: "q", name: "x:Account/query", path: "/ids"}, properties: ["@type", "locale"]}, "g"]]' \
+    | stalwart_api \
+    | jq -c '[.methodResponses[1][1].list[] | select(.["@type"] == "User" and (.locale == null or .locale == "en-US"))
+        | {(.id): {locale: "fr-FR"}}] | add // {}') \
+    || return 1
+  [[ $upd != '{}' ]] || return 0
+  jq -cn --argjson u "$upd" '[["x:Account/set", {update: $u}, "s"]]' | stalwart_api \
+    | jq -e --argjson u "$upd" '($u | keys) - (.methodResponses[0][1].updated // {} | keys) == []' >/dev/null || return 1
+  info "  Comptes : invitations en français" >&2
+  return 2
+}
+
+# Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth et langue des comptes, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
   local restart=${1:-0} rc reload=0
@@ -516,6 +533,8 @@ stalwart_hardening() {
   if ((rc == 2)); then restart=1; fi
   rc=0; oauth_scopes_ensure || rc=$?
   if ((rc == 1)); then warn "réglage impossible : scopes du client OAuth du webmail"; return 1; fi
+  rc=0; account_locale_ensure || rc=$?
+  if ((rc == 1)); then warn "réglage impossible : langue des comptes"; return 1; fi
   if ((restart)); then
     { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || { warn "Stalwart ne redémarre pas"; return 1; }
   elif ((reload)); then
@@ -545,7 +564,7 @@ provision() {
     | ensure Account "$(jq -cn --arg n "$local_part" '{name: $n}')" >/dev/null
   [[ $existed == 0 ]] && USER_CREATED=1
   jq -cn --arg o "$(webmail_origin "$MAIL_HOSTNAME" "$WEBMAIL_PORT")" \
-      '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}, scopes: {mail: true, contacts: true}}' \
+      '{clientId: "stalmail-web", redirectUris: {($o): true}, contacts: {}, scopes: {mail: true, contacts: true, calendars: true}}' \
     | ensure OAuthClient '{"clientId":"stalmail-web"}' >/dev/null
   # Tracer + redémarrage avant l'ACME : un restart couperait la demande Let's Encrypt en cours.
   restart=0
@@ -555,8 +574,8 @@ provision() {
   provision_relay
 }
 
-# Scopes demandés par le webmail (URN : les formes courtes « mail », « contacts » sont refusées dans la requête OAuth).
-OAUTH_SCOPES="urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts"
+# Scopes demandés par le webmail (URN : les formes courtes « mail », « contacts »… sont refusées dans la requête OAuth).
+OAUTH_SCOPES="urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts urn:ietf:params:oauth:scope:calendars"
 
 # Connexion OAuth du compte de l'administrateur, comme le webmail (contrat /api/auth de Stalwart 1.0), puis échange du code.
 oauth_login_ok() {
@@ -1330,9 +1349,10 @@ cmd_backup() {
 }
 
 # Fin de mise à jour, exécutée par le install.sh de la version cible (sous-commande interne post-upgrade).
+# Réglages avant le contrôle de santé : sa connexion OAuth demande les scopes de cette version (calendars depuis la 1.1.0).
 cmd_post_upgrade() {
   load_env
-  health_check && API_AUTH=$STALWART_ADMIN stalwart_hardening && relay_ok || return 1
+  wait_http "$API_URL/.well-known/jmap" && API_AUTH=$STALWART_ADMIN stalwart_hardening && health_check && relay_ok || return 1
   cron_cleanup
 }
 
@@ -1346,7 +1366,8 @@ rollback_upgrade() {
   git checkout -q "$prev_ref" || die "$manual"
   restore_backup "$archive" || die "$manual"
   STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
-  health_check || die "$manual"
+  # Santé jugée par le install.sh restauré : celui-ci peut exiger un scope que l'ancienne version n'a pas.
+  health_check_on_disk || die "$manual"
   die "mise à jour annulée, version $cur restaurée"
 }
 
