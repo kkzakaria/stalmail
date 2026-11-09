@@ -123,9 +123,11 @@ Anti-objectifs (échec même si « ça marche ») :
 
 - Inviter par adresse e-mail (auto-complétion depuis les contacts, comme la rédaction de messages). Stalwart envoie
   les invitations ; stalmail règle `x:Account.locale = fr-FR` pour qu'elles soient en français.
-- Les boutons Oui/Non/Peut-être des invitations doivent fonctionner : **Caddy relaie `/calendar/*` vers Stalwart**,
-  et la route du webmail pour l'agenda est **`/agenda/…`** *(choix de l'assistant, plutôt que `httpRsvpUrl` sur le
-  port d'administration)*.
+- Les boutons Oui/Non/Peut-être des invitations doivent fonctionner : **`install.sh` règle
+  `x:CalendarScheduling.httpRsvpUrl` = `https://<MAIL_HOSTNAME>:<ADMIN_PORT>/calendar/rsvp`**, pages servies par
+  Stalwart sur le port d'administration, sans relais Caddy : ces pages ne partagent pas l'origine du webmail (pas
+  d'accès à son stockage ni à ses jetons). La route du webmail pour l'agenda est **`/agenda/…`**.
+  *(décision prise pendant la réalisation, 2026-11-06/09 : remplace le relais `/calendar/*` par Caddy, retiré)*.
 - Dans un message qui contient une invitation (`text/calendar` avec `method`), un encart Invitation : titre, date,
   organisateur, et Accepter / Peut-être / Refuser. Si l'évènement est déjà dans l'agenda (même `uid`), on met à jour
   la réponse ; sinon on le crée. Stalwart envoie la réponse.
@@ -147,7 +149,8 @@ Anti-objectifs (échec même si « ça marche ») :
 ### 4.5 Livraison (stalmail 1.1.0)
 
 - `install.sh` : scope `calendars` pour le client `stalmail-web` (installations neuves et existantes, via
-  `oauth_scopes_ensure`) ; `x:Account.locale = fr-FR` des comptes ; relais `/calendar/*` dans le Caddyfile. Rien à
+  `oauth_scopes_ensure`) ; `x:Account.locale = fr-FR` des comptes ; `x:CalendarScheduling.httpRsvpUrl` vers le port d'administration (aucun relais Caddy, décision du
+  2026-11-06/09). Rien à
   régler pour l'iTIP et les alarmes (actifs par défaut).
 - Fuseau horaire : pris dans le navigateur (`Intl`) et posé par le webmail sur l'agenda (`Calendar.timeZone`) s'il est
   vide ; `install.sh` ne règle pas de fuseau de compte *(choix de l'assistant)*.
@@ -176,7 +179,9 @@ entière seulement, écran d'aide plutôt que rappel par courriel. Restent des c
 
 - Vue par défaut : liste sur téléphone, semaine sur ordinateur.
 - Un seul rappel par évènement, 15 min avant par défaut (veille 9 h pour une journée entière).
-- Relais `/calendar/*` vers Stalwart et route webmail `/agenda/…`.
+- Route webmail `/agenda/…`. Pages RSVP : servies par Stalwart sur le port d'administration (`httpRsvpUrl`),
+  plus de relais `/calendar/*` par Caddy, pour isoler l'origine du webmail (décision prise pendant la réalisation,
+  2026-11-06/09).
 - Agenda « Anniversaires » dédié, recopié depuis les contacts, en lecture seule.
 - Ajout d'un service worker, uniquement pour le push.
 - Livraison en stalmail 1.1.0.

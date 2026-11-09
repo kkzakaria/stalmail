@@ -5,6 +5,25 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-09
+
+### Ajouté
+- Agenda dans le webmail : vues Mois, Semaine et Agenda ; évènements répétés ; rappels sur l'ordinateur et le téléphone, même webmail fermé ; anniversaires des contacts dans un agenda « Anniversaires ».
+- Invitations : envoyées en français ; une invitation reçue se traite depuis le message (Accepter, Peut-être, Refuser), avec un rappel par défaut à l'acceptation. Une annulation s'affiche avec un bouton « Retirer de l'agenda » (jamais appliquée seule) ; une invitation dont l'organisateur est votre propre adresse est affichée pour information. Supprimer un évènement que vous aviez accepté prévient l'organisateur de votre absence.
+- Réglages : ligne « Rappels de l'agenda » (actifs jusqu'au…, en attente de confirmation, ou inactifs avec la marche à suivre). Sans autorisation des notifications, le rappel s'affiche dans le webmail jusqu'à ce que vous le fermiez.
+- Champ Anniversaire dans la fiche contact.
+
+### Modifié
+- `install.sh` donne au webmail l'accès aux agendas et passe en français les comptes restés en anglais (langue par défaut de Stalwart), à chaque `./install.sh` et mise à jour.
+- Les boutons Oui/Non des invitations reçues par vos correspondants mènent aux pages de réponse de Stalwart sur le port d'administration (`https://<nom d'hôte>:8443/calendar/rsvp`), séparées du webmail pour la sécurité. Un réseau qui bloque ce port empêche seulement ces boutons : le correspondant peut toujours répondre depuis son agenda.
+
+### Migration
+- Reconnectez-vous une fois au webmail.
+- Autorisez les notifications quand le webmail le demande, au premier évènement avec rappel (une seule fois par appareil ; ensuite dans Réglages).
+- Sur iPhone, ajoutez d'abord le webmail à l'écran d'accueil (Partager → Sur l’écran d’accueil) et ouvrez-le depuis l'icône.
+- Sur un appareil où le webmail n'a pas été ouvert depuis 7 jours, les rappels s'arrêtent ; ils reprennent à l'ouverture suivante (une notification « Rappels de l’agenda activés sur cet appareil » le confirme).
+- Une invitation reçue dans une boîte partagée se traite depuis son propre compte.
+
 ## [1.0.0] - 2026-11-05
 
 ### Modifié

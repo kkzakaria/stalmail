@@ -1,6 +1,6 @@
 # stalmail
 
-Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, IMAP, JMAP, administration) et le webmail stalmail-web, derrière Caddy (HTTPS automatique).
+Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, IMAP, JMAP, administration) et le webmail stalmail-web (courrier, contacts, agenda), derrière Caddy (HTTPS automatique).
 
 ## Prérequis
 
@@ -79,6 +79,11 @@ Mot de passe et validation en deux étapes se gèrent dans l'espace compte de St
 
 Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de passe ou cherche des failles connues (par exemple des URL en `.php`), et limite les requêtes anonymes à 100 par minute et par adresse. Caddy lui transmet la vraie adresse de chaque visiteur (protocole PROXY sur un accès interne au réseau Docker, port 8081), si bien qu'un attaquant n'est banni que lui-même : le webmail reste servi aux autres. Les bannissements durent une journée (réglage `authBanPeriod`/`scanBanPeriod` de Stalwart, une durée déjà choisie dans l'administration est conservée ; « permanent » ne se distingue pas du réglage par défaut et devient une journée). Pour lever un bannissement : administration de Stalwart, adresses bloquées.
 
+### Agenda
+
+- Après avoir créé un compte dans la console de Stalwart, relancez `./install.sh` : ses invitations d'agenda partiront alors en français.
+- Les boutons Oui/Non des invitations envoyées mènent à Stalwart sur le port d'administration (`https://<nom d'hôte>:8443/calendar/rsvp`). Si ce port est réservé à votre IP, vos correspondants répondent depuis leur propre agenda.
+
 ### Corbeille et Indésirables
 
 Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expungeTrashAfter`, réglable dans l'administration).
@@ -93,6 +98,8 @@ cd web && npm install && npm run dev   # http://localhost:5173
 Comptes de dev : `alice@example.test` / `alice-dev-password` ; `totp@example.test` / `totp-dev-password` avec 2FA (secret TOTP `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`). Réservés au dev.
 
 Raccourcis du webmail : `/` rechercher, `j`/`k` conversation suivante/précédente, `Entrée` ouvrir, `u` fermer, `e` archiver, `#` supprimer, `s` favori, `x` sélectionner, `g` puis `i`/`f`/`e`/`b`/`a`/`j`/`c` pour changer de dossier, `c` nouveau message, Ctrl+Entrée envoyer.
+
+Rappels de l'agenda : ils arrivent par notification, même webmail fermé, une fois les notifications autorisées (Réglages → Rappels de l'agenda). Sur iPhone, ajoutez d'abord le webmail à l'écran d'accueil (Partager → Sur l'écran d'accueil) et ouvrez-le depuis l'icône.
 
 Performance (spec §8.3) : `tests/e2e-web.sh` charge 3 000 conversations dans le compte de test « perf » et vérifie la réactivité ; paliers plus lourds : `PERF_SEED=50000 PERF_ROWS=5000 bash tests/e2e-web.sh`.
 
