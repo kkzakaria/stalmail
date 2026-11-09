@@ -49,7 +49,7 @@ describe('formulaire de contact', () => {
     const other: Card = { id: 'c2', uid: 'u2', addressBookIds: {}, name: { full: 'Paul' }, emails: { a: { address: 'z@x.fr' }, b: { address: 'B@X.fr' } } };
     const f = { ...fieldsOf({ uid: 'n' }, []), name: 'X', emails: [{ key: '', value: 'ok@x.fr' }, { key: '', value: 'b@x.fr' }] };
     expect(validate(f, [card, other], 'c1').email).toEqual({ i: 1, msg: 'Déjà enregistrée pour Paul' });
-    expect(validate({ ...f, emails: [{ key: '', value: ' ' }] }, [], undefined)).toEqual({ name: null, email: null });
+    expect(validate({ ...f, emails: [{ key: '', value: ' ' }] }, [], undefined)).toEqual({ name: null, email: null, birthday: null });
   });
 
   it('création sans e-mail : ni emails vide ni null dans le patch', () => {
@@ -60,5 +60,24 @@ describe('formulaire de contact', () => {
   it('adresse saisie deux fois dans le même formulaire : signalée', () => {
     const f = { ...fieldsOf({ uid: 'n' }, []), name: 'X', emails: [{ key: '', value: 'a@x.fr' }, { key: '', value: 'A@x.fr ' }] };
     expect(validate(f, [], undefined).email).toEqual({ i: 1, msg: 'Adresse saisie deux fois' });
+  });
+
+  it('anniversaire : lu, modifié (mariage gardé), retiré ; date impossible signalée', () => {
+    const c = { ...card, anniversaries: { k: { kind: 'birth', date: { year: 1990, month: 3, day: 14 } }, w: { kind: 'wedding', date: { month: 6, day: 20 } } } } as Card;
+    const f = fieldsOf(c, []);
+    expect(f.birthday).toEqual({ day: '14', month: '3', year: '1990' });
+    expect(cardPatch(c, f)).toEqual({});
+    expect(cardPatch(c, { ...f, birthday: { day: '14', month: '3', year: '' } }).anniversaries).toEqual({
+      k: { '@type': 'Anniversary', kind: 'birth', date: { '@type': 'PartialDate', month: 3, day: 14 } }, w: { kind: 'wedding', date: { month: 6, day: 20 } },
+    });
+    expect(cardPatch(c, { ...f, birthday: { day: '', month: '', year: '' } }).anniversaries).toEqual({ w: { kind: 'wedding', date: { month: 6, day: 20 } } });
+    expect(cardPatch({ uid: 'n' }, { ...fieldsOf({ uid: 'n' }, []), name: 'X' })).toEqual({ name: { full: 'X' } });
+    const bad = (birthday: { day: string; month: string; year: string }) => validate({ ...f, birthday }, [], 'c1').birthday;
+    expect(bad({ day: '30', month: '2', year: '' })).toBe('Date impossible');
+    expect(bad({ day: '29', month: '2', year: '1990' })).toBe('Date impossible');
+    expect(bad({ day: '14', month: '', year: '' })).toBe('Date impossible');
+    expect(bad({ day: '14', month: '3', year: '19a' })).toBe('Date impossible');
+    expect(bad({ day: '29', month: '2', year: '' })).toBeNull();
+    expect(bad({ day: '', month: '', year: '' })).toBeNull();
   });
 });

@@ -386,6 +386,99 @@ test('invitation entre deux comptes locaux : répondre depuis le message, rappel
   }
 });
 
+// Évènements de cet uid dans l'agenda Anniversaires (marqué par sa description), sur le serveur.
+async function birthdayCopies(uid: string): Promise<Record<string, any>[]> {
+  const r = await jmap([
+    ['Calendar/get', { ids: null }, 'a'],
+    ['CalendarEvent/query', { filter: { uid } }, 'q'],
+    ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' } }, 'g'],
+  ]);
+  const marked = new Set((r[0][1].list as { id: string; description: string | null; isDefault: boolean }[]).filter((c) => c.description === 'stalmail:birthdays' && !c.isDefault).map((c) => c.id));
+  return (r[2][1].list as Record<string, any>[]).filter((e) => Object.keys(e.calendarIds).some((k) => marked.has(k)));
+}
+
+// Navigation dans l'application, sans rechargement (chaque chargement relance l'authentification, limitée en débit).
+const go = (page: Page, url: string) => page.evaluate((u) => {
+  history.pushState(null, '', u);
+  dispatchEvent(new PopStateEvent('popstate'));
+}, url);
+
+test('anniversaire d’un contact', async ({ page }) => {
+  test.setTimeout(120_000);
+  const stamp = crypto.randomUUID().slice(0, 8);
+  const name = `Bastien ${stamp}`;
+  const title = `Anniversaire de ${name}`;
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+
+  // Contact créé par le formulaire, né le 14 mars 1990.
+  await go(page, '/contacts');
+  await page.getByRole('button', { name: 'Nouveau contact' }).click();
+  const f = page.getByRole('dialog', { name: 'Nouveau contact' });
+  await f.getByLabel('Nom complet').fill(name);
+  await f.getByLabel('Jour').selectOption('14');
+  await f.getByLabel('Mois').selectOption({ label: 'mars' });
+  await f.getByLabel('Année (facultative)').fill('1990');
+  await f.getByRole('button', { name: 'Créer le contact' }).click();
+  await expect(f).toHaveCount(0);
+  await expect(page.locator('.ct-detail')).toContainText('14 mars 1990');
+  const cards = (await jmap([['ContactCard/get', { ids: null, properties: ['uid', 'name', 'anniversaries'] }, 'g']]))[0][1].list as Record<string, any>[];
+  const card = cards.find((c) => c.name?.full === name)!;
+  expect(Object.values(card.anniversaries)).toEqual([expect.objectContaining({ kind: 'birth', date: expect.objectContaining({ year: 1990, month: 3, day: 14 }) })]);
+  const uid = `stalmail-anniv:${card.uid}:${Object.keys(card.anniversaries)[0]}`;
+  await expect.poll(async () => (await birthdayCopies(uid)).length, { timeout: 15_000 }).toBe(1);
+
+  // Prochain 14 mars, vue Mois ; feuille en lecture seule, « Modifier le contact » ouvre la fiche.
+  const today = todayIn();
+  const next = `${Number(today.slice(0, 4)) + (today.slice(5) > '03-14' ? 1 : 0)}-03-14`;
+  await go(page, `/agenda/month/${next}`);
+  const cell = (day: string) => agenda(page).locator(`.cal-cell[data-day="${day}"]`).getByRole('button').filter({ hasText: title });
+  await expect(cell(next)).toBeVisible();
+  await cell(next).click();
+  const sheet = page.getByRole('dialog');
+  await expect(sheet.getByRole('heading', { name: title })).toBeVisible();
+  await expect(sheet).toContainText('La veille à 9 h');
+  await expect(sheet.getByRole('button', { name: 'Supprimer' })).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Modifier le contact' }).click();
+  await expect(page).toHaveURL(/\/contacts\//);
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+
+  // Deux onglets ouverts en même temps, puis rechargés : toujours un seul évènement.
+  const other = await page.context().newPage();
+  await Promise.all([go(page, '/agenda'), other.goto('/agenda')]);
+  await Promise.all([page.reload(), other.reload()]);
+  await expect(agenda(other).getByRole('tab', { name: 'Semaine' })).toBeVisible();
+  await page.waitForTimeout(3000); // laisse aux deux onglets le temps d'écrire
+  await expect.poll(async () => (await birthdayCopies(uid)).length).toBe(1);
+  await other.close();
+
+  // Contact créé par JMAP, né un 29 février : le 28 les années non bissextiles.
+  const books = (await jmap([['AddressBook/get', { ids: null }, 'a']]))[0][1].list as { id: string; isDefault: boolean }[];
+  const book = (books.find((b) => b.isDefault) ?? books[0]).id;
+  const leapName = `Lucie ${stamp}`;
+  const leapUid = `urn:uuid:${crypto.randomUUID()}`;
+  const r = await jmap([['ContactCard/set', { create: { c: { uid: leapUid, addressBookIds: { [book]: true }, name: { full: leapName }, anniversaries: { b: { '@type': 'Anniversary', kind: 'birth', date: { '@type': 'PartialDate', year: 2000, month: 2, day: 29 } } } } } }, 's']]);
+  const leapId = r[0][1].created?.c?.id;
+  expect(leapId, JSON.stringify(r[0][1])).toBeTruthy();
+  let y = Number(today.slice(0, 4));
+  while (y % 4 === 0 || `${y}-02-28` < today) y++; // ponytail : années séculaires ignorées (aucune avant 2100)
+  await go(page, `/agenda/month/${y}-02-28`);
+  await expect(agenda(page).locator(`.cal-cell[data-day="${y}-02-28"]`).getByRole('button').filter({ hasText: `Anniversaire de ${leapName}` })).toBeVisible({ timeout: 15_000 });
+  await expect(agenda(page).getByRole('button').filter({ hasText: `Anniversaire de ${leapName}` })).toHaveCount(1);
+
+  // Contact supprimé : évènement retiré du serveur et de la vue.
+  await jmap([['ContactCard/set', { destroy: [leapId] }, 'd']]);
+  await expect.poll(async () => (await birthdayCopies(`stalmail-anniv:${leapUid}:b`)).length, { timeout: 15_000 }).toBe(0);
+  await go(page, `/contacts/${card.id}`);
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  await page.getByRole('button', { name: 'Supprimer', exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Supprimer' }).click();
+  await expect.poll(async () => (await birthdayCopies(uid)).length, { timeout: 15_000 }).toBe(0);
+  await go(page, `/agenda/month/${next}`);
+  await expect(agenda(page).locator('.cal-cell').first()).toBeVisible();
+  await expect(cell(next)).toHaveCount(0);
+});
+
 test.describe('téléphone', () => {
   test.use({ viewport: { width: 390, height: 844 } });
   test('vue Agenda par défaut', async ({ page }) => {

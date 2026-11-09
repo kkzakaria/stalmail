@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { JmapError, type Invocation } from './client';
 import type { Cal, CalEvent } from './calendar';
+import type { Card } from './contacts';
+import { birthdayUid } from './birthdays';
 import type { ParsedEvent } from './invite';
 import { createCalendarStore } from './calendarStore';
 
@@ -37,7 +39,9 @@ function fake(opts: { calendars?: Cal[]; enabled?: boolean } = {}) {
           created[k] = { id: 'nk' };
         }
         for (const [cid, p] of Object.entries<Args>(a.update ?? {})) calendars = calendars.map((c) => (c.id === cid ? { ...c, ...p } : c));
-        return [method, { created, updated: a.update }, id];
+        const destroyed: string[] = a.destroy ?? [];
+        calendars = calendars.filter((c) => !destroyed.includes(c.id));
+        return [method, { created, updated: a.update, destroyed }, id];
       }
       case 'ParticipantIdentity/get': return [method, { list: [{ id: 'p0', calendarAddress: 'mailto:Alice@a.fr', isDefault: true }] }, id];
       case 'Identity/get': return [method, { list: [{ id: 'i0', email: 'alice@a.fr' }, { id: 'i1', email: 'postmaster@a.fr' }] }, id];
@@ -60,9 +64,16 @@ function fake(opts: { calendars?: Cal[]; enabled?: boolean } = {}) {
         return [method, { newState: `C${version}`, hasMoreChanges: false, created: [], updated: calChanges, destroyed: [] }, id];
       case 'CalendarEvent/set': {
         const created: Record<string, { id: string }> = {};
-        for (const [k, v] of Object.entries<Args>(a.create ?? {})) { const cid = `n${++n}`; db.set(cid, { ...v, id: cid } as CalEvent); created[k] = { id: cid }; }
+        const notCreated: Record<string, { type: string }> = {};
+        for (const [k, v] of Object.entries<Args>(a.create ?? {})) {
+          if (v.title?.includes('BAD')) { notCreated[k] = { type: 'invalidProperties' }; continue; }
+          const cid = `n${++n}`;
+          db.set(cid, { ...v, id: cid } as CalEvent);
+          created[k] = { id: cid };
+        }
         if (a.update?.bad) return [method, { notUpdated: { bad: { type: 'invalidPatch' } } }, id];
-        return [method, { created }, id];
+        const notDestroyed = Object.fromEntries((a.destroy ?? []).filter((d: string) => !db.delete(d)).map((d: string) => [d, { type: 'notFound' }]));
+        return [method, { created, notCreated, notDestroyed }, id];
       }
     }
     throw new Error(method);
@@ -266,6 +277,8 @@ describe('calendarStore', () => {
     const f = fake();
     const s = createCalendarStore(f.client);
     await s.load();
+    f.db.set('e1', ev('e1'));
+    f.db.set('e2', ev('e2'));
     await s.destroy('e1');
     await s.destroy('e2', { send: false });
     const sets = f.calls('CalendarEvent/set').map((c) => c.args);
@@ -374,5 +387,79 @@ describe('calendarStore', () => {
     await s.load();
     await s.markCancelled(['m1']);
     expect(f.calls('CalendarEvent/set')[0].args).toMatchObject({ update: { m1: { status: 'cancelled' } }, sendSchedulingMessages: false });
+  });
+
+  describe('syncBirthdays', () => {
+    const MARK = 'stalmail:birthdays';
+    const person = (i: number, o: Partial<Card> = {}): Card => ({
+      id: `c${i}`, uid: `u${i}`, addressBookIds: { b: true }, name: { full: `P${i}` }, anniversaries: { k: { kind: 'birth', date: { month: 3, day: 14 } } }, ...o,
+    });
+    const bday = (id: string, cardUid: string, k: string): CalEvent => ({
+      id, uid: birthdayUid(cardUid, 'k'), calendarIds: { [k]: true }, title: 'x', start: '2000-03-14T00:00:00', showWithoutTime: true, duration: 'P1D',
+      recurrenceRule: { frequency: 'yearly' } as CalEvent['recurrenceRule'],
+    });
+
+    it('aucun agenda marqué → création (description, rappel la veille à 9 h), puis évènements dedans', async () => {
+      const f = fake();
+      const s = createCalendarStore(f.client);
+      await s.load();
+      await s.syncBirthdays([person(1)]);
+      const c = f.calls('Calendar/set')[0].args.create;
+      expect(Object.values<Args>(c)[0]).toEqual({
+        name: 'Anniversaires', description: MARK, color: '#d97757', timeZone: TZ,
+        defaultAlertsWithoutTime: { a: { '@type': 'Alert', trigger: { '@type': 'OffsetTrigger', offset: '-PT15H', relativeTo: 'start' }, action: 'display' } },
+      });
+      const set = f.calls('CalendarEvent/set')[0].args;
+      expect(Object.values<Args>(set.create)).toEqual([expect.objectContaining({ uid: birthdayUid('u1', 'k'), calendarIds: { nk: true } })]);
+    });
+
+    it('deux agendas marqués → le second détruit avec ses évènements ; plan sur le premier, après un sync', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k10', { description: MARK }), cal('k2', { description: MARK })] });
+      f.db.set('e1', bday('e1', 'u1', 'k2'));
+      f.db.set('e2', bday('e2', 'gone', 'k2'));
+      const s = createCalendarStore(f.client);
+      await s.load();
+      expect(s.getState().birthdaysId).toBe('k2');
+      f.log.length = 0;
+      await s.syncBirthdays([person(1)]);
+      expect(f.calls('Calendar/set')[0].args).toEqual({ destroy: ['k10'], onDestroyRemoveEvents: true });
+      const order = f.log.map((l) => l.method);
+      expect(order.indexOf('CalendarEvent/changes')).toBeGreaterThan(-1);
+      expect(order.indexOf('CalendarEvent/changes')).toBeLessThan(order.indexOf('CalendarEvent/set'));
+      const set = f.calls('CalendarEvent/set')[0].args;
+      expect(set.destroy).toEqual(['e2']);
+      expect(set.update).toEqual({ e1: { title: 'Anniversaire de P1' } });
+      expect(set.create).toEqual({});
+    });
+
+    it('destroy en notFound, un notCreated : les autres lots passent, aucune exception, console.warn', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      f.db.set('e9', bday('e9', 'gone', 'k2'));
+      const s = createCalendarStore(f.client);
+      await s.load();
+      f.db.delete('e9'); // supprimé entre-temps par un autre appareil
+      await s.syncBirthdays([person(0, { name: { full: 'BAD' } }), ...Array.from({ length: 100 }, (_, i) => person(i + 1))]);
+      const sets = f.calls('CalendarEvent/set').map((c) => c.args);
+      expect(sets).toHaveLength(2);
+      expect(sets.reduce((n, a) => n + Object.keys(a.create ?? {}).length + (a.destroy ?? []).length, 0)).toBe(102);
+      expect(f.db.size).toBe(100);
+      expect(warn).toHaveBeenCalledTimes(1);
+      f.httpError();
+      await expect(s.syncBirthdays([])).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
+    });
+
+    it('appels simultanés : une exécution à la fois, la dernière liste l’emporte', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      const s = createCalendarStore(f.client);
+      await s.load();
+      const first = s.syncBirthdays([person(1)]);
+      await Promise.resolve(); // la première exécution a commencé
+      await Promise.all([first, s.syncBirthdays([person(2)]), s.syncBirthdays([person(3)])]);
+      const uids = f.calls('CalendarEvent/set').flatMap((c) => Object.values<Args>(c.args.create ?? {}).map((e) => e.uid));
+      expect(uids).toEqual([birthdayUid('u1', 'k'), birthdayUid('u3', 'k')]);
+    });
   });
 });

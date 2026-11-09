@@ -1,5 +1,7 @@
 // Toutes les chaînes de l'interface (spec §7 : français seul en V1, centralisé).
 const plural = (n: number, one: string, many: string) => (n > 1 ? `${n} ${many}` : one);
+// « de Paul », « d’Amélie » (élision devant une voyelle).
+const de = (name: string) => (/^[aeiouyàâäéèêëîïôöùûüœæ]/i.test(name) ? `d’${name}` : `de ${name}`);
 
 export const t = {
   appName: 'stalmail',
@@ -529,6 +531,11 @@ export const t = {
     addRow: (what: string) => `Ajouter : ${what}`,
     removeRow: (what: string) => `Retirer : ${what}`,
     notesPh: 'Contexte, préférences, rappels…',
+    birthday: 'Anniversaire',
+    birthdayDay: 'Jour',
+    birthdayMonth: 'Mois',
+    birthdayYear: 'Année (facultative)',
+    dateInvalid: 'Date impossible',
     nameRequired: 'Nom requis',
     emailInvalid: 'Adresse e-mail invalide',
     duplicate: (who: string) => `Déjà enregistrée pour ${who}`,
@@ -698,5 +705,9 @@ export const t = {
     inviteRemoved: 'Retiré de l’agenda',
     inviteShared: 'Invitation : ouvrez-la depuis votre propre compte.',
     inviteFailed: 'Impossible de lire ou de répondre à cette invitation.',
+    birthday: (name: string) => `Anniversaire ${de(name)}`,
+    wedding: (name: string) => `Anniversaire de mariage ${de(name)}`,
+    anniversary: (name: string) => `Date anniversaire ${de(name)}`,
+    editContact: 'Modifier le contact',
   },
 } as const;

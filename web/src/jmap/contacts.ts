@@ -1,6 +1,7 @@
 // Contacts JMAP (JSContact, RFC 9553) : types des cartes et petits utilitaires purs.
 type Ctx = Record<string, boolean>;
 type Components = { kind: string; value: string }[];
+export interface PartialDate { '@type'?: 'PartialDate'; year?: number; month?: number; day?: number }
 
 export interface Card {
   id: string; uid: string; kind?: 'individual' | 'group'; addressBookIds: Record<string, true>;
@@ -11,13 +12,14 @@ export interface Card {
   organizations?: Record<string, { name?: string }>; titles?: Record<string, { name: string }>;
   notes?: Record<string, { note: string }>; keywords?: Record<string, true>; members?: Record<string, true>;
   media?: Record<string, { kind: string; uri: string }>;
+  anniversaries?: Record<string, { '@type'?: 'Anniversary'; kind?: string; date: PartialDate | { '@type': 'Timestamp'; utc: string } }> | null;
   // Stalwart l'omet des propriétés par défaut : à demander (la couleur y est stockée).
   vCard?: { properties?: [string, Record<string, unknown>, string, string][] };
 }
 export type NewCard = Omit<Card, 'id' | 'addressBookIds'>;
 
 export const CARD_PROPS = ['id', 'uid', 'kind', 'addressBookIds', 'name', 'emails', 'phones', 'addresses', 'organizations',
-  'titles', 'notes', 'keywords', 'members', 'media', 'vCard'];
+  'titles', 'notes', 'keywords', 'members', 'media', 'anniversaries', 'vCard'];
 export const FAVORITE = 'favorite';
 
 export const newUid = () => `urn:uuid:${crypto.randomUUID()}`;
@@ -37,7 +39,7 @@ export function fullName(c: NewCard): string {
 export const isGroup = (c: NewCard) => c.kind === 'group';
 export const byName = (a: NewCard, b: NewCard) => fullName(a).localeCompare(fullName(b), 'fr');
 // Création : pas de date sur la carte ; ordre des ids (Stalwart les attribue croissants, plus courts d'abord).
-export const byId = (a: Card, b: Card) => a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+export const byId = (a: { id: string }, b: { id: string }) => a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 export const isFavorite = (c: NewCard) => !!c.keywords?.[FAVORITE];
 
 export function membersOf(group: Card, cards: Card[]): Card[] {

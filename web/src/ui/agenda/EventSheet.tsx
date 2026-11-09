@@ -32,10 +32,11 @@ function whenText(o: Occurrence, timeZone?: string | null) {
   return timeZone && timeZone !== browserZone() ? `${text} (${timeZone.split('/').pop()!.replace(/_/g, ' ')})` : text;
 }
 
-// onEdit / onDelete : évènement modifiable ; onReminder : évènement d'un autre organisateur, seul son rappel se change.
-export function EventSheet({ event, occ, identities, onClose, onEdit, onDelete, onReminder }: {
+// onEdit / onDelete : évènement modifiable ; onReminder : évènement d'un autre organisateur, seul son rappel se change ;
+// onEditContact : anniversaire d'un contact (agenda Anniversaires, lecture seule).
+export function EventSheet({ event, occ, identities, onClose, onEdit, onDelete, onReminder, onEditContact }: {
   event?: CalEvent; occ?: Occurrence; identities: string[]; onClose: () => void;
-  onEdit?: () => void; onDelete?: () => void; onReminder?: (r: Reminder) => Promise<void>;
+  onEdit?: () => void; onDelete?: () => void; onReminder?: (r: Reminder) => Promise<void>; onEditContact?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [reminder, setReminder] = useState<Reminder | null>(null); // choisi, en attendant le sync
@@ -90,10 +91,11 @@ export function EventSheet({ event, occ, identities, onClose, onEdit, onDelete, 
               ))}
             </ul>
           ))}
-        {(onEdit || onDelete) && (
+        {(onEdit || onDelete || onEditContact) && (
           <div className="modal-actions">
             {onDelete && <button type="button" className="btn-soft" onClick={onDelete}>{t.calendar.delete}</button>}
             {onEdit && <button type="button" className="btn-primary" onClick={onEdit}>{t.calendar.edit}</button>}
+            {onEditContact && <button type="button" className="btn-primary" onClick={onEditContact}>{t.calendar.editContact}</button>}
           </div>
         )}
       </div>

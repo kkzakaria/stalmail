@@ -3,7 +3,9 @@
 import { useSyncExternalStore } from 'react';
 import { t } from '../strings';
 import { JmapError, result, type Client, type Invocation } from './client';
-import { BIRTHDAY_MARK, EVENT_PROPS, OCC_PROPS, type Cal, type CalEvent, type NewEvent, type Occurrence, type PartStat } from './calendar';
+import { BIRTHDAY_CALENDAR, BIRTHDAY_MARK, EVENT_PROPS, OCC_PROPS, reminderAlerts, type Cal, type CalEvent, type NewEvent, type Occurrence, type PartStat } from './calendar';
+import { isBirthdayCalendar, planBirthdays } from './birthdays';
+import { byId, type Card } from './contacts';
 import { eventToCreate, inviteAction, organizedByMe, replyAlerts, type ParsedEvent } from './invite';
 
 export interface RangeState { after: string; before: string; status: 'loading' | 'ready' | 'error'; items: Occurrence[] }
@@ -19,6 +21,9 @@ const OPTS = { calendars: true };
 const OFF_ERRORS = ['unknownMethod', 'forbidden', 'accountNotSupportedByMethod'];
 const initial = (): CalendarState => ({ status: 'idle', calendars: [], mainId: '', birthdaysId: '', events: [], identities: [], range: null });
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+// Agendas Anniversaires (doublons possibles entre appareils) : le plus petit id fait foi.
+const birthdayCals = (list: Cal[]) => list.filter((c) => isBirthdayCalendar(c) && !c.isDefault).sort(byId);
+const BATCH = 100;
 
 export function createCalendarStore(client: Pick<Client, 'request' | 'session'>) {
   let state = initial();
@@ -30,6 +35,8 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
   let syncing: Promise<void> | null = null;
   let queued: Promise<void> | null = null;
   let loading: Promise<void> | null = null;
+  let birthdays: Promise<void> = Promise.resolve();
+  let birthdayCards: Card[] | null = null; // liste en attente de la prochaine exécution
 
   const set = (patch: Partial<CalendarState>) => {
     state = { ...state, ...patch };
@@ -45,7 +52,7 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
   const calendarsPatch = (list: Cal[]) => ({
     calendars: list,
     mainId: list.find((c) => c.isDefault)?.id ?? '',
-    birthdaysId: list.find((c) => c.description === BIRTHDAY_MARK)?.id ?? '',
+    birthdaysId: birthdayCals(list)[0]?.id ?? '',
   });
 
   // Un seul chargement à la fois : les appels concurrents partagent la promesse (sinon agendas en double).
@@ -258,6 +265,67 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
     for (const id of ids) await update(id, { status: 'cancelled' }, { send: false });
   }
 
+  // Agenda Anniversaires recopié depuis les contacts. Une exécution à la fois ; les appels pendant l'une d'elles
+  // n'en relancent qu'une, avec la dernière liste. Toute erreur est journalisée, jamais propagée.
+  function syncBirthdays(cards: Card[]): Promise<void> {
+    const queued = birthdayCards !== null;
+    birthdayCards = cards;
+    if (!queued) birthdays = birthdays.then(() => {
+      const c = birthdayCards!;
+      birthdayCards = null;
+      return birthdaysOnce(c);
+    });
+    return birthdays;
+  }
+
+  async function birthdaysOnce(cards: Card[]) {
+    const g = gen;
+    const warn = (what: string, detail: unknown) => console.warn(`anniversaires : ${what}`, detail);
+    try {
+      await sync();
+      if (g !== gen || state.status !== 'ready') return;
+      const [keep, ...dups] = birthdayCals(state.calendars);
+      let id: string | undefined = keep?.id;
+      if (!id) {
+        const create = { b: { name: BIRTHDAY_CALENDAR, description: BIRTHDAY_MARK, color: '#d97757', timeZone: browserZone(), defaultAlertsWithoutTime: reminderAlerts('eve9') } };
+        const r = result<SetResult>(await call([['Calendar/set', { create }, 's']]), 's');
+        id = r.created?.b?.id;
+        if (!id) return warn('agenda non créé', r.notCreated);
+      } else if (dups.length) {
+        const r = result<SetResult>(await call([['Calendar/set', { destroy: dups.map((c) => c.id), onDestroyRemoveEvents: true }, 's']]), 's');
+        const bad = Object.values(r.notDestroyed ?? {}).filter((e) => e.type !== 'notFound');
+        if (bad.length) warn('doublon non supprimé', bad);
+      }
+      await sync(); // plan sur un état frais
+      if (g !== gen) return;
+      const cal = id;
+      const plan = planBirthdays(cards, state.events.filter((e) => e.calendarIds[cal]));
+      type Op = { k: 'create' | 'update' | 'destroy'; id: string; v?: unknown };
+      const ops: Op[] = [
+        ...plan.destroy.map((x): Op => ({ k: 'destroy', id: x })),
+        ...Object.entries(plan.update).map(([x, v]): Op => ({ k: 'update', id: x, v })),
+        ...plan.create.map((e, i): Op => ({ k: 'create', id: `b${i}`, v: { ...e, calendarIds: { [cal]: true } } })),
+      ];
+      for (let i = 0; i < ops.length; i += BATCH) {
+        const part = ops.slice(i, i + BATCH);
+        const of = (k: Op['k']) => part.filter((o) => o.k === k);
+        const r = result<SetResult>(await call([['CalendarEvent/set', {
+          create: Object.fromEntries(of('create').map((o) => [o.id, o.v])),
+          update: Object.fromEntries(of('update').map((o) => [o.id, o.v])),
+          destroy: of('destroy').map((o) => o.id),
+          sendSchedulingMessages: true, // aucun participant : rien n'est envoyé
+        }, 's']]), 's');
+        if (g !== gen) return;
+        // Évènement déjà supprimé par un autre appareil : sans conséquence.
+        const bad = { ...r.notCreated, ...r.notUpdated, ...Object.fromEntries(Object.entries(r.notDestroyed ?? {}).filter(([, e]) => e.type !== 'notFound')) };
+        if (Object.keys(bad).length) warn('écritures refusées', bad);
+      }
+      if (ops.length) await sync();
+    } catch (e) {
+      warn('synchronisation impossible', e);
+    }
+  }
+
   function reset() {
     gen++;
     rangeSeq++;
@@ -276,7 +344,7 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    load, sync, showRange, create, update, destroy, lookupUid, parse, respond, markCancelled, reset,
+    load, sync, showRange, create, update, destroy, lookupUid, parse, respond, markCancelled, syncBirthdays, reset,
   };
 }
 

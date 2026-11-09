@@ -5,6 +5,7 @@ import { placeOccurrences } from '../../app/agendaLayout';
 import { isoDay } from '../../app/format';
 import { navigate, type Route } from '../../app/route';
 import { useMedia } from '../../app/useMedia';
+import { cardUidOf } from '../../jmap/birthdays';
 import { changedProps, fromEvent, myStatus, newForm, reminderAlerts, toEvent, type CalEvent, type EventForm, type Occurrence, type Reminder } from '../../jmap/calendar';
 import type { CalendarState, CalendarStore } from '../../jmap/calendarStore';
 import type { Suggestion } from '../../jmap/suggest';
@@ -33,9 +34,10 @@ const shiftMonth = (day: string, n: number) => {
   return d.toISOString().slice(0, 10);
 };
 
-export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, onToast, beforeReminder = async () => true }: {
+export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, onToast, beforeReminder = async () => true, contactId = () => undefined }: {
   store: CalendarStore; state: CalendarState; route: AgendaRoute; onLogout: () => void; onOpenNav: () => void;
   suggest: (q: string, exclude: string[]) => Suggestion[]; onToast: (msg: string) => void; beforeReminder?: () => Promise<boolean>;
+  contactId?: (cardUid: string) => string | undefined; // contact d'un évènement de l'agenda Anniversaires
 }) {
   const phone = useMedia('(max-width: 639px)'); // rupture de @container app
   const view = route.view ?? (phone ? 'list' : 'week');
@@ -70,9 +72,10 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, 
 
   const title = view === 'month' ? monthTitle.format(utcDate(date)) : dayTitle.formatRange(utcDate(first), utcDate(last));
   const master = route.event ? state.events.find((e) => e.id === route.event) : undefined;
-  // Série entière : le maître seulement ; l'agenda Anniversaires est en lecture seule (tâche 8).
+  // Série entière : le maître seulement ; l'agenda Anniversaires est en lecture seule (on modifie le contact).
   const writable = !!master && !master.calendarIds[state.birthdaysId];
   const mine = writable && master.isOrigin !== false;
+  const cardId = master && !writable ? contactId(cardUidOf(master.uid) ?? '') : undefined;
 
   const save = async (f: EventForm) => {
     const existing = editing?.event;
@@ -171,7 +174,8 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, 
         <EventSheet event={master} occ={occ} identities={state.identities} onClose={close}
           onEdit={mine ? () => setEditing({ init: fromEvent(master), event: master }) : undefined}
           onDelete={writable ? () => setDeleting(master) : undefined}
-          onReminder={writable && !mine ? (r) => setReminder(master, r) : undefined} />
+          onReminder={writable && !mine ? (r) => setReminder(master, r) : undefined}
+          onEditContact={cardId ? () => navigate({ name: 'contacts', tab: 'contacts', id: cardId }) : undefined} />
       )}
       {editing && <EventEditor init={editing.init} event={editing.event} onSave={save} onClose={() => setEditing(null)} suggest={suggest} beforeReminder={beforeReminder} />}
       {deleting && (

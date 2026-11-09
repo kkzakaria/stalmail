@@ -261,7 +261,13 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     show(t.accounts.active(a.name));
   };
 
-  // Session ouverte avant l'agenda (jeton sans le scope calendars) : une reconnexion l'active ; proposée une fois par appareil.
+  // Agenda Anniversaires recopié des contacts : au chargement des deux, puis à chaque changement des cartes.
+  const bothReady = cs.status === 'ready' && calStatus === 'ready';
+  useEffect(() => {
+    if (bothReady) void calendar.syncBirthdays(cs.cards);
+  }, [bothReady, cs.cards, calendar]);
+
+    // Session ouverte avant l'agenda (jeton sans le scope calendars) : une reconnexion l'active ; proposée une fois par appareil.
   useEffect(() => {
     if (calStatus !== 'off' || localStorage.getItem(RELOGIN_KEY)) return;
     localStorage.setItem(RELOGIN_KEY, '1');
@@ -519,7 +525,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
         ) : route.name === 'contacts' ? (
           <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => exactRecent(result<{ list: RecentMail[] }>(r, 'g').list, emails))} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
         ) : route.name === 'agenda' ? (
-          <AgendaView store={calendar} state={cal} route={route} onLogout={onLogout} onOpenNav={() => setNavOpen(true)} suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)} onToast={(msg) => show(msg)} />
+          <AgendaView store={calendar} state={cal} route={route} onLogout={onLogout} onOpenNav={() => setNavOpen(true)} suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)} onToast={(msg) => show(msg)} contactId={(uid) => cs.cards.find((c) => c.uid === uid)?.id} />
         ) : (
           <>
             <MailList
