@@ -18,11 +18,15 @@ export function App({ auth, client, store, contacts, calendar }: { auth: Auth; c
       store.reset();
       contacts.reset();
       calendar.reset();
-      // Sans jeton : désabonnement du navigateur, index du service worker effacé. Pas pendant un renouvellement lent
-      // au chargement (session encore stockée) : l'abonnement serait recréé à chaque ouverture.
-      if (!auth.hasStoredSession()) void forgetReminders();
       rememberAccount(null);
     }
-  }, [authenticated, auth, client, store, contacts, calendar]);
+  }, [authenticated, client, store, contacts, calendar]);
+  // Ni jeton ni session stockée (déconnexion, invalid_grant même après l'attente de main.tsx, autre onglet, expiration) :
+  // désabonnement du navigateur, index du service worker effacé. Pas pendant un renouvellement lent au chargement
+  // (session encore stockée) : l'abonnement serait recréé à chaque ouverture.
+  const stored = useSyncExternalStore(auth.subscribe, auth.hasStoredSession);
+  useEffect(() => {
+    if (!authenticated && !stored) void forgetReminders();
+  }, [authenticated, stored]);
   return authenticated ? <MailApp client={client} store={store} contacts={contacts} calendar={calendar} onLogout={auth.logout} /> : <Login auth={auth} />;
 }

@@ -184,7 +184,9 @@ export function createAuth(deps: AuthDeps) {
       return () => void listeners.delete(listener);
     },
     onStorage(key: string | null, newValue: string | null) {
-      if ((key === REFRESH_KEY || key === null) && newValue === null && access) clearSession();
+      if (key !== REFRESH_KEY && key !== null) return;
+      if (newValue === null && access) clearSession();
+      else emit(); // hasStoredSession a pu changer (page de connexion, session stockée effacée ou écrite ailleurs)
     },
   };
 }

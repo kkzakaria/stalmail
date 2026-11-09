@@ -71,6 +71,14 @@ export async function writeAlertIndex(i: AlertIndex): Promise<void> {
   }
 }
 
+async function dropVerify() {
+  try {
+    await (await caches.open(STORE)).delete(VERIFY);
+  } catch {
+    // stockage indisponible : un code périmé sera de nouveau ignoré
+  }
+}
+
 let gen = 0; // forgetReminders() invalide un abonnement en cours
 let chain: Promise<void> = Promise.resolve(); // un seul passage à la fois (démarrage, retour au premier plan, vérification)
 
@@ -95,6 +103,13 @@ async function run(client: Pick<Client, 'request' | 'session'>, pendingArg?: { i
   const expires = utc(Date.now() + 7 * DAY); // écrêtée par Stalwart
   const { keys } = sub.toJSON() as { keys: { p256dh: string; auth: string } };
   const target = plan.renew;
+  // Code lu : consommé ici, accepté ou non, ou périmé (id qui n'est à aucun de mes abonnements) ; jamais rejoué.
+  if (pending) await dropVerify();
+  if (!target && !plan.create) {
+    // Mon abonnement attend sa vérification (code périmé ignoré) : rien d'autre à faire que d'ôter mes doublons.
+    if (plan.destroy.length) await client.request([['PushSubscription/set', { destroy: plan.destroy }, 's']], NO_ACCOUNT);
+    return set({ status: 'off', until: state.until });
+  }
   const r = await client.request([
     ['PushSubscription/set', {
       ...(plan.destroy.length ? { destroy: plan.destroy } : {}),
@@ -113,15 +128,8 @@ async function run(client: Pick<Client, 'request' | 'session'>, pendingArg?: { i
     return set({ status: 'off', until: c.expires });
   }
   const verified = !!target && !!res.updated && target in res.updated;
-  if (plan.verify) {
-    // Code accepté : gardé pour les passages suivants. Refusé : oublié, le prochain passage recrée l'abonnement.
-    if (verified) localStorage.setItem(SUB_KEY, JSON.stringify({ id: target, url: sub.endpoint, code: plan.verify.code } satisfies SubRecord));
-    try {
-      await (await caches.open(STORE)).delete(VERIFY);
-    } catch {
-      // stockage indisponible : un code déjà accepté est ignoré au passage suivant (code gardé)
-    }
-  }
+  // Code accepté : gardé pour les passages suivants. Refusé : 'error', le passage suivant recrée l'abonnement.
+  if (plan.verify && verified) localStorage.setItem(SUB_KEY, JSON.stringify({ id: target, url: sub.endpoint, code: plan.verify.code } satisfies SubRecord));
   const until = target ? result<{ list: { expires: string | null }[] }>(r, 'r').list[0]?.expires ?? null : null;
   set({ status: verified ? 'active' : 'error', until });
 }

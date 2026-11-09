@@ -165,6 +165,19 @@ describe('session et onglets', () => {
     expect(auth.isAuthenticated()).toBe(false);
   });
 
+  it('page de connexion (sans jeton) : la session effacée par un autre onglet prévient les abonnés', () => {
+    const storage = memoryStorage({ [REFRESH_KEY]: 'RT' });
+    const auth = createAuth({ origin: ORIGIN, fetch: fakeServer({}).fetch, storage, ...timers() });
+    let notified = 0;
+    auth.subscribe(() => notified++);
+    storage.map.delete(REFRESH_KEY); // écrit par l'autre onglet
+    auth.onStorage(REFRESH_KEY, null);
+    expect(notified).toBe(1);
+    expect(auth.hasStoredSession()).toBe(false);
+    auth.onStorage('autre.cle', null);
+    expect(notified).toBe(1);
+  });
+
   it('un renouvellement dans un autre onglet garde celui-ci connecté', async () => {
     const s = fakeServer({ '/auth/token': () => token() });
     const auth = createAuth({ origin: ORIGIN, fetch: s.fetch, storage: memoryStorage({ [REFRESH_KEY]: 'RT' }), ...timers() });

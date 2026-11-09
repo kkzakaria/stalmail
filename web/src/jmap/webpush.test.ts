@@ -35,8 +35,10 @@ describe('subscriptionPlan', () => {
     expect(subscriptionPlan([sub({ verificationCode: 'c' })], 'dev', 'https://push/x', now, null)).toEqual({ destroy: [], create: false, verify: null, renew: 'p1' }));
   it('non vérifiée, code en attente pour son id : vérification et renouvellement, rien de détruit', () =>
     expect(subscriptionPlan([sub({})], 'dev', 'https://push/x', now, { id: 'p1', code: 'k' })).toEqual({ destroy: [], create: false, verify: { id: 'p1', code: 'k' }, renew: 'p1' }));
-  it('code en attente pour une autre id : recréée', () =>
-    expect(subscriptionPlan([sub({})], 'dev', 'https://push/x', now, { id: 'p0', code: 'k' })).toEqual({ destroy: ['p1'], create: true, verify: null, renew: null }));
+  it('code périmé (id qui n’est à aucun de mes abonnements) : ignoré, l’abonnement non vérifié est gardé', () =>
+    expect(subscriptionPlan([sub({})], 'dev', 'https://push/x', now, { id: 'p0', code: 'k' })).toEqual({ destroy: [], create: false, verify: null, renew: null }));
+  it('code périmé, aucun abonnement : création', () =>
+    expect(subscriptionPlan([], 'dev', 'https://push/x', now, { id: 'p0', code: 'k' })).toEqual({ destroy: [], create: true, verify: null, renew: null }));
   it('url changée : détruite et recréée', () =>
     expect(subscriptionPlan([sub({ verificationCode: 'c' })], 'dev', 'https://push/y', now, null)).toEqual({ destroy: ['p1'], create: true, verify: null, renew: null }));
   it('non vérifiée sans code : détruite et recréée', () =>

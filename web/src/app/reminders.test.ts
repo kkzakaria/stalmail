@@ -106,6 +106,33 @@ describe('ensureSubscription', () => {
   });
 });
 
+describe('ensureSubscription : codes périmés ou refusés', () => {
+  const unverified = [{ id: 'p1', deviceClientId: 'dev', expires: '2026-11-12T10:00:00Z', verificationCode: null }];
+  it('code pour une id qui n’est à aucun de mes abonnements : ignoré et effacé, rien de détruit ni créé', async () => {
+    const t = setup({ verify: { id: 'p0', code: 'old' }, subs: unverified });
+    t.store.set('stalmail.deviceId', 'dev');
+    t.store.set('stalmail.pushSub', JSON.stringify({ id: 'p1', url: ENDPOINT, code: null }));
+    await ensureSubscription(t.client);
+    expect(t.calls.flatMap((x) => x.calls).some((c) => c[0] === 'PushSubscription/set')).toBe(false);
+    expect(t.files.has('/__verify.json')).toBe(false);
+    expect(JSON.parse(t.store.get('stalmail.pushSub')!).id).toBe('p1');
+  });
+  it('code refusé par le serveur : erreur, code effacé', async () => {
+    const t = setup({ verify: { id: 'p1', code: 'bad' }, subs: unverified });
+    t.store.set('stalmail.deviceId', 'dev');
+    t.store.set('stalmail.pushSub', JSON.stringify({ id: 'p1', url: ENDPOINT, code: null }));
+    const base = t.client.request;
+    t.client.request = vi.fn(async (c: Invocation[], o?: unknown) => {
+      const r = await base(c, o as never);
+      return r.map((x): Invocation => (x[0] === 'PushSubscription/set' ? [x[0], { notUpdated: { p1: { type: 'invalidProperties' } } }, x[2]] : x));
+    }) as Client['request'];
+    await ensureSubscription(t.client);
+    expect(getReminders().status).toBe('error');
+    expect(t.files.has('/__verify.json')).toBe(false);
+    expect(JSON.parse(t.store.get('stalmail.pushSub')!).code).toBeNull();
+  });
+});
+
 it('writeAlertIndex : stockage du service worker, clé /__alerts.json', async () => {
   const t = setup();
   await writeAlertIndex({ labels: { reminder: 'R', verified: 'V' }, events: {} });

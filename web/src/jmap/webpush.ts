@@ -26,9 +26,14 @@ export interface RemoteSub { id: string; deviceClientId: string; url: string; ex
 export function subscriptionPlan(list: RemoteSub[], deviceId: string, endpoint: string, now: Date, pending: { id: string; code: string } | null):
   { destroy: string[]; create: boolean; verify: { id: string; code: string } | null; renew: string | null } {
   const mine = list.filter((s) => s.deviceClientId === deviceId);
-  const live = mine.find((s) => s.url === endpoint && (!s.expires || Date.parse(s.expires) > now.getTime()) && (s.verificationCode || pending?.id === s.id));
-  if (!live) return { destroy: mine.map((s) => s.id), create: true, verify: null, renew: null };
-  return { destroy: mine.filter((s) => s !== live).map((s) => s.id), create: false, verify: live.verificationCode ? null : pending, renew: live.id };
+  // Code périmé (vérification tardive d'un abonnement déjà remplacé) : ignoré, il ne fait rien détruire.
+  const stale = !!pending && !mine.some((s) => s.id === pending.id);
+  const usable = mine.find((s) => s.url === endpoint && (!s.expires || Date.parse(s.expires) > now.getTime()));
+  const others = mine.filter((s) => s !== usable).map((s) => s.id);
+  if (usable?.verificationCode) return { destroy: others, create: false, verify: null, renew: usable.id };
+  if (usable && pending?.id === usable.id) return { destroy: others, create: false, verify: pending, renew: usable.id };
+  if (usable && stale) return { destroy: others, create: false, verify: null, renew: null }; // attend sa propre vérification
+  return { destroy: mine.map((s) => s.id), create: true, verify: null, renew: null };
 }
 
 export interface AlertIndex { labels: { reminder: string; verified: string }; events: Record<string, { title?: string; utcStart?: string; start: string; timeZone: string | null; allDay: boolean }> }
