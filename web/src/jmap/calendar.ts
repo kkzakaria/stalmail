@@ -3,7 +3,10 @@
 import { t } from '../strings';
 import { parseRecipients, formatRecipients } from './compose';
 
-export interface Cal { id: string; name: string; description: string | null; color: string | null; isVisible: boolean; isDefault: boolean; timeZone: string | null; sortOrder: number }
+export interface Cal {
+  id: string; name: string; description: string | null; color: string | null; isVisible: boolean; isDefault: boolean; timeZone: string | null; sortOrder: number;
+  defaultAlertsWithTime?: Record<string, Alert> | null; defaultAlertsWithoutTime?: Record<string, Alert> | null; // appliquées si useDefaultAlerts
+}
 export type PartStat = 'needs-action' | 'accepted' | 'declined' | 'tentative';
 export interface Participant { calendarAddress?: string; name?: string; roles?: Record<string, true>; participationStatus?: PartStat; expectReply?: boolean }
 export interface Alert { '@type': 'Alert'; trigger: { '@type': 'OffsetTrigger'; offset: string; relativeTo?: 'start' }; action: 'display' | 'email' }

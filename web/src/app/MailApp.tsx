@@ -7,6 +7,7 @@ import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, 
 import { useCalendar, type CalendarStore } from '../jmap/calendarStore';
 import { useContacts, type ContactStore } from '../jmap/contactStore';
 import { startPush } from '../jmap/push';
+import { alertIndex } from '../jmap/webpush';
 import { suggest } from '../jmap/suggest';
 import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
@@ -29,6 +30,7 @@ import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, removeLabelColor, saveLabelColor } from './labels';
 import { chime, summary, systemNotify, unlockOnFirstGesture } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
+import { disableReminders, startReminders, writeAlertIndex } from './reminders';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
@@ -126,11 +128,13 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     let push: { stop: () => void } | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     let onVisible: (() => void) | undefined;
+    let stopReminders: (() => void) | undefined;
     let cancelled = false;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
       void contacts.load(); // un échec n'affecte pas le courrier (état 'error')
       void calendar.load(); // idem ; sans le scope calendars : état 'off'
+      stopReminders = startReminders(client); // service worker, abonnement Web Push renouvelé (clé VAPID de la session)
       const types = `Email,Mailbox,ContactCard${client.session()!.calendars ? ',Calendar,CalendarEvent,CalendarAlert' : ''}`;
       push = startPush({
         types, url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed,
@@ -149,6 +153,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     return () => {
       cancelled = true;
       push?.stop();
+      stopReminders?.();
       clearInterval(poll);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };
@@ -266,6 +271,11 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   useEffect(() => {
     if (bothReady) void calendar.syncBirthdays(cs.cards);
   }, [bothReady, cs.cards, calendar]);
+
+  // Index lu par le service worker pour le texte des rappels (titres, instants, libellés ; aucun jeton).
+  useEffect(() => {
+    if (calStatus === 'ready') void writeAlertIndex(alertIndex(cal.events, cal.calendars, { reminder: t.calendar.pushReminder, verified: t.calendar.pushVerified }));
+  }, [calStatus, cal.events, cal.calendars]);
 
   // Session ouverte avant l'agenda (jeton sans le scope calendars) : une reconnexion l'active ; proposée une fois par appareil.
   useEffect(() => {
@@ -620,7 +630,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
         )}
       </div>
       {confirm?.kind === 'logout' && (
-        <ConfirmModal icon="logout" title={t.logout.title} text={t.logout.text} cancel={t.logout.cancel} confirm={t.logout.confirm} onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); onLogout(); }} />
+        <ConfirmModal icon="logout" title={t.logout.title} text={t.logout.text} cancel={t.logout.cancel} confirm={t.logout.confirm} onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); void disableReminders(client).finally(onLogout); }} />
       )}
       {confirm?.kind === 'label' && (
         <ConfirmModal icon="tag" title={t.settings.deleteLabelTitle(confirm.label.name)} text={t.settings.deleteLabelText} cancel={t.settings.labelCancel} confirm={t.settings.deleteLabelConfirm} onCancel={() => setConfirm(null)} onConfirm={() => void deleteLabel(confirm.label)} />

@@ -709,5 +709,8 @@ export const t = {
     wedding: (name: string) => `Anniversaire de mariage ${de(name)}`,
     anniversary: (name: string) => `Date anniversaire ${de(name)}`,
     editContact: 'Modifier le contact',
+    // Libellés du service worker (public/sw.js n'en contient aucun) : notification sans évènement connu, vérification.
+    pushReminder: 'Rappel d’agenda',
+    pushVerified: 'Rappels de l’agenda activés sur cet appareil',
   },
 } as const;

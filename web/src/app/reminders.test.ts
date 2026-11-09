@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Client, Invocation } from '../jmap/client';
+import { disableReminders, ensureSubscription, forgetReminders, getReminders, writeAlertIndex } from './reminders';
+
+const ENDPOINT = 'https://push.example/abc';
+
+function setup(opts: { subs?: unknown[]; verify?: { id: string; code: string } } = {}) {
+  const unsubscribe = vi.fn(async () => true);
+  const browserSub = { endpoint: ENDPOINT, unsubscribe, options: { applicationServerKey: new Uint8Array([1, 2, 3]).buffer }, toJSON: () => ({ endpoint: ENDPOINT, keys: { p256dh: 'P', auth: 'A' } }) };
+  const subscribe = vi.fn(async () => browserSub);
+  const registration = { pushManager: { getSubscription: vi.fn(async () => browserSub), subscribe } };
+  const files = new Map<string, string>();
+  if (opts.verify) files.set('/__verify.json', JSON.stringify(opts.verify));
+  const cache = {
+    match: vi.fn(async (k: string) => (files.has(k) ? new Response(files.get(k)) : undefined)),
+    put: vi.fn(async (k: string, r: Response) => void files.set(k, await r.text())),
+    delete: vi.fn(async (k: string) => files.delete(k)),
+  };
+  const caches = { open: vi.fn(async () => cache), delete: vi.fn(async () => true) };
+  const store = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) });
+  vi.stubGlobal('caches', caches);
+  vi.stubGlobal('navigator', {
+    userAgent: 'Chrome', maxTouchPoints: 0,
+    serviceWorker: { register: vi.fn(async () => registration), ready: Promise.resolve(registration), getRegistration: vi.fn(async () => registration), addEventListener: vi.fn(), startMessages: vi.fn() },
+  });
+  vi.stubGlobal('Notification', { permission: 'granted' });
+  const calls: { calls: Invocation[]; opts: unknown }[] = [];
+  const request = vi.fn(async (c: Invocation[], o: unknown) => {
+    calls.push({ calls: c, opts: o });
+    return c.map(([m, args, id]): Invocation => {
+      if (m === 'PushSubscription/get') return [m, { list: args.ids ? [{ id: 'p1', deviceClientId: store.get('stalmail.deviceId'), expires: '2026-11-16T10:00:00Z' }] : opts.subs ?? [] }, id];
+      return [m, { created: args.create ? { s: { id: 'p9', expires: '2026-11-16T10:00:00Z' } } : null, updated: args.update ? { p1: null } : null, destroyed: args.destroy ?? null }, id];
+    });
+  });
+  const client = { request, session: () => ({ vapidKey: 'AQID' }) } as unknown as Client;
+  return { client, calls, unsubscribe, subscribe, caches, cache, files, store };
+}
+
+beforeEach(() => vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+afterEach(() => vi.unstubAllGlobals());
+
+describe('forgetReminders', () => {
+  it('désabonne le navigateur et efface le stockage du service worker, sans aucun appel JMAP', async () => {
+    const t = setup();
+    t.store.set('stalmail.pushSub', '{"id":"p1"}');
+    await forgetReminders();
+    expect(t.unsubscribe).toHaveBeenCalled();
+    expect(t.caches.delete).toHaveBeenCalledWith('stalmail-alerts');
+    expect(t.client.request).not.toHaveBeenCalled();
+    expect(t.store.has('stalmail.pushSub')).toBe(false);
+    expect(getReminders()).toEqual({ status: 'off', until: null });
+  });
+});
+
+describe('disableReminders', () => {
+  it('détruit les abonnements de cet appareil sur le serveur (sans accountId), puis oublie', async () => {
+    const t = setup();
+    t.store.set('stalmail.deviceId', 'dev');
+    const subs = [{ id: 'p1', deviceClientId: 'dev', expires: null }, { id: 'o', deviceClientId: 'other', expires: null }];
+    t.client.request = vi.fn(async (c: Invocation[], o?: unknown) => {
+      t.calls.push({ calls: c, opts: o });
+      return c.map(([m, , id]): Invocation => [m, m.endsWith('/get') ? { list: subs } : { destroyed: ['p1'] }, id]);
+    }) as Client['request'];
+    await disableReminders(t.client);
+    const set = t.calls.flatMap((x) => x.calls.map((c) => ({ c, opts: x.opts }))).find((x) => x.c[0] === 'PushSubscription/set')!;
+    expect(set.c[1]).toEqual({ destroy: ['p1'] });
+    expect(set.opts).toEqual({ noAccount: true });
+    expect(t.unsubscribe).toHaveBeenCalled();
+    expect(t.caches.delete).toHaveBeenCalledWith('stalmail-alerts');
+  });
+  it('serveur muet : borné à 3 s, oublie quand même', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.client.request = vi.fn(() => new Promise<Invocation[]>(() => {})) as Client['request'];
+    const done = disableReminders(t.client);
+    await vi.advanceTimersByTimeAsync(3000);
+    await done;
+    expect(t.unsubscribe).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});
+
+describe('ensureSubscription', () => {
+  it('aucun abonnement : création avec clés et types, sans accountId', async () => {
+    const t = setup();
+    await ensureSubscription(t.client);
+    const set = t.calls.flatMap((x) => x.calls).find((c) => c[0] === 'PushSubscription/set')!;
+    const create = (set[1].create as Record<string, Record<string, unknown>>).s;
+    expect(create).toMatchObject({ deviceClientId: t.store.get('stalmail.deviceId'), url: ENDPOINT, keys: { p256dh: 'P', auth: 'A' }, types: ['CalendarAlert'] });
+    expect(t.calls.every((x) => (x.opts as { noAccount: boolean }).noAccount)).toBe(true);
+    expect(JSON.parse(t.store.get('stalmail.pushSub')!)).toEqual({ id: 'p9', url: ENDPOINT, code: null });
+    expect(getReminders()).toEqual({ status: 'off', until: '2026-11-16T10:00:00Z' }); // en attente de vérification
+  });
+  it('code de vérification en attente : update {verificationCode}, pas de création', async () => {
+    const t = setup({ verify: { id: 'p1', code: 'k' }, subs: [{ id: 'p1', deviceClientId: 'dev', expires: '2026-11-12T10:00:00Z', verificationCode: null }] });
+    t.store.set('stalmail.deviceId', 'dev');
+    t.store.set('stalmail.pushSub', JSON.stringify({ id: 'p1', url: ENDPOINT, code: null }));
+    await ensureSubscription(t.client);
+    const set = t.calls.flatMap((x) => x.calls).find((c) => c[0] === 'PushSubscription/set')!;
+    expect(set[1].create).toBeUndefined();
+    expect((set[1].update as Record<string, Record<string, unknown>>).p1).toMatchObject({ verificationCode: 'k' });
+    expect(JSON.parse(t.store.get('stalmail.pushSub')!).code).toBe('k');
+    expect(t.files.has('/__verify.json')).toBe(false);
+    expect(getReminders()).toEqual({ status: 'active', until: '2026-11-16T10:00:00Z' });
+  });
+});
+
+it('writeAlertIndex : stockage du service worker, clé /__alerts.json', async () => {
+  const t = setup();
+  await writeAlertIndex({ labels: { reminder: 'R', verified: 'V' }, events: {} });
+  expect(t.caches.open).toHaveBeenCalledWith('stalmail-alerts');
+  expect(JSON.parse(t.files.get('/__alerts.json')!)).toEqual({ labels: { reminder: 'R', verified: 'V' }, events: {} });
+});
