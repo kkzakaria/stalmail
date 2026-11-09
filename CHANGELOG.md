@@ -15,7 +15,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ### Modifié
 - `install.sh` donne au webmail l'accès aux agendas et passe en français les comptes restés en anglais (langue par défaut de Stalwart), à chaque `./install.sh` et mise à jour.
-- Les boutons Oui/Non des invitations reçues par vos correspondants mènent aux pages de réponse de Stalwart sur le port d'administration (`https://<nom d'hôte>:8443/calendar/rsvp`), séparées du webmail pour la sécurité. Un réseau qui bloque ce port empêche seulement ces boutons : le correspondant peut toujours répondre depuis son agenda.
+- Les boutons Oui/Non des invitations reçues par vos correspondants mènent aux pages de réponse de Stalwart sur le port d'administration (8443 par défaut, `https://<nom d'hôte>:<port>/calendar/rsvp`), séparées du webmail pour la sécurité. Un réseau qui bloque ce port empêche seulement ces boutons : le correspondant peut toujours répondre depuis son agenda.
 
 ### Migration
 - Reconnectez-vous une fois au webmail.

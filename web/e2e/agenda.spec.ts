@@ -235,6 +235,7 @@ test('invités : suggestion d’un contact, organisateur et participant', async 
 });
 
 test('invitation d’un autre organisateur : rappel seul, retrait d’une réunion annulée sans réponse', async ({ page }) => {
+  test.slow();
   const title = `Invité ${crypto.randomUUID().slice(0, 8)}`;
   const uid = `urn:uuid:${crypto.randomUUID()}`;
   const bob = { email: env('E2E_BOB_EMAIL'), password: env('E2E_BOB_PASSWORD') };

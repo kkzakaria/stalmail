@@ -62,8 +62,8 @@ describe('inviteAction', () => {
     expect(inviteAction(parsed({ method: 'cancel' }), ms, ME, 'ALICE@a.fr')).toEqual({ kind: 'cancelled', ids: ['e1'] });
   });
 
-  it('cancel dont l’expéditeur n’est pas l’organisateur → ids vide', () => {
-    expect(inviteAction(parsed({ method: 'cancel' }), [master('e1')], ME, 'mallory@m.fr')).toEqual({ kind: 'cancelled', ids: [] });
+  it('cancel dont l’expéditeur n’est pas l’organisateur → info (ni libellé d’annulation ni bouton)', () => {
+    expect(inviteAction(parsed({ method: 'cancel' }), [master('e1')], ME, 'mallory@m.fr')).toEqual({ kind: 'info' });
   });
 
   it('organisateur = une de mes adresses (invitation forgée à mon nom) → info, request comme cancel', () => {

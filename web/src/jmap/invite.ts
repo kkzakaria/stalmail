@@ -34,8 +34,9 @@ export function inviteAction(p: ParsedEvent | undefined, masters: CalEvent[], id
   if (method === 'cancel') {
     // Vieille annulation rouverte après une nouvelle invitation : périmée.
     if (masters.some((m) => (p.sequence ?? 0) < (m.sequence ?? 0))) return { kind: 'info' };
-    const byOrganizer = lower(from) === organizer.replace(/^mailto:/, '');
-    return { kind: 'cancelled', ids: byOrganizer ? masters.filter((m) => theirs(m) && m.status !== 'cancelled').map((m) => m.id) : [] };
+    // Annulation d'un autre expéditeur que l'organisateur : information seule, ni libellé d'annulation ni bouton.
+    if (lower(from) !== organizer.replace(/^mailto:/, '')) return { kind: 'info' };
+    return { kind: 'cancelled', ids: masters.filter((m) => theirs(m) && m.status !== 'cancelled').map((m) => m.id) };
   }
   if (!myParticipantId(p, identities) || !masters.every(theirs) || masters.some((m) => m.status === 'cancelled')) return { kind: 'info' };
   const [m] = [...masters].sort((a, b) => (a.id < b.id ? -1 : 1));
