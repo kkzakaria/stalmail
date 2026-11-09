@@ -502,10 +502,12 @@ describe('calendarStore', () => {
       await Promise.all([first, queued]);
       const uids = f.calls('CalendarEvent/set').flatMap((c) => Object.values<Args>(c.args.create ?? {}).map((e) => e.uid));
       expect(uids).not.toContain(birthdayUid('u2', 'k'));
+      // La dernière liste est oubliée aussi : un sync du nouveau compte ne la rejoue pas.
       await s.load();
-      f.log.length = 0;
-      await s.syncBirthdays([person(1)]); // clé oubliée par reset : nouveau passage
-      expect(f.calls('CalendarEvent/changes').length).toBeGreaterThan(0);
+      f.setChanges({}, ['k2']);
+      await s.sync();
+      await tick();
+      expect(f.calls('CalendarEvent/set').flatMap((c) => Object.values<Args>(c.args.create ?? {}).map((e) => e.uid))).not.toContain(birthdayUid('u2', 'k'));
     });
 
     it('mêmes cartes, mais deux agendas marqués dans l’état : un passage détruit le doublon', async () => {
@@ -538,6 +540,49 @@ describe('calendarStore', () => {
       f.db.delete('b2');
       f.setChanges({ destroyed: ['b2'] });
       await s.sync();
+      f.log.length = 0;
+      await s.syncBirthdays([person(1)]);
+      expect(f.log).toHaveLength(0);
+    });
+
+    it('cartes réémises d’abord, doublon distant reçu ensuite par le sync de l’agenda : un passage le retire', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      const ok = { ...bday('b1', 'u1', 'k2'), title: 'Anniversaire de P1' };
+      f.db.set('b1', ok);
+      const s = createCalendarStore(f.client);
+      await s.load();
+      await s.syncBirthdays([person(1)]); // push : contacts d'abord, agenda pas encore à jour
+      f.log.length = 0;
+      f.db.set('b2', { ...ok, id: 'b2' });
+      f.setChanges({ created: ['b2'] });
+      await s.sync(); // le doublon arrive par l'agenda
+      await tick();
+      expect(f.calls('CalendarEvent/set')[0]?.args.destroy).toEqual(['b2']);
+    });
+
+    it('serveur qui ne converge jamais : pas de passage à chaque push, un seul quand l’agenda change', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      const s = createCalendarStore(f.client);
+      await s.load();
+      await s.syncBirthdays([person(1)]); // créé, mais jamais renvoyé dans l'état (faux serveur sans changes)
+      expect(f.calls('CalendarEvent/set')).toHaveLength(1);
+      for (let i = 0; i < 3; i++) await s.syncBirthdays([person(1)]); // pushs sans changement d'agenda
+      await s.sync();
+      await tick();
+      expect(f.calls('CalendarEvent/set')).toHaveLength(1);
+      f.setChanges({}, ['k2']); // l'agenda change : un nouvel essai
+      await s.sync();
+      await tick();
+      expect(f.calls('CalendarEvent/set')).toHaveLength(2);
+      await s.syncBirthdays([person(1)]);
+      expect(f.calls('CalendarEvent/set')).toHaveLength(2);
+    });
+
+    it('agenda par défaut portant le marqueur : ignoré, l’état reste conforme (aucun appel)', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true, description: MARK }), cal('k2', { description: MARK })] });
+      f.db.set('b1', { ...bday('b1', 'u1', 'k2'), title: 'Anniversaire de P1' });
+      const s = createCalendarStore(f.client);
+      await s.load();
       f.log.length = 0;
       await s.syncBirthdays([person(1)]);
       expect(f.log).toHaveLength(0);

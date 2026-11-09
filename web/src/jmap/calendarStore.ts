@@ -37,7 +37,8 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
   let loading: Promise<void> | null = null;
   let birthdays: Promise<void> = Promise.resolve();
   let birthdayCards: Card[] | null = null; // liste en attente de la prochaine exécution
-  let birthdaySeen: string | null = null; // clé de la dernière liste prise en compte (birthdayKey)
+  let birthdayLast: Card[] | null = null; // dernière liste reçue : rejouée quand l'agenda change (sync)
+  let birthdayStuck: string | null = null; // passage réussi mais état non conforme : signature (cartes + états JMAP)
 
   const set = (patch: Partial<CalendarState>) => {
     state = { ...state, ...patch };
@@ -134,6 +135,7 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
     try {
       let events = state.events;
       let touched = false;
+      let calsTouched = false;
       for (let more = true; more; ) {
         const r = await call([
           ['CalendarEvent/changes', { sinceState: eventState, maxChanges: maxGet() }, 'h'],
@@ -156,8 +158,11 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
         eventState = ch.newState;
         calState = kc.newState;
         more = ch.hasMoreChanges || kc.hasMoreChanges;
+        if (cals) calsTouched = true;
         if (ids.length || ch.destroyed.length || cals) set({ events, ...(cals && calendarsPatch(cals)) }); // rien de changé : pas de rendu
       }
+      // Changement venu d'un autre appareil (doublon, agenda supprimé…) : l'agenda Anniversaires est réévalué.
+      if ((touched || calsTouched) && birthdayLast) void syncBirthdays(birthdayLast);
       if (touched && state.range) await showRange(state.range.after, state.range.before);
     } catch (e) {
       if (g !== gen) return;
@@ -268,34 +273,35 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
 
   // Agenda Anniversaires recopié depuis les contacts. Une exécution à la fois ; les appels pendant l'une d'elles
   // n'en relancent qu'une, avec la dernière liste. Toute erreur est journalisée, jamais propagée.
-  // Liste au contenu inchangé (le magasin des contacts réémet un tableau neuf à chaque passage) et état local déjà
-  // conforme : rien n'est relancé. Sinon (passage refusé, doublon ou agenda changé par un autre appareil), un passage.
+  // Appelée à chaque réémission des cartes et après chaque sync qui change l'agenda ; aucun passage (ni appel) quand
+  // l'état local est déjà conforme, ou quand un passage réussi n'a pas pu y mener sans que rien ait changé depuis.
   function syncBirthdays(cards: Card[]): Promise<void> {
-    const key = birthdayKey(cards);
-    if (key === birthdaySeen && birthdaysConverged(cards)) return birthdays;
-    birthdaySeen = key;
+    birthdayLast = cards;
+    if (birthdaysIdle(cards)) return birthdays;
     const queued = birthdayCards !== null;
     birthdayCards = cards;
     if (!queued) birthdays = birthdays.then(() => {
       const c = birthdayCards;
       birthdayCards = null;
-      return c ? birthdaysOnce(c, birthdayKey(c)) : undefined; // null : vidée par reset()
+      return c && !birthdaysIdle(c) ? birthdaysOnce(c) : undefined; // null : vidée par reset()
     });
     return birthdays;
   }
 
-  // Calculé sur l'état local, sans appel : un seul agenda marqué, aucune écriture à faire.
+  const birthdaySig = (cards: Card[]) => `${birthdayKey(cards)}|${eventState}|${calState}`;
+  const birthdaysIdle = (cards: Card[]) => birthdaysConverged(cards) || birthdayStuck === birthdaySig(cards);
+
+  // Calculé sur l'état local, sans appel, avec la même sélection que le passage : un seul agenda, aucune écriture à faire.
   function birthdaysConverged(cards: Card[]) {
-    const cals = state.calendars.filter(isBirthdayCalendar);
-    if (cals.length !== 1 || cals[0].isDefault) return false;
+    const cals = birthdayCals(state.calendars);
+    if (cals.length !== 1) return false;
     const p = planBirthdays(cards, state.events.filter((e) => e.calendarIds[cals[0].id]));
     return !p.create.length && !p.destroy.length && !Object.keys(p.update).length;
   }
 
-  async function birthdaysOnce(cards: Card[], key: string) {
+  async function birthdaysOnce(cards: Card[]) {
     const g = gen;
-    let ok = false; // passage complet et sans refus ; sinon la prochaine liste, même identique, réessaie
-    let failed = false;
+    let failed = false; // refus ou erreur : réessayé au prochain appel
     const warn = (what: string, detail: unknown) => {
       console.warn(`anniversaires : ${what}`, detail);
       failed = true;
@@ -340,11 +346,11 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
         if (Object.keys(bad).length) warn('écritures refusées', bad);
       }
       if (ops.length) await sync();
-      ok = !failed;
+      // Toujours non conforme après un passage réussi (serveur qui ne garde pas une écriture…) : pas de nouvel essai
+      // tant que ni les cartes ni l'agenda ne changent, sinon un passage à chaque push.
+      if (g === gen) birthdayStuck = failed || birthdaysConverged(cards) ? null : birthdaySig(cards);
     } catch (e) {
       warn('synchronisation impossible', e);
-    } finally {
-      if (!ok && birthdaySeen === key && g === gen) birthdaySeen = null;
     }
   }
 
@@ -357,7 +363,8 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
     queued = null;
     loading = null;
     birthdayCards = null; // aucune liste d'un compte précédent rejouée
-    birthdaySeen = null;
+    birthdayLast = null;
+    birthdayStuck = null;
     state = initial();
     listeners.forEach((l) => l());
   }
