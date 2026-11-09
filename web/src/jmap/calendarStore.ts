@@ -268,11 +268,11 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
 
   // Agenda Anniversaires recopié depuis les contacts. Une exécution à la fois ; les appels pendant l'une d'elles
   // n'en relancent qu'une, avec la dernière liste. Toute erreur est journalisée, jamais propagée.
-  // Liste au contenu inchangé (le magasin des contacts réémet un tableau neuf à chaque passage) : rien n'est relancé ;
-  // après un passage incomplet ou refusé, la même liste réessaie.
+  // Liste au contenu inchangé (le magasin des contacts réémet un tableau neuf à chaque passage) et état local déjà
+  // conforme : rien n'est relancé. Sinon (passage refusé, doublon ou agenda changé par un autre appareil), un passage.
   function syncBirthdays(cards: Card[]): Promise<void> {
     const key = birthdayKey(cards);
-    if (key === birthdaySeen) return birthdays;
+    if (key === birthdaySeen && birthdaysConverged(cards)) return birthdays;
     birthdaySeen = key;
     const queued = birthdayCards !== null;
     birthdayCards = cards;
@@ -282,6 +282,14 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
       return c ? birthdaysOnce(c, birthdayKey(c)) : undefined; // null : vidée par reset()
     });
     return birthdays;
+  }
+
+  // Calculé sur l'état local, sans appel : un seul agenda marqué, aucune écriture à faire.
+  function birthdaysConverged(cards: Card[]) {
+    const cals = state.calendars.filter(isBirthdayCalendar);
+    if (cals.length !== 1 || cals[0].isDefault) return false;
+    const p = planBirthdays(cards, state.events.filter((e) => e.calendarIds[cals[0].id]));
+    return !p.create.length && !p.destroy.length && !Object.keys(p.update).length;
   }
 
   async function birthdaysOnce(cards: Card[], key: string) {

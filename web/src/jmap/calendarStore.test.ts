@@ -88,6 +88,7 @@ function fake(opts: { calendars?: Cal[]; enabled?: boolean } = {}) {
   };
   return {
     client, log, db, blobs,
+    get calendars() { return calendars; },
     calls: (m: string) => log.filter((l) => l.method === m),
     setChanges: (c: Partial<typeof changes>, cals: string[] = []) => { version++; changes = { created: [], updated: [], destroyed: [], ...c }; calChanges = cals; },
     cannot: () => { cannot = true; },
@@ -464,6 +465,7 @@ describe('calendarStore', () => {
 
     it('cartes réémises à l’identique (tableau neuf) : aucun nouveau passage ; changées : un passage', async () => {
       const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      f.db.set('b1', { ...bday('b1', 'u1', 'k2'), title: 'Anniversaire de P1' }); // état déjà conforme
       const s = createCalendarStore(f.client);
       await s.load();
       await s.syncBirthdays([person(1)]);
@@ -504,6 +506,41 @@ describe('calendarStore', () => {
       f.log.length = 0;
       await s.syncBirthdays([person(1)]); // clé oubliée par reset : nouveau passage
       expect(f.calls('CalendarEvent/changes').length).toBeGreaterThan(0);
+    });
+
+    it('mêmes cartes, mais deux agendas marqués dans l’état : un passage détruit le doublon', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      const s = createCalendarStore(f.client);
+      await s.load();
+      await s.syncBirthdays([person(1)]);
+      f.calendars.push(cal('k3', { description: MARK })); // créé en même temps par un autre appareil
+      f.setChanges({}, ['k3']);
+      await s.sync();
+      f.log.length = 0;
+      await s.syncBirthdays([person(1)]);
+      expect(f.calls('Calendar/set')[0].args).toEqual({ destroy: ['k3'], onDestroyRemoveEvents: true });
+    });
+
+    it('mêmes cartes, mais évènement en double dans l’état : un passage le détruit ; état conforme : aucun appel', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      const ok = { ...bday('b1', 'u1', 'k2'), title: 'Anniversaire de P1' };
+      f.db.set('b1', ok);
+      const s = createCalendarStore(f.client);
+      await s.load();
+      await s.syncBirthdays([person(1)]);
+      expect(f.calls('CalendarEvent/set')).toHaveLength(0); // déjà conforme
+      f.db.set('b2', { ...ok, id: 'b2' }); // même uid écrit par un autre appareil
+      f.setChanges({ created: ['b2'] });
+      await s.sync();
+      f.log.length = 0;
+      await s.syncBirthdays([person(1)]);
+      expect(f.calls('CalendarEvent/set')[0].args.destroy).toEqual(['b2']);
+      f.db.delete('b2');
+      f.setChanges({ destroyed: ['b2'] });
+      await s.sync();
+      f.log.length = 0;
+      await s.syncBirthdays([person(1)]);
+      expect(f.log).toHaveLength(0);
     });
   });
 });
