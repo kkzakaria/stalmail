@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { t } from '../strings';
 import { JmapError, result, type Client, type Invocation } from './client';
 import { BIRTHDAY_CALENDAR, BIRTHDAY_MARK, EVENT_PROPS, OCC_PROPS, reminderAlerts, type Cal, type CalEvent, type NewEvent, type Occurrence, type PartStat } from './calendar';
-import { isBirthdayCalendar, planBirthdays } from './birthdays';
+import { birthdayKey, isBirthdayCalendar, planBirthdays } from './birthdays';
 import { byId, type Card } from './contacts';
 import { eventToCreate, inviteAction, organizedByMe, replyAlerts, type ParsedEvent } from './invite';
 
@@ -37,6 +37,7 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
   let loading: Promise<void> | null = null;
   let birthdays: Promise<void> = Promise.resolve();
   let birthdayCards: Card[] | null = null; // liste en attente de la prochaine exécution
+  let birthdaySeen: string | null = null; // clé de la dernière liste prise en compte (birthdayKey)
 
   const set = (patch: Partial<CalendarState>) => {
     state = { ...state, ...patch };
@@ -267,20 +268,30 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
 
   // Agenda Anniversaires recopié depuis les contacts. Une exécution à la fois ; les appels pendant l'une d'elles
   // n'en relancent qu'une, avec la dernière liste. Toute erreur est journalisée, jamais propagée.
+  // Liste au contenu inchangé (le magasin des contacts réémet un tableau neuf à chaque passage) : rien n'est relancé ;
+  // après un passage incomplet ou refusé, la même liste réessaie.
   function syncBirthdays(cards: Card[]): Promise<void> {
+    const key = birthdayKey(cards);
+    if (key === birthdaySeen) return birthdays;
+    birthdaySeen = key;
     const queued = birthdayCards !== null;
     birthdayCards = cards;
     if (!queued) birthdays = birthdays.then(() => {
-      const c = birthdayCards!;
+      const c = birthdayCards;
       birthdayCards = null;
-      return birthdaysOnce(c);
+      return c ? birthdaysOnce(c, birthdayKey(c)) : undefined; // null : vidée par reset()
     });
     return birthdays;
   }
 
-  async function birthdaysOnce(cards: Card[]) {
+  async function birthdaysOnce(cards: Card[], key: string) {
     const g = gen;
-    const warn = (what: string, detail: unknown) => console.warn(`anniversaires : ${what}`, detail);
+    let ok = false; // passage complet et sans refus ; sinon la prochaine liste, même identique, réessaie
+    let failed = false;
+    const warn = (what: string, detail: unknown) => {
+      console.warn(`anniversaires : ${what}`, detail);
+      failed = true;
+    };
     try {
       await sync();
       if (g !== gen || state.status !== 'ready') return;
@@ -321,8 +332,11 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
         if (Object.keys(bad).length) warn('écritures refusées', bad);
       }
       if (ops.length) await sync();
+      ok = !failed;
     } catch (e) {
       warn('synchronisation impossible', e);
+    } finally {
+      if (!ok && birthdaySeen === key && g === gen) birthdaySeen = null;
     }
   }
 
@@ -334,6 +348,8 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
     syncing = null;
     queued = null;
     loading = null;
+    birthdayCards = null; // aucune liste d'un compte précédent rejouée
+    birthdaySeen = null;
     state = initial();
     listeners.forEach((l) => l());
   }

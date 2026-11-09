@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CalEvent } from './calendar';
 import type { Card } from './contacts';
-import { birthdayEvents, birthdayOf, birthdayPatch, birthdayUid, cardUidOf, isBirthdayCalendar, planBirthdays } from './birthdays';
+import { birthdayEvents, birthdayKey, birthdayOf, birthdayPatch, birthdayUid, cardUidOf, isBirthdayCalendar, planBirthdays } from './birthdays';
 
 const UID = 'urn:uuid:1b2c';
 const card = (o: Partial<Card> = {}): Card => ({
@@ -101,5 +101,24 @@ describe('anniversaires des contacts', () => {
     const c = { id: 'k', name: 'Anniversaires', description: 'stalmail:birthdays', color: null, isVisible: true, isDefault: false, timeZone: null, sortOrder: 0 };
     expect(isBirthdayCalendar(c)).toBe(true);
     expect(isBirthdayCalendar({ ...c, description: null })).toBe(false);
+  });
+
+  it('birthdayPatch : les autres propriétés de l’entrée birth sont gardées (place, inconnues)', () => {
+    const c = card({ anniversaries: {
+      k1: { '@type': 'Anniversary', kind: 'birth', date: { year: 1990, month: 3, day: 14 }, place: { full: 'Lyon' }, 'x:extra': 1 } as never,
+      w: { kind: 'wedding', date: { month: 6, day: 20 } },
+    } });
+    expect(birthdayPatch(c, { day: 2, month: 4 }).anniversaries).toEqual({
+      k1: { '@type': 'Anniversary', kind: 'birth', date: { '@type': 'PartialDate', month: 4, day: 2 }, place: { full: 'Lyon' }, 'x:extra': 1 },
+      w: { kind: 'wedding', date: { month: 6, day: 20 } },
+    });
+  });
+
+  it('birthdayKey : même contenu (tableau neuf, autre ordre, autre champ) → même clé ; nom ou date changés → autre clé', () => {
+    const a = card(), b = card({ id: 'c2', uid: 'u2', name: { full: 'Paul' } });
+    const k = birthdayKey([a, b]);
+    expect(birthdayKey([{ ...b }, { ...a, phones: { p: { number: '01' } } }])).toBe(k);
+    expect(birthdayKey([a, { ...b, name: { full: 'Pierre' } }])).not.toBe(k);
+    expect(birthdayKey([a, { ...b, anniversaries: { x: { kind: 'birth', date: { month: 1, day: 1 } } } }])).not.toBe(k);
   });
 });

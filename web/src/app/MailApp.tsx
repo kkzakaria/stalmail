@@ -267,7 +267,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     if (bothReady) void calendar.syncBirthdays(cs.cards);
   }, [bothReady, cs.cards, calendar]);
 
-    // Session ouverte avant l'agenda (jeton sans le scope calendars) : une reconnexion l'active ; proposée une fois par appareil.
+  // Session ouverte avant l'agenda (jeton sans le scope calendars) : une reconnexion l'active ; proposée une fois par appareil.
   useEffect(() => {
     if (calStatus !== 'off' || localStorage.getItem(RELOGIN_KEY)) return;
     localStorage.setItem(RELOGIN_KEY, '1');

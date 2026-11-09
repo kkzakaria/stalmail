@@ -461,5 +461,49 @@ describe('calendarStore', () => {
       const uids = f.calls('CalendarEvent/set').flatMap((c) => Object.values<Args>(c.args.create ?? {}).map((e) => e.uid));
       expect(uids).toEqual([birthdayUid('u1', 'k'), birthdayUid('u3', 'k')]);
     });
+
+    it('cartes réémises à l’identique (tableau neuf) : aucun nouveau passage ; changées : un passage', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      const s = createCalendarStore(f.client);
+      await s.load();
+      await s.syncBirthdays([person(1)]);
+      const n = f.log.length;
+      await s.syncBirthdays([person(1)]);
+      await s.syncBirthdays([{ ...person(1), phones: { p: { number: '01' } } }]);
+      expect(f.log.length).toBe(n);
+      await s.syncBirthdays([person(1, { name: { full: 'Autre' } })]);
+      expect(f.log.length).toBeGreaterThan(n);
+    });
+
+    it('passage refusé : la même liste réessaie', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      const s = createCalendarStore(f.client);
+      await s.load();
+      const bad = [person(1, { name: { full: 'BAD' } })];
+      await s.syncBirthdays(bad);
+      expect(warn).toHaveBeenCalledTimes(1);
+      await s.syncBirthdays(bad);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(f.calls('CalendarEvent/set')).toHaveLength(2);
+      warn.mockRestore();
+    });
+
+    it('reset : la liste en attente d’un compte précédent n’est pas rejouée', async () => {
+      const f = fake({ calendars: [cal('k1', { isDefault: true }), cal('k2', { description: MARK })] });
+      const s = createCalendarStore(f.client);
+      await s.load();
+      const first = s.syncBirthdays([person(1)]);
+      await Promise.resolve(); // la première exécution a commencé
+      const queued = s.syncBirthdays([person(2)]);
+      s.reset();
+      await Promise.all([first, queued]);
+      const uids = f.calls('CalendarEvent/set').flatMap((c) => Object.values<Args>(c.args.create ?? {}).map((e) => e.uid));
+      expect(uids).not.toContain(birthdayUid('u2', 'k'));
+      await s.load();
+      f.log.length = 0;
+      await s.syncBirthdays([person(1)]); // clé oubliée par reset : nouveau passage
+      expect(f.calls('CalendarEvent/changes').length).toBeGreaterThan(0);
+    });
   });
 });

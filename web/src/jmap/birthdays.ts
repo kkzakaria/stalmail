@@ -52,6 +52,10 @@ export function birthdayEvents(card: Card): NewEvent[] {
   });
 }
 
+// Ce dont dépendent les évènements (uid, nom affiché, dates) : une liste de cartes réémise à l'identique ne relance rien.
+export const birthdayKey = (cards: Card[]) =>
+  cards.map((c) => JSON.stringify([c.uid, fullName(c), c.anniversaries ?? null])).sort().join('\n');
+
 export interface BirthdayPlan { create: NewEvent[]; update: Record<string, Record<string, unknown>>; destroy: string[] }
 
 // Le serveur relit la règle sans @type : seules fréquence et filtres comptent.
@@ -93,7 +97,8 @@ export function birthdayPatch(card: NewCard, b: Day | null): Partial<NewCard> {
   const k = birthKey(card);
   if (b) {
     const date = { '@type': 'PartialDate' as const, ...(b.year && { year: b.year }), month: b.month, day: b.day };
-    all[k ?? (all.birth ? 'birth1' : 'birth')] = { '@type': 'Anniversary', kind: 'birth', date };
+    // Autres propriétés de l'entrée (place, propriétés inconnues d'un client CardDAV) gardées.
+    all[k ?? (all.birth ? 'birth1' : 'birth')] = { ...(k && all[k]), '@type': 'Anniversary', kind: 'birth', date };
   } else if (k) delete all[k];
   return { anniversaries: Object.keys(all).length ? all : null };
 }
