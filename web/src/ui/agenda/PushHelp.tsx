@@ -6,7 +6,7 @@ import { t } from '../../strings';
 import { Icon } from '../icons';
 
 export type HelpCause = Exclude<PushSupport, 'ok'>;
-export const isHelpCause = (s: string): s is HelpCause => s in t.calendar.help && s !== 'android';
+export const isHelpCause = (s: string): s is HelpCause => s !== 'android' && Object.hasOwn(t.calendar.help, s);
 
 export function PushHelp({ cause, onClose }: { cause: HelpCause; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);

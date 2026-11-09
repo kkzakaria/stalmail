@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { env, expectInbox, jmap, row, signIn } from './helpers';
+import { env, expectInbox, jmap, row, sendMail, signIn } from './helpers';
 
 // Fuseau du navigateur fixé : « aujourd'hui » et les heures de la grille sont ceux de Paris.
 test.use({ timezoneId: 'Europe/Paris' });
@@ -21,6 +21,15 @@ async function createEvent(ev: Record<string, unknown>): Promise<string> {
 test.afterAll(async () => {
   if (created.length) await jmap([['CalendarEvent/set', { destroy: [...new Set(created)] }, 'd']]);
 });
+
+// Chromium sans interface : API des notifications simulée, permission fixée par le test.
+const fakeNotification = (page: Page, permission: NotificationPermission) => page.addInitScript((p) => {
+  class FakeNotification {
+    static permission: NotificationPermission = p;
+    static requestPermission = async () => FakeNotification.permission;
+  }
+  Object.defineProperty(window, 'Notification', { value: FakeNotification });
+}, permission);
 
 const agenda = (page: Page) => page.getByRole('region', { name: 'Agenda' });
 const ev = (page: Page, title: string) => agenda(page).getByRole('button').filter({ hasText: title });
@@ -314,6 +323,7 @@ test('invitation entre deux comptes locaux : répondre depuis le message, rappel
   // Bob se connecte aussitôt : la copie auto-ajoutée par le serveur peut arriver avant ou après son premier sync.
   const ctx = await browser.newContext({ timezoneId: ZONE });
   const bp = await ctx.newPage();
+  await fakeNotification(bp, 'denied');
   try {
     await signIn(bp, bob.email, bob.password);
     await expectInbox(bp);
@@ -343,7 +353,7 @@ test('invitation entre deux comptes locaux : répondre depuis le message, rappel
     await ev(bp, title).click();
     await bp.getByRole('dialog').getByLabel('Rappel').selectOption({ label: '1 heure avant' });
     await expect(bp.getByRole('status').getByText('Rappel enregistré')).toBeVisible();
-    // Rappel posé : Chromium sans interface refuse les notifications, l'écran d'aide s'ouvre par-dessus la feuille.
+    // Premier rappel posé sur cet appareil, notifications refusées : l'écran d'aide s'ouvre par-dessus la feuille.
     await bp.getByRole('dialog', { name: 'Recevoir les rappels' }).getByRole('button', { name: 'Compris' }).click();
     expect(offsetOf((await bobCopy())[0])).toEqual(['-PT1H']);
     await bp.getByRole('dialog').getByRole('button', { name: 'Fermer' }).click();
@@ -513,6 +523,11 @@ test('session sans le scope agenda : reconnexion demandée une fois', async ({ p
   // Sans toast, la vue Agenda propose aussi la reconnexion.
   await page.goto('/agenda');
   await expect(agenda(page).getByRole('button', { name: 'Se reconnecter' })).toBeVisible();
+  // Réglages → Notifications : la ligne des rappels propose la reconnexion, pas « Inactifs ».
+  await go(page, '/settings/notifications');
+  const line = page.locator('.set-row').filter({ hasText: 'Rappels de l’agenda' });
+  await expect(line).toContainText('Reconnectez-vous pour activer l’agenda');
+  await expect(line.getByRole('button', { name: 'Se reconnecter' })).toBeVisible();
 
   // Proposition remise à zéro pour tester l'action : « Se reconnecter » ramène à l'écran de connexion.
   await page.evaluate(() => localStorage.removeItem('stalmail.calendarRelogin'));
@@ -538,13 +553,6 @@ test.describe('rappels', () => {
     const start = new Intl.DateTimeFormat('sv-SE', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(at).replace(' ', 'T');
     return createEvent({ title, start, duration: 'PT30M', alerts: { a: { '@type': 'Alert', trigger: { '@type': 'OffsetTrigger', offset: '-PT1M', relativeTo: 'start' }, action: 'display' } } });
   };
-  const fakeNotification = (page: Page, permission: NotificationPermission) => page.addInitScript((p) => {
-    class FakeNotification {
-      static permission: NotificationPermission = p;
-      static requestPermission = async () => FakeNotification.permission;
-    }
-    Object.defineProperty(window, 'Notification', { value: FakeNotification });
-  }, permission);
 
   test('rappel reçu par l’EventSource', async ({ page }) => {
     const title = `Rappel ${crypto.randomUUID().slice(0, 8)}`;
@@ -554,7 +562,13 @@ test.describe('rappels', () => {
     await expectInbox(page);
     const toast = page.getByRole('status');
     await expect(toast.getByText(title)).toBeVisible({ timeout: 150_000 });
-    await toast.getByRole('button', { name: 'Ouvrir' }).click();
+    // Seul canal sans autorisation : gardé au-delà du délai d'un toast, et à côté d'un toast suivant.
+    await page.waitForTimeout(16_000);
+    const subject = `après rappel ${Date.now()}`;
+    sendMail(env('E2E_ALICE_EMAIL'), subject);
+    await expect(toast.getByText(`Nouveau message — ${env('E2E_ALICE_EMAIL')}`)).toBeVisible({ timeout: 15_000 });
+    await expect(toast.getByText(title)).toBeVisible();
+    await toast.locator('.toast').filter({ hasText: title }).getByRole('button', { name: 'Ouvrir' }).click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: title })).toBeVisible();
   });
 
@@ -590,6 +604,14 @@ test.describe('rappels', () => {
     await expect(help).toContainText('réglages du site');
     await expect.poll(async () => (await byTitle(title)).length).toBe(1);
     await help.getByRole('button', { name: 'Compris' }).click();
+    await expect(help).toBeHidden();
+
+    // Une seule fois par appareil : le rappel suivant ne rouvre pas l'aide.
+    await page.getByRole('button', { name: 'Évènement' }).click();
+    await d.getByLabel('Titre').fill(`${title} bis`);
+    await d.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect.poll(async () => (await byTitle(`${title} bis`)).length).toBe(1);
+    await page.waitForTimeout(1000);
     await expect(help).toBeHidden();
 
     await go(page, '/settings/notifications');

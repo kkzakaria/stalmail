@@ -7,7 +7,7 @@ import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, 
 import { useCalendar, type CalendarStore } from '../jmap/calendarStore';
 import { useContacts, type ContactStore } from '../jmap/contactStore';
 import { startPush } from '../jmap/push';
-import { alertIndex } from '../jmap/webpush';
+import { alertIndex, alertTag } from '../jmap/webpush';
 import { suggest } from '../jmap/suggest';
 import { useStore, type NewMail, type Store } from '../jmap/store';
 import { t } from '../strings';
@@ -15,7 +15,7 @@ import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
 import { exactRecent, recentCalls, type RecentMail } from '../jmap/contactMail';
 import { AgendaView } from '../ui/agenda/AgendaView';
-import { isHelpCause, PushHelp, type HelpCause } from '../ui/agenda/PushHelp';
+import { PushHelp, type HelpCause } from '../ui/agenda/PushHelp';
 import { ContactsView } from '../ui/contacts/ContactsView';
 import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
@@ -31,7 +31,7 @@ import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, removeLabelColor, saveLabelColor } from './labels';
 import { chime, summary, systemNotify, unlockOnFirstGesture } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
-import { disableReminders, enableReminders, getReminders, notifyAlert, startReminders, writeAlertIndex } from './reminders';
+import { disableReminders, enableReminders, getReminders, notifyAlert, reminderPrompt, startReminders, writeAlertIndex } from './reminders';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
@@ -65,6 +65,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const [refreshing, setRefreshing] = useState(false);
   const { toast, show, offer, dismiss } = useToast();
   const [pushDialog, setPushDialog] = useState<'allow' | HelpCause | null>(null); // rappels : autorisation ou aide
+  // Rappels sans notification du navigateur : seul canal, gardés jusqu'au clic (aucun délai, jamais remplacés).
+  const [alerts, setAlerts] = useState<{ key: string; msg: string; open: () => void }[]>([]);
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [canSend, setCanSend] = useState(true); // faux sur une boîte partagée sans identité d'envoi
@@ -136,7 +138,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       if (cancelled || !client.session()) return;
       void contacts.load(); // un échec n'affecte pas le courrier (état 'error')
       void calendar.load(); // idem ; sans le scope calendars : état 'off'
-      stopReminders = startReminders(client); // service worker, abonnement Web Push renouvelé (clé VAPID de la session)
+      // Service worker, abonnement Web Push renouvelé (clé VAPID de la session) ; rien sans le scope calendars.
+      if (client.session()!.calendars) stopReminders = startReminders(client);
       const types = `Email,Mailbox,ContactCard${client.session()!.calendars ? ',Calendar,CalendarEvent,CalendarAlert' : ''}`;
       push = startPush({
         types, url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed,
@@ -144,7 +147,11 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
         onCalendarAlert: (a) => {
           const open = () => navigate({ name: 'agenda', event: a.calendarEventId });
           const ev = calendar.getState().events.find((e) => e.id === a.calendarEventId);
-          void notifyAlert(a, ev, open, (title, body) => show(t.calendar.reminderToast(title, body), { label: t.notify.open, run: open }, 15_000));
+          void notifyAlert(a, ev, open, (title, body) => {
+            const key = alertTag(a);
+            setAlerts((l) => (l.some((x) => x.key === key) ? l : [...l, { key, msg: t.calendar.reminderToast(title, body), open }]));
+            if (getPrefs().sound) chime();
+          });
         },
       });
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
@@ -164,7 +171,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       clearInterval(poll);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [store, contacts, calendar, client, boot, show]);
+  }, [store, contacts, calendar, client, boot]);
 
   // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
   // Arrivées rapprochées (moins de 6 s) : le toast affiche leur total, pas seulement la dernière.
@@ -294,9 +301,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   // Premier rappel posé : autorisation demandée (permission jamais donnée) ou aide (push impossible) ; l'évènement
   // est enregistré quoi qu'il arrive.
   const beforeReminder = useCallback(async () => {
-    const { status, until } = getReminders();
-    if (isHelpCause(status)) setPushDialog(status);
-    else if (status === 'off' && !until && typeof Notification !== 'undefined' && Notification.permission === 'default') setPushDialog('allow');
+    setPushDialog(reminderPrompt()); // une seule fois par appareil
     return true;
   }, []);
   // Geste de l'utilisateur (« Autoriser », « Activer ») : permission puis abonnement, actif après vérification du serveur.
@@ -305,7 +310,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     const ok = await enableReminders(client);
     const { status } = getReminders();
     if (ok) show(status === 'active' ? t.calendar.remindersOn : t.calendar.remindersPending);
-    else if (isHelpCause(status)) setPushDialog(status);
+    else if (status === 'ios-install' || status === 'unsupported' || status === 'no-server' || status === 'denied') setPushDialog(status);
     else if (status === 'error') show(t.calendar.remindersFailed);
   };
 
@@ -556,6 +561,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             onOpenNav={() => setNavOpen(true)}
             onEnableReminders={() => void enable()}
             onPushHelp={setPushDialog}
+            calendarOff={calStatus === 'off'}
+            onRelogin={onLogout}
           />
         ) : route.name === 'help' ? (
           <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
@@ -647,6 +654,15 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
         />
       )}
       <div className="toast-wrap" role="status" aria-live="polite">
+        {alerts.map((a) => (
+          <div key={a.key} className="toast">
+            <span className="toast-msg">{a.msg}</span>
+            <button type="button" onClick={() => { setAlerts((l) => l.filter((x) => x !== a)); a.open(); }}>{t.notify.open}</button>
+            <button type="button" aria-label={t.calendar.reminderDismiss} title={t.calendar.reminderDismiss} onClick={() => setAlerts((l) => l.filter((x) => x !== a))}>
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        ))}
         {toast && (
           <div className="toast">
             <span className="toast-msg">{toast.msg}</span>

@@ -9,13 +9,15 @@ import { alertTag, b64urlToBytes, pushSupport, subscriptionPlan, type AlertIndex
 import { t } from '../strings';
 import { navigate, parseRoute } from './route';
 
-export interface RemindersState { status: 'active' | 'off' | PushSupport | 'error'; until: string | null }
+// 'pending' : abonnement créé ou renouvelé, pas encore vérifié par Stalwart (RFC 8620 §7.2.2).
+export interface RemindersState { status: 'active' | 'pending' | 'off' | PushSupport | 'error'; until: string | null }
 
 // Stockage pour le service worker (pas un cache hors ligne) : index des alertes, code de vérification reçu.
 const STORE = 'stalmail-alerts';
 const INDEX = '/__alerts.json';
 const VERIFY = '/__verify.json';
 const DEVICE_KEY = 'stalmail.deviceId';
+const ASKED_KEY = 'stalmail.remindersAsked'; // autorisation ou aide déjà proposée au premier rappel
 const SUB_KEY = 'stalmail.pushSub'; // { id, url, code } : ce que Stalwart ne relit pas (url, code confirmé)
 const DAY = 86_400_000;
 const NO_ACCOUNT = { noAccount: true };
@@ -111,7 +113,8 @@ async function run(client: Pick<Client, 'request' | 'session'>, pendingArg?: { i
   if (!target && !plan.create) {
     // Mon abonnement attend sa vérification (code périmé ignoré) : rien d'autre à faire que d'ôter mes doublons.
     if (plan.destroy.length) await client.request([['PushSubscription/set', { destroy: plan.destroy }, 's']], NO_ACCOUNT);
-    return set({ status: 'off', until: state.until });
+    const until = list.find((s) => s.deviceClientId === device && s.url === sub.endpoint)?.expires ?? null;
+    return set({ status: 'pending', until });
   }
   const r = await client.request([
     ['PushSubscription/set', {
@@ -128,7 +131,7 @@ async function run(client: Pick<Client, 'request' | 'session'>, pendingArg?: { i
     if (!c) throw new Error('PushSubscription non créée');
     localStorage.setItem(SUB_KEY, JSON.stringify({ id: c.id, url: sub.endpoint, code: null } satisfies SubRecord));
     // Actif après la vérification (RFC 8620 §7.2.2) : le service worker reçoit PushVerification, la page renvoie le code.
-    return set({ status: 'off', until: c.expires });
+    return set({ status: 'pending', until: c.expires });
   }
   const verified = !!target && !!res.updated && target in res.updated;
   // Code accepté : gardé pour les passages suivants. Refusé : 'error', le passage suivant recrée l'abonnement.
@@ -256,4 +259,15 @@ export async function notifyAlert(a: CalendarAlert, ev: CalEvent | undefined, on
   } catch {
     toast(title, body); // constructeur refusé (Android Chrome) ou notification impossible
   }
+}
+
+// Premier rappel posé sur cet appareil : autorisation à demander ('allow') ou aide à montrer, une seule fois ;
+// ensuite, la ligne des Réglages (« Activer », « Comment faire ? ») y ramène.
+export function reminderPrompt(): 'allow' | Exclude<PushSupport, 'ok'> | null {
+  if (localStorage.getItem(ASKED_KEY)) return null;
+  const { status } = state;
+  const prompt = status === 'ios-install' || status === 'unsupported' || status === 'no-server' || status === 'denied' ? status
+    : status === 'off' && permission() === 'default' ? 'allow' : null;
+  if (prompt) localStorage.setItem(ASKED_KEY, '1');
+  return prompt;
 }

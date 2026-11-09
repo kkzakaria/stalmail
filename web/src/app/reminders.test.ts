@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Client, Invocation } from '../jmap/client';
-import { disableReminders, ensureSubscription, forgetReminders, getReminders, notifyAlert, writeAlertIndex } from './reminders';
+import { disableReminders, ensureSubscription, forgetReminders, getReminders, notifyAlert, reminderPrompt, writeAlertIndex } from './reminders';
 
 const ENDPOINT = 'https://push.example/abc';
 
@@ -90,7 +90,7 @@ describe('ensureSubscription', () => {
     expect(create).toMatchObject({ deviceClientId: t.store.get('stalmail.deviceId'), url: ENDPOINT, keys: { p256dh: 'P', auth: 'A' }, types: ['CalendarAlert'] });
     expect(t.calls.every((x) => (x.opts as { noAccount: boolean }).noAccount)).toBe(true);
     expect(JSON.parse(t.store.get('stalmail.pushSub')!)).toEqual({ id: 'p9', url: ENDPOINT, code: null });
-    expect(getReminders()).toEqual({ status: 'off', until: '2026-11-16T10:00:00Z' }); // en attente de vérification
+    expect(getReminders()).toEqual({ status: 'pending', until: '2026-11-16T10:00:00Z' }); // en attente de vérification
   });
   it('code de vérification en attente : update {verificationCode}, pas de création', async () => {
     const t = setup({ verify: { id: 'p1', code: 'k' }, subs: [{ id: 'p1', deviceClientId: 'dev', expires: '2026-11-12T10:00:00Z', verificationCode: null }] });
@@ -176,5 +176,35 @@ describe('notifyAlert', () => {
     await notifyAlert(alert, ev, () => {}, vi.fn());
     expect(made).toEqual([['Dentiste', expect.objectContaining({ tag: 'stalmail-alert:d::a' })]]);
     expect(t.registration.showNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe('attente de vérification', () => {
+  it('après un rechargement (code périmé, le mien attend) : « pending », échéance relue de mon abonnement', async () => {
+    const t = setup({ verify: { id: 'p0', code: 'old' }, subs: [{ id: 'p1', deviceClientId: 'dev', expires: '2026-11-12T10:00:00Z', verificationCode: null }] });
+    t.store.set('stalmail.deviceId', 'dev');
+    t.store.set('stalmail.pushSub', JSON.stringify({ id: 'p1', url: ENDPOINT, code: null }));
+    await forgetReminders(); // état du module remis à zéro, comme au chargement de la page
+    t.store.set('stalmail.pushSub', JSON.stringify({ id: 'p1', url: ENDPOINT, code: null }));
+    await ensureSubscription(t.client);
+    expect(t.calls.flatMap((x) => x.calls).some((c) => c[0] === 'PushSubscription/set')).toBe(false);
+    expect(getReminders()).toEqual({ status: 'pending', until: '2026-11-12T10:00:00Z' });
+  });
+});
+
+describe('reminderPrompt', () => {
+  it('permission jamais donnée : autorisation proposée une seule fois par appareil', async () => {
+    setup();
+    vi.stubGlobal('Notification', { permission: 'default' });
+    await forgetReminders(); // état 'off'
+    expect(reminderPrompt()).toBe('allow');
+    expect(reminderPrompt()).toBeNull();
+  });
+  it('déjà autorisée ou en attente : rien', async () => {
+    const t = setup();
+    await ensureSubscription(t.client); // création → pending
+    expect(getReminders().status).toBe('pending');
+    expect(reminderPrompt()).toBeNull();
+    expect(t.store.has('stalmail.remindersAsked')).toBe(false);
   });
 });

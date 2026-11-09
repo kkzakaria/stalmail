@@ -454,12 +454,16 @@ function Labels({ labels, ops }: { labels: Label[]; ops: LabelOps }) {
 }
 
 // L'autorisation du navigateur est demandée au moment d'activer (geste de l'utilisateur, exigé par Safari).
-function Notifications({ onToast, onEnableReminders, onPushHelp }: { onToast: (msg: string) => void; onEnableReminders?: () => void; onPushHelp?: (cause: HelpCause) => void }) {
+function Notifications({ onToast, onEnableReminders, onPushHelp, calendarOff, onRelogin }: {
+  onToast: (msg: string) => void; onEnableReminders?: () => void; onPushHelp?: (cause: HelpCause) => void; calendarOff?: boolean; onRelogin?: () => void;
+}) {
   const p = usePrefs();
   const r = useReminders();
   const until = r.until ? new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' }).format(new Date(r.until)) : '';
+  const off = r.status === 'off' || r.status === 'error';
   // Abonnement créé, pas encore vérifié par le serveur (RFC 8620 §7.2.2) : ni actif ni inactif.
-  const remindersDesc = r.status === 'active' ? t.calendar.remindersUntil(until) : r.status === 'off' && r.until ? t.calendar.remindersWaiting : t.calendar.remindersOff;
+  const remindersDesc = calendarOff ? t.calendar.remindersRelogin
+    : r.status === 'active' ? t.calendar.remindersUntil(until) : r.status === 'pending' ? t.calendar.remindersWaiting : t.calendar.remindersOff;
   const supported = canNotify();
   const toggle = async (on: boolean) => {
     if (!on) return setPrefs({ notify: false });
@@ -480,10 +484,12 @@ function Notifications({ onToast, onEnableReminders, onPushHelp }: { onToast: (m
           }} />
         </Row>
         <Row title={t.calendar.remindersRow} desc={remindersDesc}>
-          {isHelpCause(r.status) ? (
+          {calendarOff ? (
+            onRelogin && <button type="button" className="btn-soft" onClick={onRelogin}>{t.calendar.reloginAction}</button>
+          ) : isHelpCause(r.status) ? (
             onPushHelp && <button type="button" className="btn-soft" onClick={() => onPushHelp(r.status as HelpCause)}>{t.calendar.remindersHow}</button>
           ) : (
-            remindersDesc === t.calendar.remindersOff && onEnableReminders && <button type="button" className="btn-soft" onClick={onEnableReminders}>{t.calendar.remindersEnable}</button>
+            off && onEnableReminders && <button type="button" className="btn-soft" onClick={onEnableReminders}>{t.calendar.remindersEnable}</button>
           )}
         </Row>
       </Card>
@@ -566,6 +572,8 @@ export interface SettingsProps {
   onOpenNav: () => void;
   onEnableReminders?: () => void;
   onPushHelp?: (cause: HelpCause) => void;
+  calendarOff?: boolean; // jeton sans le scope calendars
+  onRelogin?: () => void;
 }
 
 export function Settings(p: SettingsProps) {
@@ -601,7 +609,7 @@ export function Settings(p: SettingsProps) {
       case 'appearance':
         return <Appearance theme={p.theme} onTheme={p.onTheme} />;
       case 'notifications':
-        return <Notifications onToast={p.onToast} onEnableReminders={p.onEnableReminders} onPushHelp={p.onPushHelp} />;
+        return <Notifications onToast={p.onToast} onEnableReminders={p.onEnableReminders} onPushHelp={p.onPushHelp} calendarOff={p.calendarOff} onRelogin={p.onRelogin} />;
     }
   };
   return (
