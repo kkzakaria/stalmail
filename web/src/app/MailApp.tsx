@@ -15,6 +15,7 @@ import { nameOf, type Label } from '../ui/bits';
 import { Composer } from '../ui/Composer';
 import { exactRecent, recentCalls, type RecentMail } from '../jmap/contactMail';
 import { AgendaView } from '../ui/agenda/AgendaView';
+import { isHelpCause, PushHelp, type HelpCause } from '../ui/agenda/PushHelp';
 import { ContactsView } from '../ui/contacts/ContactsView';
 import { Help } from '../ui/Help';
 import { Icon } from '../ui/icons';
@@ -30,7 +31,7 @@ import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, removeLabelColor, saveLabelColor } from './labels';
 import { chime, summary, systemNotify, unlockOnFirstGesture } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
-import { disableReminders, startReminders, writeAlertIndex } from './reminders';
+import { disableReminders, enableReminders, getReminders, notifyAlert, startReminders, writeAlertIndex } from './reminders';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
@@ -63,6 +64,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const [boot, setBoot] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const { toast, show, offer, dismiss } = useToast();
+  const [pushDialog, setPushDialog] = useState<'allow' | HelpCause | null>(null); // rappels : autorisation ou aide
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [canSend, setCanSend] = useState(true); // faux sur une boîte partagée sans identité d'envoi
@@ -139,6 +141,11 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       push = startPush({
         types, url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed,
         onChange: () => { void store.sync(); void contacts.sync(); void calendar.sync(); },
+        onCalendarAlert: (a) => {
+          const open = () => navigate({ name: 'agenda', event: a.calendarEventId });
+          const ev = calendar.getState().events.find((e) => e.id === a.calendarEventId);
+          void notifyAlert(a, ev, open, (title, body) => show(t.calendar.reminderToast(title, body), { label: t.notify.open, run: open }, 15_000));
+        },
       });
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
       // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
@@ -157,7 +164,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       clearInterval(poll);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [store, contacts, calendar, client, boot]);
+  }, [store, contacts, calendar, client, boot, show]);
 
   // Arrivées : toast (sans écraser un « Annuler »), notification système en arrière-plan, son si activé.
   // Arrivées rapprochées (moins de 6 s) : le toast affiche leur total, pas seulement la dernière.
@@ -283,6 +290,24 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     localStorage.setItem(RELOGIN_KEY, '1');
     show(t.calendar.relogin, { label: t.calendar.reloginAction, run: onLogout }, 15_000);
   }, [calStatus, show, onLogout]);
+
+  // Premier rappel posé : autorisation demandée (permission jamais donnée) ou aide (push impossible) ; l'évènement
+  // est enregistré quoi qu'il arrive.
+  const beforeReminder = useCallback(async () => {
+    const { status, until } = getReminders();
+    if (isHelpCause(status)) setPushDialog(status);
+    else if (status === 'off' && !until && typeof Notification !== 'undefined' && Notification.permission === 'default') setPushDialog('allow');
+    return true;
+  }, []);
+  // Geste de l'utilisateur (« Autoriser », « Activer ») : permission puis abonnement, actif après vérification du serveur.
+  const enable = async () => {
+    setPushDialog(null);
+    const ok = await enableReminders(client);
+    const { status } = getReminders();
+    if (ok) show(status === 'active' ? t.calendar.remindersOn : t.calendar.remindersPending);
+    else if (isHelpCause(status)) setPushDialog(status);
+    else if (status === 'error') show(t.calendar.remindersFailed);
+  };
 
   // Boîte partagée sans réception (partage d'une seule boîte) : on ouvre la première boîte disponible.
   const noInbox = s.status === 'ready' && !rolesOf(s.mailboxes).inbox;
@@ -529,13 +554,15 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             onSection={(section) => navigate({ name: 'settings', section }, { replace: true })}
             onClose={leave}
             onOpenNav={() => setNavOpen(true)}
+            onEnableReminders={() => void enable()}
+            onPushHelp={setPushDialog}
           />
         ) : route.name === 'help' ? (
           <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
         ) : route.name === 'contacts' ? (
           <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => exactRecent(result<{ list: RecentMail[] }>(r, 'g').list, emails))} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
         ) : route.name === 'agenda' ? (
-          <AgendaView store={calendar} state={cal} route={route} onLogout={onLogout} onOpenNav={() => setNavOpen(true)} suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)} onToast={(msg) => show(msg)} contactId={(uid) => cs.cards.find((c) => c.uid === uid)?.id} />
+          <AgendaView store={calendar} state={cal} route={route} onLogout={onLogout} onOpenNav={() => setNavOpen(true)} suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)} onToast={(msg) => show(msg)} beforeReminder={beforeReminder} contactId={(uid) => cs.cards.find((c) => c.uid === uid)?.id} />
         ) : (
           <>
             <MailList
@@ -632,6 +659,10 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       {confirm?.kind === 'logout' && (
         <ConfirmModal icon="logout" title={t.logout.title} text={t.logout.text} cancel={t.logout.cancel} confirm={t.logout.confirm} onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); void disableReminders(client).finally(onLogout); }} />
       )}
+      {pushDialog === 'allow' && (
+        <ConfirmModal icon="bell" title={t.calendar.allowTitle} text={t.calendar.allowText} cancel={t.calendar.later} confirm={t.calendar.allow} primary onCancel={() => setPushDialog(null)} onConfirm={() => void enable()} />
+      )}
+      {pushDialog && pushDialog !== 'allow' && <PushHelp cause={pushDialog} onClose={() => setPushDialog(null)} />}
       {confirm?.kind === 'label' && (
         <ConfirmModal icon="tag" title={t.settings.deleteLabelTitle(confirm.label.name)} text={t.settings.deleteLabelText} cancel={t.settings.labelCancel} confirm={t.settings.deleteLabelConfirm} onCancel={() => setConfirm(null)} onConfirm={() => void deleteLabel(confirm.label)} />
       )}

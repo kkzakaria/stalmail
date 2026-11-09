@@ -2,8 +2,11 @@
 // Stalwart (PushSubscription, RFC 8620 §7.2), renouvellement, index lu par le service worker, oubli à la déconnexion.
 // Stalwart écrête l'expiration à 7 jours (EXPIRES_MAX) : renouvelée à l'ouverture, au retour au premier plan, toutes les 24 h.
 import { useSyncExternalStore } from 'react';
+import { alertText, zonedToUtc, type CalEvent } from '../jmap/calendar';
 import { result, type Client } from '../jmap/client';
-import { b64urlToBytes, pushSupport, subscriptionPlan, type AlertIndex, type PushSupport, type RemoteSub } from '../jmap/webpush';
+import type { CalendarAlert } from '../jmap/push';
+import { alertTag, b64urlToBytes, pushSupport, subscriptionPlan, type AlertIndex, type PushSupport, type RemoteSub } from '../jmap/webpush';
+import { t } from '../strings';
 import { navigate, parseRoute } from './route';
 
 export interface RemindersState { status: 'active' | 'off' | PushSupport | 'error'; until: string | null }
@@ -227,4 +230,30 @@ export async function forgetReminders(): Promise<void> {
     // stockage indisponible
   }
   set({ status: 'off', until: null });
+}
+
+// Rappel reçu par l'EventSource. Autorisée : notification de même tag que celle du service worker (le navigateur les
+// fusionne), quel que soit l'état des rappels — la page ne se tait jamais. Sinon : toast. Texte calculé comme public/sw.js.
+export async function notifyAlert(a: CalendarAlert, ev: CalEvent | undefined, onOpen: () => void, toast: (title: string, body: string) => void): Promise<void> {
+  const zone = ev?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const { title, body } = !ev ? { title: t.calendar.pushReminder, body: '' }
+    : ev.showWithoutTime ? alertText(ev.title, { day: (a.recurrenceId || ev.start).slice(0, 10) })
+    : alertText(ev.title, { utc: a.recurrenceId ? zonedToUtc(a.recurrenceId, zone) : ev.utcStart ?? zonedToUtc(ev.start, zone), timeZone: ev.timeZone });
+  if (permission() !== 'granted') return toast(title, body);
+  const tag = alertTag(a);
+  try {
+    const reg = hasSw() ? await navigator.serviceWorker.getRegistration() : undefined;
+    if (reg) {
+      const opts: NotificationOptions & { renotify: boolean } = { body, tag, renotify: false, data: { url: '/agenda?event=' + encodeURIComponent(a.calendarEventId) } };
+      return await reg.showNotification(title, opts);
+    }
+    const n = new Notification(title, { body, tag });
+    n.onclick = () => {
+      window.focus();
+      onOpen();
+      n.close();
+    };
+  } catch {
+    toast(title, body); // constructeur refusé (Android Chrome) ou notification impossible
+  }
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Client, Invocation } from '../jmap/client';
-import { disableReminders, ensureSubscription, forgetReminders, getReminders, writeAlertIndex } from './reminders';
+import { disableReminders, ensureSubscription, forgetReminders, getReminders, notifyAlert, writeAlertIndex } from './reminders';
 
 const ENDPOINT = 'https://push.example/abc';
 
@@ -8,7 +8,7 @@ function setup(opts: { subs?: unknown[]; verify?: { id: string; code: string } }
   const unsubscribe = vi.fn(async () => true);
   const browserSub = { endpoint: ENDPOINT, unsubscribe, options: { applicationServerKey: new Uint8Array([1, 2, 3]).buffer }, toJSON: () => ({ endpoint: ENDPOINT, keys: { p256dh: 'P', auth: 'A' } }) };
   const subscribe = vi.fn(async () => browserSub);
-  const registration = { pushManager: { getSubscription: vi.fn(async () => browserSub), subscribe } };
+  const registration = { pushManager: { getSubscription: vi.fn(async () => browserSub), subscribe }, showNotification: vi.fn(async () => {}) };
   const files = new Map<string, string>();
   if (opts.verify) files.set('/__verify.json', JSON.stringify(opts.verify));
   const cache = {
@@ -34,7 +34,7 @@ function setup(opts: { subs?: unknown[]; verify?: { id: string; code: string } }
     });
   });
   const client = { request, session: () => ({ vapidKey: 'AQID' }) } as unknown as Client;
-  return { client, calls, unsubscribe, subscribe, caches, cache, files, store };
+  return { client, calls, unsubscribe, subscribe, caches, cache, files, store, registration };
 }
 
 beforeEach(() => vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
@@ -138,4 +138,43 @@ it('writeAlertIndex : stockage du service worker, clé /__alerts.json', async ()
   await writeAlertIndex({ labels: { reminder: 'R', verified: 'V' }, events: {} });
   expect(t.caches.open).toHaveBeenCalledWith('stalmail-alerts');
   expect(JSON.parse(t.files.get('/__alerts.json')!)).toEqual({ labels: { reminder: 'R', verified: 'V' }, events: {} });
+});
+
+describe('notifyAlert', () => {
+  const alert = { calendarEventId: 'd', uid: 'u', recurrenceId: null, alertId: 'a' };
+  const ev = { id: 'd', uid: 'u', calendarIds: { c: true as const }, title: 'Dentiste', start: '2026-11-10T10:00:00', timeZone: 'Europe/Paris', utcStart: '2026-11-10T09:00:00Z' };
+  it('autorisée, rappels actifs : notification du service worker, tag commun', async () => {
+    const t = setup({ verify: { id: 'p1', code: 'k' }, subs: [{ id: 'p1', deviceClientId: 'dev', expires: '2026-11-12T10:00:00Z', verificationCode: null }] });
+    t.store.set('stalmail.deviceId', 'dev');
+    t.store.set('stalmail.pushSub', JSON.stringify({ id: 'p1', url: ENDPOINT, code: null }));
+    await ensureSubscription(t.client);
+    expect(getReminders().status).toBe('active');
+    const toast = vi.fn();
+    await notifyAlert(alert, ev, () => {}, toast);
+    expect(t.registration.showNotification).toHaveBeenCalledWith('Dentiste', expect.objectContaining({ tag: 'stalmail-alert:d::a', data: { url: '/agenda?event=d' } }));
+    expect(toast).not.toHaveBeenCalled();
+  });
+  it('autorisée, rappels inactifs : la page notifie quand même (même tag)', async () => {
+    const t = setup();
+    await forgetReminders();
+    await notifyAlert(alert, ev, () => {}, vi.fn());
+    expect(t.registration.showNotification).toHaveBeenCalledWith('Dentiste', expect.objectContaining({ tag: 'stalmail-alert:d::a' }));
+  });
+  it('refusée : toast, aucune notification', async () => {
+    const t = setup();
+    vi.stubGlobal('Notification', { permission: 'denied' });
+    const toast = vi.fn();
+    await notifyAlert(alert, ev, () => {}, toast);
+    expect(toast).toHaveBeenCalledWith('Dentiste', expect.stringContaining('10 novembre 2026'));
+    expect(t.registration.showNotification).not.toHaveBeenCalled();
+  });
+  it('sans service worker enregistré : Notification construite', async () => {
+    const t = setup();
+    (navigator.serviceWorker.getRegistration as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    const made: unknown[] = [];
+    vi.stubGlobal('Notification', Object.assign(function (this: unknown, title: string, o: unknown) { made.push([title, o]); }, { permission: 'granted' }));
+    await notifyAlert(alert, ev, () => {}, vi.fn());
+    expect(made).toEqual([['Dentiste', expect.objectContaining({ tag: 'stalmail-alert:d::a' })]]);
+    expect(t.registration.showNotification).not.toHaveBeenCalled();
+  });
 });

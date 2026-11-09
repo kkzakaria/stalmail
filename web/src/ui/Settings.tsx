@@ -2,12 +2,14 @@
 // sur mobile liste puis panneau (« drill »). Compte : stocké sur le serveur ; appareil : localStorage.
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { canNotify, unlockAudio } from '../app/notify';
+import { useReminders } from '../app/reminders';
 import { ACCENTS, DENSITIES, FONTS, LIST_WIDTH, setPrefs, usePrefs, type Font } from '../app/prefs';
 import type { Theme } from '../app/theme';
 import { sendDelay, setSendDelay } from '../app/useSend';
 import { htmlToText, parseRecipients } from '../jmap/compose';
 import { fromOf, type Identity, type IdentityPatch } from '../jmap/send';
 import { t } from '../strings';
+import { isHelpCause, type HelpCause } from './agenda/PushHelp';
 import { Avatar, colorFor, PALETTE, type Label } from './bits';
 import { Icon } from './icons';
 import { sanitizeEmailHtml } from './sanitize';
@@ -452,8 +454,12 @@ function Labels({ labels, ops }: { labels: Label[]; ops: LabelOps }) {
 }
 
 // L'autorisation du navigateur est demandée au moment d'activer (geste de l'utilisateur, exigé par Safari).
-function Notifications({ onToast }: { onToast: (msg: string) => void }) {
+function Notifications({ onToast, onEnableReminders, onPushHelp }: { onToast: (msg: string) => void; onEnableReminders?: () => void; onPushHelp?: (cause: HelpCause) => void }) {
   const p = usePrefs();
+  const r = useReminders();
+  const until = r.until ? new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' }).format(new Date(r.until)) : '';
+  // Abonnement créé, pas encore vérifié par le serveur (RFC 8620 §7.2.2) : ni actif ni inactif.
+  const remindersDesc = r.status === 'active' ? t.calendar.remindersUntil(until) : r.status === 'off' && r.until ? t.calendar.remindersWaiting : t.calendar.remindersOff;
   const supported = canNotify();
   const toggle = async (on: boolean) => {
     if (!on) return setPrefs({ notify: false });
@@ -473,10 +479,21 @@ function Notifications({ onToast }: { onToast: (msg: string) => void }) {
             setPrefs({ sound });
           }} />
         </Row>
+        <Row title={t.calendar.remindersRow} desc={remindersDesc}>
+          {isHelpCause(r.status) ? (
+            onPushHelp && <button type="button" className="btn-soft" onClick={() => onPushHelp(r.status as HelpCause)}>{t.calendar.remindersHow}</button>
+          ) : (
+            remindersDesc === t.calendar.remindersOff && onEnableReminders && <button type="button" className="btn-soft" onClick={onEnableReminders}>{t.calendar.remindersEnable}</button>
+          )}
+        </Row>
       </Card>
       <div className="set-note">
         <Icon name="bell" size={16} />
         <span>{t.settings.iosNote}</span>
+      </div>
+      <div className="set-note">
+        <Icon name="bell" size={16} />
+        <span>{t.calendar.weekNote}</span>
       </div>
     </>
   );
@@ -547,6 +564,8 @@ export interface SettingsProps {
   onSection: (s: Section) => void;
   onClose: () => void;
   onOpenNav: () => void;
+  onEnableReminders?: () => void;
+  onPushHelp?: (cause: HelpCause) => void;
 }
 
 export function Settings(p: SettingsProps) {
@@ -582,7 +601,7 @@ export function Settings(p: SettingsProps) {
       case 'appearance':
         return <Appearance theme={p.theme} onTheme={p.onTheme} />;
       case 'notifications':
-        return <Notifications onToast={p.onToast} />;
+        return <Notifications onToast={p.onToast} onEnableReminders={p.onEnableReminders} onPushHelp={p.onPushHelp} />;
     }
   };
   return (

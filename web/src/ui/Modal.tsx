@@ -3,7 +3,7 @@ import { useRef } from 'react';
 import { useFocusTrap } from '../app/useFocusTrap';
 import { Icon } from './icons';
 
-export function ConfirmModal({ icon, title, text, cancel, confirm, onCancel, onConfirm }: {
+export function ConfirmModal({ icon, title, text, cancel, confirm, onCancel, onConfirm, primary }: {
   icon: string;
   title: string;
   text: string;
@@ -11,6 +11,7 @@ export function ConfirmModal({ icon, title, text, cancel, confirm, onCancel, onC
   confirm: string;
   onCancel: () => void;
   onConfirm: () => void;
+  primary?: boolean; // action non destructive (bouton d'accent)
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, onCancel);
@@ -24,7 +25,7 @@ export function ConfirmModal({ icon, title, text, cancel, confirm, onCancel, onC
         <p className="modal-d" id="confirm-d">{text}</p>
         <div className="modal-actions">
           <button type="button" className="btn-soft" onClick={onCancel}>{cancel}</button>
-          <button type="button" className="btn-danger" onClick={onConfirm}>{confirm}</button>
+          <button type="button" className={primary ? 'btn-primary' : 'btn-danger'} onClick={onConfirm}>{confirm}</button>
         </div>
       </div>
     </div>

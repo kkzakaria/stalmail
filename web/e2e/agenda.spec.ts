@@ -343,6 +343,8 @@ test('invitation entre deux comptes locaux : répondre depuis le message, rappel
     await ev(bp, title).click();
     await bp.getByRole('dialog').getByLabel('Rappel').selectOption({ label: '1 heure avant' });
     await expect(bp.getByRole('status').getByText('Rappel enregistré')).toBeVisible();
+    // Rappel posé : Chromium sans interface refuse les notifications, l'écran d'aide s'ouvre par-dessus la feuille.
+    await bp.getByRole('dialog', { name: 'Recevoir les rappels' }).getByRole('button', { name: 'Compris' }).click();
     expect(offsetOf((await bobCopy())[0])).toEqual(['-PT1H']);
     await bp.getByRole('dialog').getByRole('button', { name: 'Fermer' }).click();
 
@@ -525,4 +527,75 @@ test('session sans le scope agenda : reconnexion demandée une fois', async ({ p
   await expectInbox(page);
   await page.waitForTimeout(2000);
   await expect(toast).toBeHidden();
+});
+
+// Rappels (tâche 10) : Stalwart déclenche l'alerte à l'heure dite ; chaque test attend jusqu'à 2 min et demie.
+test.describe('rappels', () => {
+  test.slow();
+  // Commence dans 2 à 3 min (minute pleine, heure de Paris), rappel 1 min avant.
+  const soon = (title: string) => {
+    const at = Math.ceil((Date.now() + 120_000) / 60_000) * 60_000;
+    const start = new Intl.DateTimeFormat('sv-SE', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(at).replace(' ', 'T');
+    return createEvent({ title, start, duration: 'PT30M', alerts: { a: { '@type': 'Alert', trigger: { '@type': 'OffsetTrigger', offset: '-PT1M', relativeTo: 'start' }, action: 'display' } } });
+  };
+  const fakeNotification = (page: Page, permission: NotificationPermission) => page.addInitScript((p) => {
+    class FakeNotification {
+      static permission: NotificationPermission = p;
+      static requestPermission = async () => FakeNotification.permission;
+    }
+    Object.defineProperty(window, 'Notification', { value: FakeNotification });
+  }, permission);
+
+  test('rappel reçu par l’EventSource', async ({ page }) => {
+    const title = `Rappel ${crypto.randomUUID().slice(0, 8)}`;
+    await fakeNotification(page, 'default');
+    await soon(title);
+    await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+    await expectInbox(page);
+    const toast = page.getByRole('status');
+    await expect(toast.getByText(title)).toBeVisible({ timeout: 150_000 });
+    await toast.getByRole('button', { name: 'Ouvrir' }).click();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: title })).toBeVisible();
+  });
+
+  test('rappel avec notifications autorisées', async ({ page }) => {
+    const title = `Rappel ${crypto.randomUUID().slice(0, 8)}`;
+    await fakeNotification(page, 'granted');
+    await page.addInitScript(() => {
+      const shown: { title: string; tag?: string }[] = [];
+      (window as unknown as { shown: typeof shown }).shown = shown;
+      ServiceWorkerRegistration.prototype.showNotification = async function (title: string, o?: NotificationOptions) {
+        shown.push({ title, tag: o?.tag });
+      };
+    });
+    await soon(title);
+    await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+    await expectInbox(page);
+    const shown = () => page.evaluate(() => (window as unknown as { shown: { title: string; tag?: string }[] }).shown.filter((s) => s.tag?.startsWith('stalmail-alert:')));
+    await expect.poll(async () => (await shown()).length, { timeout: 150_000 }).toBe(1);
+    expect((await shown())[0].title).toBe(title);
+    await page.waitForTimeout(3000);
+    expect(await shown()).toHaveLength(1);
+  });
+
+  test('écran d’aide', async ({ page }) => {
+    const title = `Aide ${crypto.randomUUID().slice(0, 8)}`;
+    await fakeNotification(page, 'denied');
+    await openAgenda(page);
+    await page.getByRole('button', { name: 'Évènement' }).click();
+    const d = editor(page);
+    await d.getByLabel('Titre').fill(title);
+    await d.getByRole('button', { name: 'Enregistrer' }).click();
+    const help = page.getByRole('dialog', { name: 'Recevoir les rappels' });
+    await expect(help).toContainText('réglages du site');
+    await expect.poll(async () => (await byTitle(title)).length).toBe(1);
+    await help.getByRole('button', { name: 'Compris' }).click();
+    await expect(help).toBeHidden();
+
+    await go(page, '/settings/notifications');
+    const line = page.locator('.set-row').filter({ hasText: 'Rappels de l’agenda' });
+    await expect(line).toContainText('Inactifs');
+    await line.getByRole('button', { name: 'Comment faire ?' }).click();
+    await expect(help).toBeVisible();
+  });
 });
