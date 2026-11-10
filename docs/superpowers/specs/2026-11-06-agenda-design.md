@@ -131,7 +131,12 @@ Anti-objectifs (échec même si « ça marche ») :
 - Dans un message qui contient une invitation (`text/calendar` avec `method`), un encart Invitation : titre, date,
   organisateur, et Accepter / Peut-être / Refuser. Si l'évènement est déjà dans l'agenda (même `uid`), on met à jour
   la réponse ; sinon on le crée. Stalwart envoie la réponse.
-- Annulation reçue : l'évènement est marqué annulé dans l'agenda, l'encart du message le dit.
+- Annulation reçue : l'encart du message le dit ; l'évènement n'est jamais modifié automatiquement (l'expéditeur
+  affiché se falsifie) : un bouton « Retirer de l'agenda » le marque annulé, seulement pour une annulation venue de
+  l'organisateur et jamais dans les Indésirables ; Stalwart applique lui-même les annulations authentifiées
+  *(décision prise pendant l'exécution, 2026-11-07, après une alerte de sécurité)*.
+- Une invitation dont l'organisateur est une de mes adresses, ou qui ne vise qu'une occurrence, s'affiche en simple
+  information ; ses alertes ne sont jamais reprises (rappel par défaut à l'acceptation, aucun au refus).
 - `autoAddInvitations` reste à `false` (défaut) : seules les invitations des comptes locaux et des contacts
   authentifiés s'ajoutent seules ; les autres attendent la réponse de l'utilisateur.
 
