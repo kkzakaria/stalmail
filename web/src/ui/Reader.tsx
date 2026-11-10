@@ -13,6 +13,8 @@ import { Avatar, Tag, colorFor, nameOf, type Label } from './bits';
 import { Icon } from './icons';
 import { LabelMenu } from './LabelMenu';
 import { MessageBody, saveBlob, type Download } from './MessageBody';
+import { InviteCard } from './InviteCard';
+import type { CalendarStore } from '../jmap/calendarStore';
 import { Popover, Sheet, below, type Point } from './Popover';
 
 export interface ReaderProps {
@@ -28,6 +30,9 @@ export interface ReaderProps {
   identity: Identity | null;
   onQuickSend: (d: Draft) => Promise<boolean>;
   onCompose: (init: ComposeInit) => boolean;
+  calendar: CalendarStore;
+  shared: boolean; // boîte partagée active : l'encart d'invitation n'agit pas
+  junkId?: string; // boîte Indésirables : aucune action proposée sur une invitation qui s'y trouve
 }
 
 const fileName = (subject: string | null) =>
@@ -71,7 +76,7 @@ function Recipients({ k, list }: { k: string; list: Address[] | null }) {
   );
 }
 
-function MessageItem({ email, defaultOpen, download, remote, onRemote }: { email: FullEmail; defaultOpen: boolean; download: Download; remote: boolean; onRemote: () => void }) {
+function MessageItem({ email, defaultOpen, download, remote, onRemote, calendar, shared, junkId }: { email: FullEmail; defaultOpen: boolean; download: Download; remote: boolean; onRemote: () => void; calendar: CalendarStore; shared: boolean; junkId?: string }) {
   const [open, setOpen] = useState(defaultOpen);
   const [details, setDetails] = useState(false);
   const from = email.from?.[0];
@@ -123,6 +128,7 @@ function MessageItem({ email, defaultOpen, download, remote, onRemote }: { email
       </div>
       {open && (
         <div className="msg-body">
+          <InviteCard email={email} calendar={calendar} shared={shared} junk={!!junkId && !!email.mailboxIds[junkId]} />
           <MessageBody email={email} download={download} allowRemote={remote} onAllowRemote={onRemote} />
         </div>
       )}
@@ -187,7 +193,7 @@ function OriginalModal({ email, download, onClose }: { email: FullEmail; downloa
   );
 }
 
-export function Reader({ thread, labels, touch, acts, download, onAct, onCreateLabel, onBack, me, identity, onQuickSend, onCompose }: ReaderProps) {
+export function Reader({ thread, labels, touch, acts, download, onAct, onCreateLabel, onBack, me, identity, onQuickSend, onCompose, calendar, shared, junkId }: ReaderProps) {
   const [menu, setMenu] = useState<Point | null>(null);
   const [labelAt, setLabelAt] = useState<Point | null>(null);
   const [orig, setOrig] = useState(false);
@@ -340,7 +346,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
               </div>
               <div className="rows-in">
                 {emails.map((e, i) => (
-                  <MessageItem key={e.id} email={e} defaultOpen={i === emails.length - 1 || !e.keywords.$seen} download={download} remote={remote} onRemote={() => setRemote(true)} />
+                  <MessageItem key={e.id} email={e} defaultOpen={i === emails.length - 1 || !e.keywords.$seen} download={download} remote={remote} onRemote={() => setRemote(true)} calendar={calendar} shared={shared} junkId={junkId} />
                 ))}
               </div>
               {replyMode ? (

@@ -20,6 +20,7 @@ export function headDate(iso: string, now = new Date()) {
   return short.format(d);
 }
 
+export const timeOf = (iso: string) => time.format(new Date(iso));
 export const fullDate = (iso: string) => full.format(new Date(iso));
 export const dayLabel = (d: Date) => dayMonth.format(d);
 export const isoDay = (d: Date) =>

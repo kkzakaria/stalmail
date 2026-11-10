@@ -34,6 +34,7 @@ function controlledStream() {
   return { body, push: (s: string) => ctl.enqueue(enc.encode(s)), end: () => ctl.close(), error: () => ctl.error(new Error('reset')) };
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
+const MAIL = 'Email,Mailbox,ContactCard';
 
 describe('startPush', () => {
   it('appelle onChange sur un évènement state et remplit le gabarit d’URL', async () => {
@@ -41,6 +42,7 @@ describe('startPush', () => {
     const urls: string[] = [];
     let changes = 0;
     const push = startPush({
+      types: MAIL,
       url: () => 'https://m/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}',
       authed: async (u) => (urls.push(u), new Response(stream.body)),
       onChange: () => changes++,
@@ -61,6 +63,7 @@ describe('startPush', () => {
     const delays: number[] = [];
     let changes = 0;
     const push = startPush({
+      types: MAIL,
       url: () => 'u',
       authed: async () => new Response(queue.shift()!.body),
       onChange: () => changes++,
@@ -77,7 +80,7 @@ describe('startPush', () => {
 
   it('rattrape dès la première connexion (changement survenu pendant l’ouverture du flux)', async () => {
     let changes = 0;
-    const push = startPush({ url: () => 'u', authed: async () => new Response(controlledStream().body), onChange: () => changes++, sleep: () => new Promise(() => {}) });
+    const push = startPush({ types: MAIL, url: () => 'u', authed: async () => new Response(controlledStream().body), onChange: () => changes++, sleep: () => new Promise(() => {}) });
     await tick();
     expect(changes).toBe(1);
     push.stop();
@@ -89,6 +92,7 @@ describe('startPush', () => {
     let fire: (() => void) | null = null;
     let calls = 0;
     const push = startPush({
+      types: MAIL,
       url: () => 'u',
       authed: async (_u, init) => {
         calls++;
@@ -115,6 +119,7 @@ describe('startPush', () => {
   it('stop() interrompt et ne relance plus', async () => {
     let calls = 0;
     const push = startPush({
+      types: MAIL,
       url: () => 'u',
       authed: async (_u, init) => {
         calls++;
@@ -137,6 +142,7 @@ describe('startPush', () => {
     let calls = 0;
     let signal: AbortSignal | undefined;
     const push = startPush({
+      types: MAIL,
       url: () => 'u',
       authed: async (_u, init) => {
         calls++;
@@ -160,6 +166,7 @@ describe('startPush', () => {
     let changes = 0;
     let first: AbortSignal | undefined;
     const push = startPush({
+      types: MAIL,
       url: () => 'u',
       authed: async (_u, init) => {
         if (++calls === 1) {
@@ -182,6 +189,7 @@ describe('startPush', () => {
   it('une connexion acceptée puis fermée aussitôt ne remet pas le backoff à zéro', async () => {
     const delays: number[] = [];
     const push = startPush({
+      types: MAIL,
       url: () => 'u',
       authed: async () => new Response(''), // 200 puis fin immédiate, sans évènement
       onChange: () => {},
@@ -195,11 +203,47 @@ describe('startPush', () => {
     expect(delays).toEqual([1000, 2000, 4000]);
   });
 
+  it('types de l’agenda ajoutés à l’URL quand le compte en a un', async () => {
+    const urls: string[] = [];
+    const push = startPush({
+      types: `${MAIL},Calendar,CalendarEvent,CalendarAlert`,
+      url: () => 'https://m/e/?types={types}&closeafter={closeafter}&ping={ping}',
+      authed: async (u) => (urls.push(u), new Response(controlledStream().body)),
+      onChange: () => {},
+      sleep: () => new Promise(() => {}),
+    });
+    await tick();
+    expect(urls[0]).toBe('https://m/e/?types=Email,Mailbox,ContactCard,Calendar,CalendarEvent,CalendarAlert&closeafter=no&ping=30');
+    push.stop();
+  });
+
+  it('calendarAlert : rappel transmis à onCalendarAlert, sans onChange ; data illisible ignorée', async () => {
+    const stream = controlledStream();
+    const alerts: unknown[] = [];
+    let changes = 0;
+    const push = startPush({
+      types: MAIL,
+      url: () => 'u',
+      authed: async () => new Response(stream.body),
+      onChange: () => changes++,
+      onCalendarAlert: (a) => alerts.push(a),
+      sleep: () => new Promise(() => {}),
+    });
+    await tick();
+    stream.push('event: calendarAlert\ndata: {"@type":"CalendarAlert","accountId":"b","calendarEventId":"d","uid":"8c1f@stalmail","recurrenceId":null,"alertId":"a1"}\n\n');
+    stream.push('event: calendarAlert\ndata: {oops\n\n');
+    await tick();
+    expect(alerts).toEqual([{ calendarEventId: 'd', uid: '8c1f@stalmail', recurrenceId: null, alertId: 'a1' }]);
+    expect(changes).toBe(1); // le seul rattrapage de la connexion
+    push.stop();
+  });
+
 describe('startPush URL vide', () => {
   it('ne fait aucune requête et attend avec backoff', async () => {
     const delays: number[] = [];
     let calls = 0;
     const push = startPush({
+      types: MAIL,
       url: () => '',
       authed: async () => (calls++, new Response('x')),
       onChange: () => {},

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { listDate } from '../../app/format';
 import type { RecentMail } from '../../jmap/contactMail';
+import { birthdayOf } from '../../jmap/birthdays';
 import { colorOf, CT_COLORS } from '../../jmap/cardColor';
 import { addressText, byName, fullName, isFavorite, type Card } from '../../jmap/contacts';
 import { t } from '../../strings';
@@ -134,6 +135,15 @@ export function ColorPalette({ color, label, image, onImage, onClose }: {
   );
 }
 
+const dayMonth = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+const dayMonthYear = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+// « 14 mars 1990 », « 14 mars » sans année.
+function birthdayText(b: { day: number; month: number; year?: number }) {
+  const d = new Date(Date.UTC(2000, b.month - 1, b.day));
+  if (b.year) d.setUTCFullYear(b.year);
+  return (b.year ? dayMonthYear : dayMonth).format(d);
+}
+
 function Field({ icon, label, value, onCopy }: { icon: string; label: string; value: string; onCopy?: () => void }) {
   return (
     <div className="ct-field">
@@ -177,6 +187,7 @@ export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEd
   const company = Object.values(card.organizations ?? {})[0]?.name ?? '';
   const role = Object.values(card.titles ?? {})[0]?.name ?? '';
   const note = Object.values(card.notes ?? {})[0]?.note ?? '';
+  const birthday = birthdayOf(card);
   const mine = groups.filter((g) => g.members?.[card.uid]).sort(byName);
   const others = groups.filter((g) => !g.members?.[card.uid]).sort(byName);
   const [convs, setConvs] = useState<RecentMail[] | null>(null);
@@ -236,6 +247,7 @@ export function ContactSheet({ card, groups, onBack, onCompose, onFavorite, onEd
           {phones.map((p, i) => <Field key={'p' + i} icon="phone" label={t.contacts.phone} value={p.number} onCopy={() => copy(p.number, t.contacts.phone)} />)}
           {company && <Field icon="building" label={t.contacts.company} value={company + (role ? ' — ' + role : '')} />}
           {addresses.map((a, i) => <Field key={'a' + i} icon="mapPin" label={t.contacts.address} value={a} />)}
+          {birthday && <Field icon="calendar" label={t.contacts.birthday} value={birthdayText(birthday)} />}
           {!phones.length && !company && !addresses.length && (
             <button type="button" className="ct-complete" onClick={onEdit}>
               <Icon name="plus" size={15} /> {t.contacts.complete}

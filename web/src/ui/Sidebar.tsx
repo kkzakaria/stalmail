@@ -267,6 +267,10 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
           </nav>
           <nav className="nav-section" aria-label={t.nav.spaces}>
             <div className="label">{t.nav.spaces}</div>
+            <button type="button" className={'nav-item' + (route.name === 'agenda' ? ' active' : '')} aria-current={route.name === 'agenda' ? 'page' : undefined} onClick={() => onNavigate({ name: 'agenda' })}>
+              <Icon name="calendar" size={17} className="ico" />
+              <span className="txt">{t.nav.agenda}</span>
+            </button>
             <button type="button" className={'nav-item' + (route.name === 'contacts' ? ' active' : '')} aria-current={route.name === 'contacts' ? 'page' : undefined} onClick={() => onNavigate({ name: 'contacts', tab: 'contacts' })}>
               <Icon name="users" size={17} className="ico" />
               <span className="txt">{t.nav.contacts}</span>

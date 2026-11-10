@@ -65,17 +65,18 @@ export function sendMail(to: string, subject: string, opts: MailOptions = {}) {
   ].join('\n'), to, subject, JSON.stringify(opts)], { stdio: 'pipe' });
 }
 
-// Vérifications côté serveur : JMAP en Basic (compte alice) sur l'API locale publiée par install.sh.
+// Vérifications côté serveur : JMAP en Basic (alice par défaut, ou `as`) sur l'API locale publiée par install.sh.
 type Call = [string, Record<string, unknown>, string];
-export async function jmap(calls: Call[]): Promise<[string, Record<string, any>, string][]> {
+export async function jmap(calls: Call[], as?: { email: string; password: string }): Promise<[string, Record<string, any>, string][]> {
   const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:18080';
-  const auth = 'Basic ' + Buffer.from(`${env('E2E_ALICE_EMAIL')}:${env('E2E_ALICE_PASSWORD')}`).toString('base64');
+  const { email, password } = as ?? { email: env('E2E_ALICE_EMAIL'), password: env('E2E_ALICE_PASSWORD') };
+  const auth = 'Basic ' + Buffer.from(`${email}:${password}`).toString('base64');
   const session = await (await fetch(`${api}/jmap/session`, { headers: { Authorization: auth } })).json();
   const accountId = session.primaryAccounts['urn:ietf:params:jmap:mail'];
   const r = await fetch(`${api}/jmap/`, {
     method: 'POST',
     headers: { Authorization: auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', 'urn:ietf:params:jmap:contacts'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
+    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', 'urn:ietf:params:jmap:contacts', 'urn:ietf:params:jmap:calendars', 'urn:ietf:params:jmap:calendars:parse'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
   });
   return (await r.json()).methodResponses;
 }

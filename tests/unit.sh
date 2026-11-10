@@ -92,6 +92,7 @@ t "latest : aucune étiquette" eq "$(printf 'foo\n' | latest_version; echo $?)" 
 t "chemin : arrêt intermédiaire" eq "$(printf '0.4.2\n' | upgrade_path 0.4.0 1.0.0 | paste -sd' ')" "0.4.2 1.0.0"
 t "chemin : arrêts triés, hors bornes exclus" eq "$(printf '# c\n1.2.0\n\n0.4.2\n0.3.0\n' | upgrade_path 0.4.0 1.5.0 | paste -sd' ')" "0.4.2 1.2.0 1.5.0"
 t "chemin : fichier livré, 0.4.1 → 1.0.0 par 0.4.2" eq "$(upgrade_path 0.4.1 1.0.0 <upgrade-stops | paste -sd' ')" "0.4.2 1.0.0"
+t "chemin : 1.0.0 → 1.1.0 direct" eq "$(upgrade_path 1.0.0 1.1.0 <upgrade-stops | paste -sd' ')" "1.1.0"
 t "chemin : 0.4.2 → 1.1.0 passe par 1.0.0" eq "$(upgrade_path 0.4.2 1.1.0 <upgrade-stops | paste -sd' ')" "1.0.0 1.1.0"
 t "chemin : CR ignoré" eq "$(printf '0.4.2\r\n' | upgrade_path 0.4.1 1.0.0 | paste -sd' ')" "0.4.2 1.0.0"
 t "chemin : espaces ignorés" eq "$(printf '  0.4.2 \n' | upgrade_path 0.4.1 1.0.0 | paste -sd' ')" "0.4.2 1.0.0"
@@ -320,7 +321,7 @@ t "INT pendant la sauvegarde de upgrade : retour au commit précédent" bash -c 
   load_env() { STALMAIL_VERSION=1.0.0; }
   git() { echo "git $*" >>"$calls"; case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
   stalwart_upgrade_allowed() { :; }; changelog_between() { :; }
-  old_volumes_cleanup() { :; }; v1_served() { echo non; }; health_check() { :; }; confirm() { :; }; wait_http() { :; }
+  old_volumes_cleanup() { :; }; v1_served() { echo non; }; health_check_on_disk() { :; }; confirm() { :; }; wait_http() { :; }
   compose() { echo "compose $*" >>"$calls"; }
   ( me=$BASHPID; docker() { kill -INT "$me" "$BASHPID"; sleep 1; }; cmd_apply_upgrade 1.0.0 2.0.0 ) >/dev/null 2>&1
   tail -n 1 "$calls" | grep -q "^git checkout -q main$"'
@@ -335,6 +336,24 @@ t "INT pendant le retour arrière : consigne d'intervention manuelle" bash -c '
   out=$( ( rollback_upgrade ) 2>&1 )
   [[ $out == *"intervention manuelle"* && $out == *backups/x.tar.gz* ]]'
 
+# 1.0.0 → 1.1.0 : le client OAuth n'a pas encore le scope calendars que demande le contrôle de santé de la version cible.
+# shellcheck disable=SC2016
+t "cmd_post_upgrade : réglages de Stalwart avant le contrôle de santé" bash -c '
+  source ./install.sh; set +e
+  calls=$(mktemp)
+  API_URL=http://x STALWART_ADMIN=a:b
+  load_env() { :; }; wait_http() { :; }; relay_ok() { :; }; cron_cleanup() { :; }
+  stalwart_hardening() { echo hardening >>"$calls"; }; health_check() { echo health >>"$calls"; }
+  cmd_post_upgrade || exit 1
+  [[ $(paste -sd" " "$calls") == "hardening health" ]]'
+# shellcheck disable=SC2016
+t "retour arrière : santé jugée par le install.sh restauré" bash -c '
+  source ./install.sh; set +e
+  archive=backups/x.tar.gz prev_ref=main cur=1.0.0
+  compose() { :; }; git() { :; }; restore_backup() { :; }
+  health_check() { return 1; }; health_check_on_disk() { :; }
+  out=$( ( rollback_upgrade ) 2>&1 )
+  [[ $out == *"version 1.0.0 restaurée"* ]]'
 t "contrat 0.4.1 : cmd_post_upgrade présent" grep -q '^cmd_post_upgrade()' install.sh
 t "contrat 0.4.1 : sous-commande post-upgrade" grep -q '^    post-upgrade) cmd_post_upgrade' install.sh
 t "contrat de bilan : cmd_health_check présent" grep -q '^cmd_health_check()' install.sh
@@ -415,7 +434,7 @@ t "signatures : outils présents acceptés" bash -c 'source ./install.sh; signat
 # shellcheck disable=SC2016
 t "apply-upgrade : santé de départ non refaite si déjà contrôlée" bash -c '
   source ./install.sh; set +e
-  old_volumes_cleanup() { :; }; v1_served() { echo non; }; load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check() { echo santé; }
+  old_volumes_cleanup() { :; }; v1_served() { echo non; }; load_env() { STALMAIL_VERSION=1.0.0; }; stalwart_guard() { :; }; health_check_on_disk() { echo santé; }
   git() { [[ $1 == checkout ]] && return 1; echo main; }
   a=$( ( STALMAIL_HEALTH_CHECKED=1; cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 ); b=$( ( cmd_apply_upgrade 1.0.0 2.0.0 ) 2>&1 )
   [[ $a != *santé* && $a == *"impossible de passer"* && $b == *santé* ]]'
@@ -524,35 +543,112 @@ t "relais 1.0 : host au lieu de address" bash -c '
 
 # OAuth sur Stalwart 1.0 : scopes du client stalmail-web, nouveau contrat /api/auth
 # shellcheck disable=SC2016
-t "provision : OAuthClient créé avec les scopes mail et contacts" bash -c '
+t "provision : OAuthClient créé avec les scopes mail, contacts et calendars" bash -c '
   source ./install.sh; set +e
   req=$(mktemp) MAIL_HOSTNAME=mail.a.fr WEBMAIL_PORT=443 MAIL_DOMAIN=a.fr ADMIN_EMAIL=zoe@a.fr ADMIN_EMAIL_PASSWORD=p TLS_MODE=internal STALWART_ADMIN=a:b
   ensure() { if [[ $1 == OAuthClient ]]; then cat >"$req"; else cat >/dev/null; fi; echo id1; }
   stalwart_api() { cat >/dev/null; echo "{\"methodResponses\":[[\"q\",{\"ids\":[]},\"q\"]]}"; }
   provision_tracer() { return 1; }; stalwart_hardening() { :; }; provision_relay() { :; }
   provision >/dev/null 2>&1
-  jq -e ".scopes == {mail: true, contacts: true} and .clientId == \"stalmail-web\"" "$req" >/dev/null'
+  jq -e ".scopes == {mail: true, contacts: true, calendars: true} and .clientId == \"stalmail-web\"" "$req" >/dev/null'
 # shellcheck disable=SC2016
-t "oauth_scopes_ensure : scope contacts manquant → mis à jour, rc 2" bash -c '
+t "oauth_scopes_ensure : scope calendars manquant → mis à jour, rc 2" bash -c '
   source ./install.sh; set +e
   req=$(mktemp)
   stalwart_api() { local r; r=$(cat)
     case $r in
-      *OAuthClient/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"id\":\"c1\",\"clientId\":\"stalmail-web\",\"scopes\":{\"mail\":true}}]},\"g\"]]}" ;;
+      *OAuthClient/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"id\":\"c1\",\"clientId\":\"stalmail-web\",\"scopes\":{\"mail\":true,\"contacts\":true}}]},\"g\"]]}" ;;
       *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"updated\":{\"c1\":null}},\"s\"]]}" ;;
     esac; }
   oauth_scopes_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
-  jq -e ".[0][0] == \"x:OAuthClient/set\" and .[0][1].update.c1.scopes == {mail: true, contacts: true}" "$req" >/dev/null'
+  jq -e ".[0][0] == \"x:OAuthClient/set\" and .[0][1].update.c1.scopes == {mail: true, contacts: true, calendars: true}" "$req" >/dev/null'
 # shellcheck disable=SC2016
 t "oauth_scopes_ensure : scopes complets → aucune écriture, rc 0" bash -c '
   source ./install.sh; set +e
   req=$(mktemp)
   stalwart_api() { local r; r=$(cat)
     case $r in
-      *OAuthClient/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"id\":\"c1\",\"clientId\":\"stalmail-web\",\"scopes\":{\"mail\":true,\"contacts\":true}}]},\"g\"]]}" ;;
+      *OAuthClient/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"id\":\"c1\",\"clientId\":\"stalmail-web\",\"scopes\":{\"mail\":true,\"contacts\":true,\"calendars\":true}}]},\"g\"]]}" ;;
       *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[]}" ;;
     esac; }
   oauth_scopes_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
+# account_locale_ensure : comptes User en en-US (défaut de Stalwart) ou sans langue → fr-FR ; autres langues et groupes gardés.
+# Faux stalwart_api : x:Account/get renvoie $ACCTS ; x:Account/set journalisé, updated = $UPDATED (défaut : toutes les clés).
+# shellcheck disable=SC2016
+locale_mock='
+  source ./install.sh; set +e
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *Account/set*) printf "%s\n" "$r" >>"$req"
+        jq -c --argjson u "${UPDATED:-null}" "{methodResponses: [[\"s\", {updated: (\$u // (.[0][1].update | map_values(null)))}, \"s\"]]}" <<<"$r" ;;
+      *) jq -cn --argjson l "$ACCTS" "{methodResponses: [[\"q\", {ids: [\$l[].id]}, \"q\"], [\"g\", {list: \$l}, \"g\"]]}" ;;
+    esac; }'
+# shellcheck disable=SC2016
+t "account_locale_ensure : en-US et sans langue → fr-FR, rc 2" bash -c "$locale_mock"'
+  ACCTS="[{\"id\":\"u1\",\"@type\":\"User\",\"locale\":\"en-US\"},{\"id\":\"u2\",\"@type\":\"User\"},
+    {\"id\":\"u3\",\"@type\":\"User\",\"locale\":\"de-DE\"},{\"id\":\"g1\",\"@type\":\"Group\"}]"
+  account_locale_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  [[ $(wc -l <"$req") == 1 ]] || exit 1
+  jq -e ".[0][0] == \"x:Account/set\" and .[0][1].update == {u1: {locale: \"fr-FR\"}, u2: {locale: \"fr-FR\"}}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "account_locale_ensure : tous en fr-FR → aucune écriture, rc 0" bash -c "$locale_mock"'
+  ACCTS="[{\"id\":\"u1\",\"@type\":\"User\",\"locale\":\"fr-FR\"}]"
+  account_locale_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
+# shellcheck disable=SC2016
+t "account_locale_ensure : écriture partielle → rc 1" bash -c "$locale_mock"'
+  ACCTS="[{\"id\":\"u1\",\"@type\":\"User\",\"locale\":\"en-US\"},{\"id\":\"u2\",\"@type\":\"User\",\"locale\":null}]"
+  UPDATED="{\"u2\":null}" account_locale_ensure 2>/dev/null; [[ $? == 1 ]]'
+# shellcheck disable=SC2016
+t "stalwart_hardening : langue des comptes impossible → warn, rc 1" bash -c '
+  source ./install.sh; set +e
+  proxy_listener_ensure() { :; }; ban_periods_ensure() { :; }; log_tracer_ensure() { :; }; oauth_scopes_ensure() { :; }
+  account_locale_ensure() { return 1; }
+  out=$(stalwart_hardening 2>&1); rc=$?
+  [[ $rc == 1 && $out == *"réglage impossible : langue des comptes"* ]]'
+# rsvp_url_ensure : liens Oui/Non/Peut-être des invitations vers Stalwart sur le port de l'admin (origine séparée du webmail).
+# shellcheck disable=SC2016
+rsvp_mock='
+  source ./install.sh; set +e
+  MAIL_HOSTNAME=mail.a.fr ADMIN_PORT=8443 req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *CalendarScheduling/get*) jq -cn --arg u "$CUR" "{methodResponses: [[\"g\", {list: [{id: \"singleton\", httpRsvpUrl: (if \$u == \"\" then null else \$u end)}]}, \"g\"]]}" ;;
+      *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"updated\":${UPDATED-{\"singleton\":null\}}},\"s\"]]}" ;;
+    esac; }'
+# shellcheck disable=SC2016
+t "rsvp_url_ensure : URL absente → posée, rc 2" bash -c "$rsvp_mock"'
+  CUR= rsvp_url_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][0] == \"x:CalendarScheduling/set\" and .[0][1].update == {singleton: {httpRsvpUrl: \"https://mail.a.fr:8443/calendar/rsvp\"}}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "rsvp_url_ensure : port de l'admin 443 → URL sans port" bash -c "$rsvp_mock"'
+  ADMIN_PORT=443 CUR= rsvp_url_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][1].update.singleton.httpRsvpUrl == \"https://mail.a.fr/calendar/rsvp\"" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "rsvp_url_ensure : déjà juste → aucune écriture, rc 0" bash -c "$rsvp_mock"'
+  CUR=https://mail.a.fr:8443/calendar/rsvp rsvp_url_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
+# shellcheck disable=SC2016
+t "rsvp_url_ensure : écriture refusée → rc 1" bash -c "$rsvp_mock"'
+  CUR= UPDATED={} rsvp_url_ensure 2>/dev/null; [[ $? == 1 ]]'
+# shellcheck disable=SC2016
+t "stalwart_hardening : liens RSVP impossibles → warn, rc 1 ; posés → rechargement" bash -c '
+  source ./install.sh; set +e
+  proxy_listener_ensure() { :; }; ban_periods_ensure() { :; }; log_tracer_ensure() { :; }; oauth_scopes_ensure() { :; }
+  account_locale_ensure() { :; }; rsvp_url_ensure() { return 1; }
+  out=$(stalwart_hardening 2>&1); rc=$?
+  [[ $rc == 1 && $out == *"réglage impossible : liens de réponse aux invitations"* ]] || exit 1
+  calls=$(mktemp); rsvp_url_ensure() { return 2; }; stalwart_api() { cat >>"$calls"; }
+  stalwart_hardening >/dev/null 2>&1 && grep -q ReloadSettings "$calls"'
+# Étape 1.0.0 → 1.1.0 d'un chemin 0.4.x → latest (STALMAIL_HEALTH_CHECKED vide) : santé jugée par le install.sh en service.
+# shellcheck disable=SC2016
+t "apply-upgrade : santé de départ jugée par le install.sh sur le disque" bash -c '
+  source ./install.sh; set +e
+  load_env() { :; }; migration_interrupted_check() { :; }; stalwart_guard() { :; }; stalwart_migrates() { return 1; }
+  git() { case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; *) return 1 ;; esac; }
+  stalwart_of() { :; }; v1_served() { echo non; }
+  health_check() { return 1; }; health_check_on_disk() { echo on-disk; }
+  out=$( (STALMAIL_HEALTH_CHECKED= cmd_apply_upgrade 1.0.0 1.1.0) 2>&1)
+  [[ $out == *on-disk* && $out != *"ne passe pas le contrôle de santé"* ]]'
 # Faux /api/auth : renvoie location avec le state reçu (ou un autre si BAD_STATE), journalise les corps.
 # shellcheck disable=SC2016
 oauth_mock='
@@ -572,7 +668,7 @@ t "oauth_login_ok : corps authCode 1.0, code lu dans location" bash -c "$oauth_m
   jq -e ".type == \"authCode\" and .accountName == \"zoe@a.fr\" and .accountSecret == \"p\" and .consent == true" "$auth" >/dev/null || exit 1
   q=$(jq -r .query "$auth")
   for p in client_id=stalmail-web response_type=code state= code_challenge_method=S256 \
-      "scope=urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Amail%20urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Acontacts"; do
+      "scope=urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Amail%20urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Acontacts%20urn%3Aietf%3Aparams%3Aoauth%3Ascope%3Acalendars"; do
     [[ "&$q" == *"&$p"* ]] || { echo "    absent : $p"; exit 1; }
   done
   grep -q "code=K0d3&" "$tok"'
@@ -873,7 +969,7 @@ out=$(apply_migrating "" v0.16.27)
 t "apply-upgrade qui migre : santé de départ par install.sh sur le disque" bash -c 'grep -q "^bash .*/install.sh health-check$" <<<"$1" && ! grep -q santé-nouvelle <<<"$1"' _ "$out"
 out=$(apply_migrating "" v1.0.1)
 # shellcheck disable=SC2016
-t "apply-upgrade sans migration (1.0 → 1.0) : voie ordinaire" bash -c 'grep -q "compose up -d --no-build --force-recreate --wait" <<<"$1" && grep -q santé-nouvelle <<<"$1" && ! grep -q migrate_stalwart <<<"$1"' _ "$out"
+t "apply-upgrade sans migration (1.0 → 1.0) : voie ordinaire, santé de départ sur le disque" bash -c 'grep -q "compose up -d --no-build --force-recreate --wait" <<<"$1" && grep -q "^bash .*/install.sh health-check$" <<<"$1" && ! grep -q "santé-nouvelle\|migrate_stalwart" <<<"$1"' _ "$out"
 # shellcheck disable=SC2016
 t "apply-upgrade 1.0.0 1.0.0 : voie ordinaire, sans migration" bash -c '
   source ./install.sh; set +e
@@ -891,7 +987,7 @@ cleanup_run() {
     source ./install.sh; set +e
     v1_served() { [[ $SERVED != echec ]] || return 1; echo "$SERVED"; }
     cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; calls=$PWD/calls
-    load_env() { STALMAIL_VERSION=$CUR; }; health_check() { return "$HEALTHRC"; }
+    load_env() { STALMAIL_VERSION=$CUR; }; health_check_on_disk() { return "$HEALTHRC"; }
     git() { case $1 in show) echo "image: stalwartlabs/stalwart:v1.0.1@x" ;; rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
     compose() { :; }; do_backup() { echo "do_backup" >>"$calls"; echo a.tar.gz; }; cmd_post_upgrade() { :; }
     old_volumes_cleanup() { echo CLEANUP >>"$calls"; }; migrate_stalwart() { :; }

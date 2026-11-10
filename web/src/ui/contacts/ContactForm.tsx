@@ -2,6 +2,7 @@
 // adresses en listes. La mise à jour n'envoie que les propriétés modifiées et garde les clés d'origine.
 import { useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { useFocusTrap } from '../../app/useFocusTrap';
+import { birthdayOf, birthdayPatch, validDay } from '../../jmap/birthdays';
 import { colorOf, colorPatch, CT_COLORS } from '../../jmap/cardColor';
 import { addressText, emailsOf, fullName, isGroup, norm, type Card, type NewCard } from '../../jmap/contacts';
 import { t } from '../../strings';
@@ -11,10 +12,13 @@ import { Icon } from '../icons';
 interface Row { key: string; value: string }
 export interface ContactFields {
   name: string; emails: Row[]; phones: Row[]; addresses: Row[]; company: string; role: string; notes: string; color: string; groups: string[];
+  birthday: { day: string; month: string; year: string };
 }
 type Patch = { [K in keyof NewCard]?: NewCard[K] | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const monthName = new Intl.DateTimeFormat('fr-FR', { month: 'long', timeZone: 'UTC' });
+const MONTHS = Array.from({ length: 12 }, (_, i) => monthName.format(Date.UTC(2000, i, 1)));
 // Valeurs sans texte affichable (adresse en composants vides…) : ni montrées ni perdues (cf. merge).
 const rows = <T,>(rec: Record<string, T> | undefined, get: (v: T) => string): Row[] => {
   const r = Object.entries(rec ?? {}).map(([key, v]) => ({ key, value: get(v) })).filter((x) => x.value);
@@ -25,7 +29,10 @@ const first = <T,>(rec: Record<string, T> | undefined) => Object.entries(rec ?? 
 const sorted = (x: unknown) => JSON.stringify(Object.entries(x ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
 const same = (a: unknown, b: unknown) => sorted(a) === sorted(b);
 
+const str = (n?: number) => (n ? String(n) : '');
+
 export function fieldsOf(c: NewCard, groups: Card[]): ContactFields {
+  const b = birthdayOf(c);
   return {
     name: fullName(c),
     emails: rows(c.emails, (e) => e.address),
@@ -36,7 +43,17 @@ export function fieldsOf(c: NewCard, groups: Card[]): ContactFields {
     notes: first(c.notes)?.[1].note ?? '',
     color: colorOf(c),
     groups: groups.filter((g) => g.members?.[c.uid]).map((g) => g.id),
+    birthday: { day: str(b?.day), month: str(b?.month), year: str(b?.year) },
   };
+}
+
+// Anniversaire saisi : vide → null ; jour, mois et année (facultative) d'une date qui existe, sinon undefined (erreur).
+function birthdayIn(b: ContactFields['birthday']) {
+  const year = b.year.trim();
+  if (!b.day && !b.month && !year) return null;
+  if (year && !/^\d{1,4}$/.test(year)) return undefined;
+  const d = validDay({ day: Number(b.day), month: Number(b.month), ...(year && { year: Number(year) }) });
+  return d && (!year || d.year) ? d : undefined;
 }
 
 // Valeurs gardées : clé d'origine (et attributs : contextes, libellé) ; nouvelles valeurs : clés n<index> libres.
@@ -79,6 +96,8 @@ export function cardPatch(c: NewCard, f: ContactFields): Patch {
   put('titles', single(c.titles, 'name', f.role.trim()) as NewCard['titles'] & object);
   if (f.notes.trim() !== (first(c.notes)?.[1].note ?? '')) put('notes', single(c.notes, 'note', f.notes.trim()) as NewCard['notes'] & object);
   if (f.color !== colorOf(c)) Object.assign(p, colorPatch(c, f.color));
+  const b = birthdayIn(f.birthday);
+  if (b !== undefined && JSON.stringify(b) !== JSON.stringify(birthdayOf(c))) Object.assign(p, birthdayPatch(c, b));
   return p;
 }
 
@@ -95,7 +114,7 @@ export function validate(f: ContactFields, cards: Card[], self?: string) {
     seen.add(v.toLowerCase());
     if (email) break;
   }
-  return { name: f.name.trim() ? null : t.contacts.nameRequired, email };
+  return { name: f.name.trim() ? null : t.contacts.nameRequired, email, birthday: birthdayIn(f.birthday) === undefined ? t.contacts.dateInvalid : null };
 }
 
 function RowList({ label, item, list, kind, error, onChange }: { label: string; item: string; list: Row[]; kind: 'email' | 'tel' | 'text'; error?: { i: number; msg: string } | null; onChange: (l: Row[]) => void }) {
@@ -143,11 +162,12 @@ export function ContactForm({ card, seed, cards, onCancel, onSave, onCreateGroup
   const ref = useRef<HTMLFormElement>(null);
   useFocusTrap(ref, onCancel);
   const err = validate(f, cards, card.id);
+  const setB = (b: Partial<ContactFields['birthday']>) => setF((x) => ({ ...x, birthday: { ...x.birthday, ...b } }));
   const set = (k: 'name' | 'company' | 'role' | 'notes') => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setTried(true);
-    if (err.name || err.email || busy) return;
+    if (err.name || err.email || err.birthday || busy) return;
     setBusy(true);
     const gid = await pendingG.current;
     const chosen = gid && !f.groups.includes(gid) ? [...f.groups, gid] : f.groups;
@@ -187,6 +207,21 @@ export function ContactForm({ card, seed, cards, onCancel, onSave, onCreateGroup
             <span>{t.contacts.role}</span>
             <input className="set-input" value={f.role} onChange={set('role')} />
           </label>
+          <div className="ctf-field wide">
+            <span>{t.contacts.birthday}</span>
+            <div className="ctf-row">
+              <select className={'set-input' + (tried && err.birthday ? ' bad' : '')} aria-label={t.contacts.birthdayDay} value={f.birthday.day} onChange={(e) => setB({ day: e.target.value })}>
+                <option value="">{t.contacts.birthdayDay}</option>
+                {Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+              </select>
+              <select className={'set-input' + (tried && err.birthday ? ' bad' : '')} aria-label={t.contacts.birthdayMonth} value={f.birthday.month} onChange={(e) => setB({ month: e.target.value })}>
+                <option value="">{t.contacts.birthdayMonth}</option>
+                {MONTHS.map((m, i) => <option key={i} value={i + 1}>{m}</option>)}
+              </select>
+              <input className={'set-input' + (tried && err.birthday ? ' bad' : '')} inputMode="numeric" aria-label={t.contacts.birthdayYear} placeholder={t.contacts.birthdayYear} value={f.birthday.year} onChange={(e) => setB({ year: e.target.value })} />
+            </div>
+            {tried && err.birthday && <em>{err.birthday}</em>}
+          </div>
           <RowList label={t.contacts.addresses} item={t.contacts.address} kind="text" list={f.addresses} onChange={(addresses) => setF((x) => ({ ...x, addresses }))} />
           <div className="ctf-field wide">
             <span>{t.contacts.groups}</span>

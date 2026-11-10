@@ -174,9 +174,9 @@ check_migrated "migration" 95.0.0 out-mig-ok.txt
 t "migration : IMAPS 993 accepte le mot de passe d'alice" curl -sk --max-time 20 -o /dev/null -u "$(alice)" imaps://localhost:993/
 t "migration : connexion OAuth d'alice" bash -c 'source ./install.sh; load_env; oauth_login_ok'
 t "migration : webmail 200" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/)" = 200
-t "migration : client stalmail-web, scopes mail et contacts" test "$(
+t "migration : client stalmail-web, scopes mail, contacts et calendars" test "$(
   echo '[["x:OAuthClient/query",{"filter":{"clientId":"stalmail-web"}},"q"],["x:OAuthClient/get",{"#ids":{"resultOf":"q","name":"x:OAuthClient/query","path":"/ids"}},"g"]]' \
-    | bash -c 'source ./install.sh; load_env; API_AUTH=$STALWART_ADMIN stalwart_api' | jq -c '.methodResponses[1][1].list[0].scopes')" = '{"mail":true,"contacts":true}'
+    | bash -c 'source ./install.sh; load_env; API_AUTH=$STALWART_ADMIN stalwart_api' | jq -c '.methodResponses[1][1].list[0].scopes')" = '{"mail":true,"contacts":true,"calendars":true}'
 for p in 25 465 993 4190 443; do t "migration : Stalwart publié sur 0.0.0.0 ($p)" ports_public stalwart "$p"; done
 for p in 80 443; do t "migration : webmail publié sur 0.0.0.0 ($p)" ports_public stalmail-web "$p"; done
 t "migration : volumes 0.16 gardés" bash -c 'docker volume inspect "$1_stalwart-etc" "$1_stalwart-data" >/dev/null' _ "$P"

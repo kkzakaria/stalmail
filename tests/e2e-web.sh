@@ -35,6 +35,12 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
   D=$did jq -cn "[[\"x:Account/set\",{create:{p:{\"@type\":\"User\",name:\"perf\",domainId:env.D,
       credentials:{\"0\":{\"@type\":\"Password\",secret:\"perf-e2e-password\"}}}}},\"c\"]]" | stalwart_api | jq -e ".methodResponses[0][1].created.p.id" >/dev/null'
 
+# Compte « bob » : second utilisateur local (invitations entre comptes de l'agenda).
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
+  did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
+  D=$did jq -cn "[[\"x:Account/set\",{create:{b:{\"@type\":\"User\",name:\"bob\",domainId:env.D,
+      credentials:{\"0\":{\"@type\":\"Password\",secret:\"bob-e2e-password\"}}}}},\"c\"]]" | stalwart_api | jq -e ".methodResponses[0][1].created.b.id" >/dev/null'
+
 # Compte de groupe « equipe » dont alice est membre : boîte partagée du sélecteur de comptes (plan 4c).
 bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
   did=$(jq -cn --arg n "$MAIL_DOMAIN" "[[\"x:Domain/query\",{filter:{name:\$n}},\"q\"]]" | stalwart_api | jq -r ".methodResponses[0][1].ids[0]")
@@ -49,12 +55,19 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
   q="[[\"x:MtaInboundThrottle/query\",{},\"q\"],[\"x:MtaInboundThrottle/get\",{\"#ids\":{\"resultOf\":\"q\",\"name\":\"x:MtaInboundThrottle/query\",\"path\":\"/ids\"}},\"g\"]]"
   tid=$(echo "$q" | stalwart_api | jq -r ".methodResponses[1][1].list[] | select(.key.senderDomain and .key.rcpt) | .id")
   T=$tid jq -cn "[[\"x:MtaInboundThrottle/set\",{update:{(env.T):{enable:false}}},\"s\"]]" | stalwart_api | jq -e ".methodResponses[0][1].updated" >/dev/null'
+# Chaque test se connecte (/api/auth, /auth/token : requêtes anonymes), tous depuis la même IP : la limite anonyme par IP
+# de Stalwart (x:Http.rateLimitAnonymous, 100 par minute) renverrait des 429. Relevée pour l'installation de test seulement.
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
+  R=$(jq -cn "[[\"x:Http/get\",{ids:[\"singleton\"]},\"g\"]]" | stalwart_api | jq -ce ".methodResponses[0][1].list[0].rateLimitAnonymous") \
+    jq -cn "[[\"x:Http/set\",{update:{singleton:{rateLimitAnonymous:(env.R | fromjson | .count = 100000)}}},\"s\"]]" \
+    | stalwart_api | jq -e ".methodResponses[0][1].updated" >/dev/null'
 docker compose -p "$COMPOSE_PROJECT_NAME" up -d --force-recreate --wait stalwart >/dev/null # restart n'attend pas la santé
 E2E_ALICE_PASSWORD=$(bash -c 'source ./install.sh; env_get ADMIN_EMAIL_PASSWORD')
 export E2E_BASE_URL=https://localhost E2E_INSTALL_DIR=$W E2E_ALICE_EMAIL=alice@example.test E2E_ALICE_PASSWORD
 export E2E_TOTP_EMAIL=totp@example.test E2E_TOTP_PASSWORD=totp-e2e-password E2E_TOTP_SECRET=$TOTP_SECRET
 export E2E_PERF_EMAIL=perf@example.test E2E_PERF_PASSWORD=perf-e2e-password
+export E2E_BOB_EMAIL=bob@example.test E2E_BOB_PASSWORD=bob-e2e-password
 E2E_API_URL="http://127.0.0.1:$(bash -c 'source ./install.sh; env_get STALWART_API_PORT')"
 export E2E_API_URL
 cd "$ROOT/web"
-npx playwright test
+npx playwright test "$@"

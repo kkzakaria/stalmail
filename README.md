@@ -1,6 +1,6 @@
 # stalmail
 
-Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, IMAP, JMAP, administration) et le webmail stalmail-web, derrière Caddy (HTTPS automatique).
+Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, IMAP, JMAP, administration) et le webmail stalmail-web (courrier, contacts, agenda), derrière Caddy (HTTPS automatique).
 
 ## Prérequis
 
@@ -78,6 +78,12 @@ Mot de passe et validation en deux étapes se gèrent dans l'espace compte de St
 ### Protection contre les abus
 
 Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de passe ou cherche des failles connues (par exemple des URL en `.php`), et limite les requêtes anonymes à 100 par minute et par adresse. Caddy lui transmet la vraie adresse de chaque visiteur (protocole PROXY sur un accès interne au réseau Docker, port 8081), si bien qu'un attaquant n'est banni que lui-même : le webmail reste servi aux autres. Les bannissements durent une journée (réglage `authBanPeriod`/`scanBanPeriod` de Stalwart, une durée déjà choisie dans l'administration est conservée ; « permanent » ne se distingue pas du réglage par défaut et devient une journée). Pour lever un bannissement : administration de Stalwart, adresses bloquées.
+
+### Agenda
+
+- Après avoir créé un compte dans la console de Stalwart, relancez `./install.sh` : ses invitations d'agenda partiront alors en français.
+- Les boutons Oui/Non des invitations envoyées mènent à Stalwart sur le port d'administration (8443 par défaut, `https://<nom d'hôte>:<port>/calendar/rsvp`). Si ce port est réservé à votre IP, vos correspondants répondent depuis leur propre agenda.
+- Rappels de l'agenda : ils arrivent par notification, même webmail fermé, une fois les notifications autorisées (Réglages → Notifications). Sur iPhone, ajoutez d'abord le webmail à l'écran d'accueil (Partager → Sur l'écran d'accueil) et ouvrez-le depuis l'icône.
 
 ### Corbeille et Indésirables
 

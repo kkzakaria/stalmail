@@ -4,7 +4,7 @@
 // la session : d'où la relecture de `storage` avant chaque refresh (ne pas la garder en mémoire).
 export const CLIENT_ID = 'stalmail-web';
 export const REFRESH_KEY = 'stalmail.refresh';
-const SCOPES = 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts';
+const SCOPES = 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts urn:ietf:params:oauth:scope:calendars';
 const RETRY_MS = 30_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -184,7 +184,9 @@ export function createAuth(deps: AuthDeps) {
       return () => void listeners.delete(listener);
     },
     onStorage(key: string | null, newValue: string | null) {
-      if ((key === REFRESH_KEY || key === null) && newValue === null && access) clearSession();
+      if (key !== REFRESH_KEY && key !== null) return;
+      if (newValue === null && access) clearSession();
+      else emit(); // hasStoredSession a pu changer (page de connexion, session stockée effacée ou écrite ailleurs)
     },
   };
 }

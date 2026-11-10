@@ -58,7 +58,7 @@ describe('login', () => {
     const q = new URLSearchParams(a.body.query);
     expect(Object.fromEntries(q)).toMatchObject({
       client_id: 'stalmail-web', redirect_uri: ORIGIN, response_type: 'code', code_challenge_method: 'S256',
-      scope: 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts',
+      scope: 'urn:ietf:params:oauth:scope:mail urn:ietf:params:oauth:scope:contacts urn:ietf:params:oauth:scope:calendars',
     });
     expect(q.get('state')).toMatch(/.+/);
     expect(tk.body).toMatchObject({ grant_type: 'authorization_code', code: 'C1', client_id: 'stalmail-web', redirect_uri: ORIGIN });
@@ -163,6 +163,19 @@ describe('session et onglets', () => {
     expect(auth.isAuthenticated()).toBe(true);
     auth.onStorage(REFRESH_KEY, null);
     expect(auth.isAuthenticated()).toBe(false);
+  });
+
+  it('page de connexion (sans jeton) : la session effacée par un autre onglet prévient les abonnés', () => {
+    const storage = memoryStorage({ [REFRESH_KEY]: 'RT' });
+    const auth = createAuth({ origin: ORIGIN, fetch: fakeServer({}).fetch, storage, ...timers() });
+    let notified = 0;
+    auth.subscribe(() => notified++);
+    storage.map.delete(REFRESH_KEY); // écrit par l'autre onglet
+    auth.onStorage(REFRESH_KEY, null);
+    expect(notified).toBe(1);
+    expect(auth.hasStoredSession()).toBe(false);
+    auth.onStorage('autre.cle', null);
+    expect(notified).toBe(1);
   });
 
   it('un renouvellement dans un autre onglet garde celui-ci connecté', async () => {

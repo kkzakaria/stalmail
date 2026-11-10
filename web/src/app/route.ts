@@ -1,5 +1,6 @@
 // Routeur maison (spec §7.1) : routes de l'application sur history.pushState / popstate.
 import { useMemo, useSyncExternalStore } from 'react';
+import type { AgendaView } from './agendaDates';
 
 export const FOLDERS = ['inbox', 'starred', 'sent', 'drafts', 'archive', 'junk', 'trash'] as const;
 export type Folder = (typeof FOLDERS)[number];
@@ -9,7 +10,10 @@ export type Route =
   | { name: 'search'; q: string; threadId?: string }
   | { name: 'settings'; section: string }
   | { name: 'help' }
-  | { name: 'contacts'; tab: 'contacts' | 'groups'; id?: string };
+  | { name: 'contacts'; tab: 'contacts' | 'groups'; id?: string }
+  | { name: 'agenda'; view?: AgendaView; date?: string; event?: string };
+
+const VIEWS: readonly string[] = ['month', 'week', 'list'] satisfies AgendaView[];
 
 const isFolder = (s: string): s is Folder => (FOLDERS as readonly string[]).includes(s);
 const safeDec = (s: string) => {
@@ -33,6 +37,11 @@ export function parseRoute(pathname: string, search = ''): Route {
   if (a === 'settings') return { name: 'settings', section: dec(b) ?? 'profile' };
   if (a === 'help') return { name: 'help' };
   if (a === 'contacts') return b === 'groups' ? clean({ name: 'contacts', tab: 'groups', id: dec(c) }) : clean({ name: 'contacts', tab: 'contacts', id: dec(b) });
+  if (a === 'agenda') {
+    const view = b && VIEWS.includes(b) ? (b as AgendaView) : undefined;
+    const date = view && c && /^\d{4}-\d{2}-\d{2}$/.test(c) ? c : undefined;
+    return clean({ name: 'agenda', view, date, event: new URLSearchParams(search).get('event') ?? undefined });
+  }
   return { name: 'folder', folder: 'inbox' };
 }
 
@@ -55,6 +64,8 @@ export function formatRoute(r: Route): string {
       return '/help';
     case 'contacts':
       return `/contacts${r.tab === 'groups' ? '/groups' : ''}${thread(r.id)}`;
+    case 'agenda':
+      return `/agenda${r.view ? `/${r.view}${r.date ? `/${r.date}` : ''}` : ''}${r.event ? `?${new URLSearchParams({ event: r.event })}` : ''}`;
   }
 }
 
