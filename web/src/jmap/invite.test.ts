@@ -140,9 +140,14 @@ describe('eventToCreate', () => {
     expect(ev.participants!.b.participationStatus).toBe('declined');
   });
 
-  it('journée entière : la veille à 9 h ; alertes de l’invitation gardées', () => {
+  it('journée entière : la veille à 9 h ; alertes de l’invitation ignorées', () => {
     expect(eventToCreate(parsed({ showWithoutTime: true }), 'b', 'tentative').alerts!.a.trigger.offset).toBe('-PT15H');
     const own = { z: { '@type': 'Alert', trigger: { '@type': 'OffsetTrigger', offset: '-PT5M' }, action: 'display' } } as CalEvent['alerts'];
-    expect(eventToCreate(parsed({ alerts: own }), 'b', 'accepted').alerts).toEqual(own);
+    // Alertes de l'invitation ignorées (rappels imposés par l'expéditeur) : rappel par défaut, display seul.
+    const imposed = { z: { '@type': 'Alert', trigger: { '@type': 'AbsoluteTrigger', when: '2026-11-20T03:00:00Z' }, action: 'email' }, y: own!.z } as unknown as CalEvent['alerts'];
+    const created = eventToCreate(parsed({ alerts: imposed }), 'b', 'accepted');
+    expect(Object.keys(created.alerts!)).toEqual(['a']);
+    expect(created.alerts!.a).toMatchObject({ action: 'display', trigger: { offset: '-PT15M' } });
+    expect(eventToCreate(parsed({ alerts: own }), 'b', 'accepted').alerts).not.toEqual(own);
   });
 });

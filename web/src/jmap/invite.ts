@@ -63,7 +63,8 @@ function participantsOf(p: ParsedEvent): Record<string, Participant> {
   } as Participant]));
 }
 
-// Accepté ou peut-être : un seul rappel (celui de l'invitation, sinon le défaut) ; refusé : aucun.
+// Accepté ou peut-être : un seul rappel (le mien s'il existe déjà, sinon le défaut) ; refusé : aucun.
+// Les alertes d'une invitation ne sont jamais reprises : l'expéditeur imposerait ses rappels (nombre, action « email »).
 export const replyAlerts = (status: PartStat, allDay: boolean, existing?: CalEvent['alerts']): Partial<NewEvent> =>
   status === 'declined' ? {} : { alerts: Object.keys(existing ?? {}).length ? existing : reminderAlerts(defaultReminder(allDay)), useDefaultAlerts: false };
 
@@ -74,5 +75,5 @@ export function eventToCreate(p: ParsedEvent, key: string, status: PartStat): Ne
   ev.organizerCalendarAddress = p.organizerCalendarAddress;
   ev.participants = participantsOf(p);
   if (ev.participants[key]) ev.participants[key].participationStatus = status;
-  return { ...ev, ...replyAlerts(status, !!p.showWithoutTime, p.alerts) };
+  return { ...ev, ...replyAlerts(status, !!p.showWithoutTime) };
 }
