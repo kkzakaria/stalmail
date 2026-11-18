@@ -990,6 +990,8 @@ button.cal-ev {
   background: color-mix(in oklab, var(--c) 13%, var(--surface)); color: color-mix(in oklab, var(--c) 70%, var(--ink));
 }
 .cal-ev.muted { text-decoration: line-through; opacity: .55; }
+.cal-ev.past { opacity: .5; filter: grayscale(1); }
+.cal-ev.past.muted { opacity: .4; }
 .cal-ev-t { font-family: var(--mono-font); font-weight: 600; margin-right: 4px; }
 .cal-more { border: none; background: none; padding: 0 7px; font-family: inherit; font-size: 11px; font-weight: 600; color: var(--muted); text-align: left; cursor: pointer; }
 .cal-more:hover { color: var(--ink); }

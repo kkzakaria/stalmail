@@ -713,6 +713,7 @@ export const t = {
     pushReminder: 'Rappel d’agenda',
     pushVerified: 'Rappels de l’agenda activés sur cet appareil',
     reminderToast: (title: string, body: string) => (body ? `${title} — ${body}` : title),
+    missedToast: (title: string, body: string) => `Rappel manqué : ${body ? `${title} — ${body}` : title}`,
     allowTitle: 'Rappels de l’agenda',
     allowText: 'Autorisez les notifications pour recevoir vos rappels, même webmail fermé.',
     allow: 'Autoriser',

@@ -1,8 +1,9 @@
 // Placement des occurrences dans les grilles : jour et minutes en heure du navigateur, colonnes des chevauchements.
 import { myStatus, type Cal, type CalEvent, type Occurrence } from '../jmap/calendar';
 import { daysCovered, localDay } from './agendaDates';
+import { isoDay } from './format';
 
-export interface Placed { occ: Occurrence; day: string; allDay: boolean; startMin: number; endMin: number; col: number; cols: number; color: string; muted: boolean }
+export interface Placed { occ: Occurrence; day: string; allDay: boolean; startMin: number; endMin: number; col: number; cols: number; color: string; muted: boolean; past: boolean }
 
 // Minutes depuis minuit local (heure murale du navigateur, celle des lignes de la grille).
 const minutes = (iso: string) => {
@@ -10,10 +11,12 @@ const minutes = (iso: string) => {
   return d.getHours() * 60 + d.getMinutes();
 };
 
-export function placeOccurrences(items: Occurrence[], days: string[], ctx: { calendars: Cal[]; events: CalEvent[]; identities: string[] }): Map<string, Placed[]> {
+export function placeOccurrences(items: Occurrence[], days: string[], ctx: { calendars: Cal[]; events: CalEvent[]; identities: string[]; now?: Date }): Map<string, Placed[]> {
   const out = new Map(days.map((d) => [d, [] as Placed[]]));
   const cals = new Map(ctx.calendars.map((c) => [c.id, c]));
   const masters = new Map(ctx.events.map((e) => [e.id, e]));
+  const now = ctx.now ?? new Date();
+  const today = isoDay(now);
   for (const occ of items) {
     // Agenda inconnu du magasin (pas encore relu) : affiché, couleur par défaut.
     const ids = Object.keys(occ.calendarIds);
@@ -25,12 +28,15 @@ export function placeOccurrences(items: Occurrence[], days: string[], ctx: { cal
     const allDay = !!occ.showWithoutTime;
     const startDay = allDay ? '' : localDay(occ.utcStart);
     const endDay = allDay ? '' : localDay(occ.utcEnd);
-    for (const day of daysCovered(occ)) {
+    const covered = daysCovered(occ);
+    // Journée entière : terminée à la fin de son dernier jour local (son utcEnd est flottant, donc inutilisable ici).
+    const past = allDay ? covered[covered.length - 1] < today : Date.parse(occ.utcEnd) <= now.getTime();
+    for (const day of covered) {
       const list = out.get(day);
       if (!list) continue;
       const startMin = allDay || day !== startDay ? 0 : minutes(occ.utcStart);
       const endMin = allDay || day !== endDay ? 1440 : minutes(occ.utcEnd);
-      list.push({ occ, day, allDay, startMin, endMin, col: 0, cols: 1, color: cal?.color || 'var(--accent)', muted });
+      list.push({ occ, day, allDay, startMin, endMin, col: 0, cols: 1, color: cal?.color || 'var(--accent)', muted, past });
     }
   }
   for (const list of out.values()) {

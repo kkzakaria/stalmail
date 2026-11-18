@@ -189,8 +189,17 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
     return (syncing = p);
   }
 
-  // Occurrences de la plage affichée (répétitions dépliées par le serveur).
+  // Occurrences d'une plage, répétitions dépliées par le serveur (plage affichée, rappels manqués).
   // ponytail : au-delà de maxObjectsInGet occurrences dans une plage, tronqué ; paginer si cela arrive.
+  async function occurrences(after: string, before: string): Promise<Occurrence[]> {
+    const r = await call([
+      ['CalendarEvent/query', { filter: { after, before }, expandRecurrences: true, timeZone: browserZone(), limit: maxGet() }, 'q'],
+      ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' }, properties: OCC_PROPS }, 'o'],
+    ]);
+    return result<{ list: Occurrence[] }>(r, 'o').list;
+  }
+
+  // Plage affichée.
   async function showRange(after: string, before: string) {
     if (!client.session()?.calendars || state.status === 'off') return;
     const g = gen;
@@ -198,12 +207,9 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
     const same = state.range?.after === after && state.range.before === before;
     set({ range: { after, before, status: 'loading', items: same ? state.range!.items : [] } });
     try {
-      const r = await call([
-        ['CalendarEvent/query', { filter: { after, before }, expandRecurrences: true, timeZone: browserZone(), limit: maxGet() }, 'q'],
-        ['CalendarEvent/get', { '#ids': { resultOf: 'q', name: 'CalendarEvent/query', path: '/ids' }, properties: OCC_PROPS }, 'o'],
-      ]);
+      const items = await occurrences(after, before);
       if (g !== gen || seq !== rangeSeq) return;
-      set({ range: { after, before, status: 'ready', items: result<{ list: Occurrence[] }>(r, 'o').list } });
+      set({ range: { after, before, status: 'ready', items } });
     } catch {
       if (g === gen && seq === rangeSeq) set({ range: { after, before, status: 'error', items: state.range?.items ?? [] } });
     }
@@ -375,7 +381,7 @@ export function createCalendarStore(client: Pick<Client, 'request' | 'session'>)
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    load, sync, showRange, create, update, destroy, lookupUid, parse, respond, markCancelled, syncBirthdays, reset,
+    load, sync, showRange, occurrences, create, update, destroy, lookupUid, parse, respond, markCancelled, syncBirthdays, reset,
   };
 }
 

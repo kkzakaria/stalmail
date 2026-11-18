@@ -5,6 +5,18 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-11-18
+
+### Ajouté
+- Rappels manqués : à l'ouverture du webmail, au retour sur son onglet et au réveil de l'ordinateur, un bandeau « Rappel manqué » signale chaque rappel de la dernière heure que l'appareil n'a pas pu afficher (ordinateur en veille, webmail fermé, réseau coupé).
+
+### Modifié
+- Agenda : les évènements terminés sont grisés dans les vues Mois, Semaine et Agenda.
+- Quand le webmail est à l'écran, un rappel s'affiche aussi en bandeau dans la page, en plus de la notification du système (que Windows ou le mode « Ne pas déranger » peuvent masquer).
+
+### Migration
+- Aucune action.
+
 ## [1.1.0] - 2026-11-09
 
 ### Ajouté

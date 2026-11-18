@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Client, Invocation } from '../jmap/client';
-import { disableReminders, ensureSubscription, forgetReminders, getReminders, notifyAlert, reminderPrompt, writeAlertIndex } from './reminders';
+import type { Cal, CalEvent, Occurrence } from '../jmap/calendar';
+import { disableReminders, dueAlerts, ensureSubscription, forgetReminders, getReminders, notifyAlert, reminderPrompt, startMissedCheck, writeAlertIndex } from './reminders';
 
 const ENDPOINT = 'https://push.example/abc';
 
@@ -37,8 +38,15 @@ function setup(opts: { subs?: unknown[]; verify?: { id: string; code: string } }
   return { client, calls, unsubscribe, subscribe, caches, cache, files, store, registration };
 }
 
-beforeEach(() => vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-afterEach(() => vi.unstubAllGlobals());
+// Horloge figée : les échéances des abonnements de test (2026-11-16) ne doivent pas passer avec le calendrier réel.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-10T10:00:00Z') });
+  vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: vi.fn(), removeEventListener: vi.fn() });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('forgetReminders', () => {
   it('désabonne le navigateur et efface le stockage du service worker, sans aucun appel JMAP', async () => {
@@ -143,16 +151,25 @@ it('writeAlertIndex : stockage du service worker, clé /__alerts.json', async ()
 describe('notifyAlert', () => {
   const alert = { calendarEventId: 'd', uid: 'u', recurrenceId: null, alertId: 'a' };
   const ev = { id: 'd', uid: 'u', calendarIds: { c: true as const }, title: 'Dentiste', start: '2026-11-10T10:00:00', timeZone: 'Europe/Paris', utcStart: '2026-11-10T09:00:00Z' };
-  it('autorisée, rappels actifs : notification du service worker, tag commun', async () => {
+  it('autorisée, rappels actifs, page masquée : notification du service worker seule, tag commun, rappel noté montré', async () => {
     const t = setup({ verify: { id: 'p1', code: 'k' }, subs: [{ id: 'p1', deviceClientId: 'dev', expires: '2026-11-12T10:00:00Z', verificationCode: null }] });
     t.store.set('stalmail.deviceId', 'dev');
     t.store.set('stalmail.pushSub', JSON.stringify({ id: 'p1', url: ENDPOINT, code: null }));
     await ensureSubscription(t.client);
     expect(getReminders().status).toBe('active');
+    vi.stubGlobal('document', { visibilityState: 'hidden' });
     const toast = vi.fn();
     await notifyAlert(alert, ev, () => {}, toast);
     expect(t.registration.showNotification).toHaveBeenCalledWith('Dentiste', expect.objectContaining({ tag: 'stalmail-alert:d::a', data: { url: '/agenda?event=d' } }));
     expect(toast).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(Object.keys(JSON.parse(t.files.get('/__shown.json') ?? '{}'))).toEqual(['stalmail-alert:d::a']));
+  });
+  it('autorisée, page à l’écran : bandeau en plus de la notification (Windows peut la masquer)', async () => {
+    const t = setup();
+    const toast = vi.fn();
+    await notifyAlert(alert, ev, () => {}, toast);
+    expect(toast).toHaveBeenCalledWith('Dentiste', expect.stringContaining('10 novembre 2026'));
+    expect(t.registration.showNotification).toHaveBeenCalledWith('Dentiste', expect.objectContaining({ tag: 'stalmail-alert:d::a' }));
   });
   it('autorisée, rappels inactifs : la page notifie quand même (même tag)', async () => {
     const t = setup();
@@ -206,5 +223,59 @@ describe('reminderPrompt', () => {
     expect(getReminders().status).toBe('pending');
     expect(reminderPrompt()).toBeNull();
     expect(t.store.has('stalmail.remindersAsked')).toBe(false);
+  });
+});
+
+describe('rappels manqués', () => {
+  const cal: Cal = { id: 'c', name: 'Agenda', description: null, color: null, isVisible: true, isDefault: true, timeZone: null, sortOrder: 0, defaultAlertsWithoutTime: { b: { '@type': 'Alert', trigger: { '@type': 'OffsetTrigger', offset: '-PT15H' }, action: 'display' } } };
+  const alerts = (offset: string, action: 'display' | 'email' = 'display') => ({ a: { '@type': 'Alert' as const, trigger: { '@type': 'OffsetTrigger' as const, offset, relativeTo: 'start' as const }, action } });
+  const ev = (id: string, o: Partial<CalEvent> = {}): CalEvent => ({ id, uid: `u-${id}`, calendarIds: { c: true }, title: id, start: '', ...o });
+  const occ = (id: string, utcStart: string, o: Partial<Occurrence> = {}): Occurrence => ({ id, baseEventId: null, start: '', utcStart, utcEnd: utcStart, calendarIds: { c: true }, recurrenceId: null, ...o });
+  const at = (iso: string) => Date.parse(iso);
+
+  it('dueAlerts : heure du rappel dans la fenêtre, occurrence par occurrence, alertes par défaut, « email » ignoré', () => {
+    const tz = process.env.TZ;
+    process.env.TZ = 'UTC';
+    try {
+      const events = [ev('m', { alerts: alerts('-PT5M') }), ev('r', { alerts: alerts('-PT15M') }), ev('e', { alerts: alerts('-PT5M', 'email') }), ev('b', { useDefaultAlerts: true, showWithoutTime: true })];
+      const occs = [
+        occ('m', '2026-11-17T12:25:00Z'), // 12 h 20 : dedans
+        occ('m-old', '2026-11-17T10:00:00Z', { baseEventId: 'm', recurrenceId: '2026-11-17T10:00:00' }), // 9 h 55 : avant
+        occ('r1', '2026-11-17T12:30:00Z', { baseEventId: 'r', recurrenceId: '2026-11-17T12:30:00' }), // 12 h 15 : dedans
+        occ('e', '2026-11-17T12:20:00Z'),
+        occ('b', '', { showWithoutTime: true, start: '2026-11-18T00:00:00' }), // veille 9 h : avant
+      ];
+      expect(dueAlerts(occs, events, [cal], at('2026-11-17T11:30:00Z'), at('2026-11-17T12:28:00Z'))).toEqual([
+        { calendarEventId: 'm', uid: 'u-m', recurrenceId: null, alertId: 'a' },
+        { calendarEventId: 'r', uid: 'u-r', recurrenceId: '2026-11-17T12:30:00', alertId: 'a' },
+      ]);
+      expect(dueAlerts(occs.slice(4), events, [cal], at('2026-11-17T08:30:00Z'), at('2026-11-17T09:30:00Z'))).toEqual([{ calendarEventId: 'b', uid: 'u-b', recurrenceId: null, alertId: 'b' }]);
+    } finally {
+      process.env.TZ = tz;
+    }
+  });
+
+  it('startMissedCheck : un bandeau par rappel non montré de la dernière heure, une seule fois, puis au réveil', async () => {
+    vi.useFakeTimers({ now: at('2026-11-17T12:30:00Z') });
+    try {
+      const t = setup();
+      t.files.set('/__shown.json', JSON.stringify({ 'stalmail-alert:vu::a': at('2026-11-17T12:10:00Z') }));
+      const events = [ev('x', { alerts: alerts('-PT15M') }), ev('vu', { alerts: alerts('-PT15M') }), ev('tard', { alerts: alerts('-PT5M') })];
+      const occs = [occ('x', '2026-11-17T12:25:00Z'), occ('vu', '2026-11-17T12:25:00Z'), occ('tard', '2026-11-17T12:34:00Z')]; // tard : 12 h 29, encore attendu
+      const occurrences = vi.fn(async () => occs);
+      const show = vi.fn();
+      const stop = startMissedCheck({ occurrences, calendar: () => ({ status: 'ready', events, calendars: [cal] }), show });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(show.mock.calls).toEqual([[{ calendarEventId: 'x', uid: 'u-x', recurrenceId: null, alertId: 'a' }, events[0]]]);
+      expect(occurrences).toHaveBeenCalledWith('2026-11-16T11:30:15Z', '2026-11-25T12:30:15Z');
+      // Réveil : l'horloge saute de 10 min ; le rappel déjà signalé ne revient pas.
+      vi.setSystemTime(at('2026-11-17T12:40:20Z'));
+      await vi.advanceTimersByTimeAsync(60_000 + 15_000);
+      expect(occurrences).toHaveBeenCalledTimes(2);
+      expect(show.mock.calls.map(([a]) => a.calendarEventId)).toEqual(['x', 'tard']);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
