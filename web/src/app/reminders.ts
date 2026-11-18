@@ -2,7 +2,7 @@
 // Stalwart (PushSubscription, RFC 8620 §7.2), renouvellement, index lu par le service worker, oubli à la déconnexion.
 // Stalwart écrête l'expiration à 7 jours (EXPIRES_MAX) : renouvelée à l'ouverture, au retour au premier plan, toutes les 24 h.
 import { useSyncExternalStore } from 'react';
-import { alertText, zonedToUtc, type CalEvent } from '../jmap/calendar';
+import { alertText, durationMinutes, zonedToUtc, type Cal, type CalEvent, type Occurrence } from '../jmap/calendar';
 import { result, type Client } from '../jmap/client';
 import type { CalendarAlert } from '../jmap/push';
 import { alertTag, b64urlToBytes, pushSupport, subscriptionPlan, type AlertIndex, type PushSupport, type RemoteSub } from '../jmap/webpush';
@@ -16,6 +16,8 @@ export interface RemindersState { status: 'active' | 'pending' | 'off' | PushSup
 const STORE = 'stalmail-alerts';
 const INDEX = '/__alerts.json';
 const VERIFY = '/__verify.json';
+const SHOWN = '/__shown.json'; // { tag: ms } des rappels déjà montrés sur cet appareil, par la page ou le service worker
+const SHOWN_KEEP = 2 * 3_600_000;
 const DEVICE_KEY = 'stalmail.deviceId';
 const ASKED_KEY = 'stalmail.remindersAsked'; // autorisation ou aide déjà proposée au premier rappel
 const SUB_KEY = 'stalmail.pushSub'; // { id, url, code } : ce que Stalwart ne relit pas (url, code confirmé)
@@ -235,15 +237,25 @@ export async function forgetReminders(): Promise<void> {
   set({ status: 'off', until: null });
 }
 
-// Rappel reçu par l'EventSource. Autorisée : notification de même tag que celle du service worker (le navigateur les
-// fusionne), quel que soit l'état des rappels — la page ne se tait jamais. Sinon : toast. Texte calculé comme public/sw.js.
-export async function notifyAlert(a: CalendarAlert, ev: CalEvent | undefined, onOpen: () => void, toast: (title: string, body: string) => void): Promise<void> {
+// Texte d'un rappel, calculé comme public/sw.js.
+export function alertContent(a: CalendarAlert, ev: CalEvent | undefined): { title: string; body: string } {
   const zone = ev?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const { title, body } = !ev ? { title: t.calendar.pushReminder, body: '' }
+  return !ev ? { title: t.calendar.pushReminder, body: '' }
     : ev.showWithoutTime ? alertText(ev.title, { day: (a.recurrenceId || ev.start).slice(0, 10) })
     : alertText(ev.title, { utc: a.recurrenceId ? zonedToUtc(a.recurrenceId, zone) : ev.utcStart ?? zonedToUtc(ev.start, zone), timeZone: ev.timeZone });
-  if (permission() !== 'granted') return toast(title, body);
+}
+
+const visible = () => typeof document !== 'undefined' && document.visibilityState === 'visible';
+
+// Rappel reçu par l'EventSource. Page à l'écran ou notifications non autorisées : bandeau (une notification système peut
+// être masquée par le système). Autorisée : en plus, notification de même tag que celle du service worker (le navigateur
+// les fusionne), quel que soit l'état des rappels — la page ne se tait jamais.
+export async function notifyAlert(a: CalendarAlert, ev: CalEvent | undefined, onOpen: () => void, toast: (title: string, body: string) => void): Promise<void> {
   const tag = alertTag(a);
+  void markShown([tag]);
+  const { title, body } = alertContent(a, ev);
+  if (permission() !== 'granted') return toast(title, body);
+  if (visible()) toast(title, body);
   try {
     const reg = hasSw() ? await navigator.serviceWorker.getRegistration() : undefined;
     if (reg) {
@@ -257,8 +269,100 @@ export async function notifyAlert(a: CalendarAlert, ev: CalEvent | undefined, on
       n.close();
     };
   } catch {
-    toast(title, body); // constructeur refusé (Android Chrome) ou notification impossible
+    toast(title, body); // constructeur refusé (Android Chrome) ou notification impossible (bandeau déjà là : ignoré)
   }
+}
+
+// Rappels déjà montrés : Cache Storage partagé avec le service worker, plus la mémoire de la page (stockage indisponible).
+// ponytail: lecture-écriture sans verrou entre page et service worker ; au pire un rappel compté manqué à tort.
+const seen = new Set<string>();
+async function shownTags(): Promise<Set<string>> {
+  return new Set([...seen, ...Object.keys((await readFile<Record<string, number>>(SHOWN)) ?? {})]);
+}
+async function markShown(tags: string[]): Promise<void> {
+  tags.forEach((tag) => seen.add(tag));
+  if (typeof caches === 'undefined') return;
+  try {
+    const now = Date.now();
+    const m = Object.fromEntries(Object.entries((await readFile<Record<string, number>>(SHOWN)) ?? {}).filter(([, at]) => now - at < SHOWN_KEEP));
+    for (const tag of tags) m[tag] = now;
+    await (await caches.open(STORE)).put(SHOWN, new Response(JSON.stringify(m), { headers: { 'Content-Type': 'application/json' } }));
+  } catch {
+    // stockage indisponible : la mémoire de la page suffit jusqu'au rechargement
+  }
+}
+
+// Rappels « display » relatifs au début dont l'heure tombe dans [from, to] (ms), occurrence par occurrence ; alertes par
+// défaut de l'agenda si l'évènement les utilise. Journée entière : début à minuit, heure du navigateur.
+// ponytail: jours du décalage comptés en 24 h (une heure d'écart possible autour d'un changement d'heure).
+export function dueAlerts(occs: Occurrence[], events: CalEvent[], calendars: Cal[], from: number, to: number): CalendarAlert[] {
+  const masters = new Map(events.map((e) => [e.id, e]));
+  const cals = new Map(calendars.map((c) => [c.id, c]));
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const out: CalendarAlert[] = [];
+  for (const o of occs) {
+    const ev = masters.get(o.baseEventId ?? o.id);
+    if (!ev) continue;
+    const allDay = !!o.showWithoutTime;
+    const alerts = ev.useDefaultAlerts
+      ? Object.keys(ev.calendarIds).map((id) => (allDay ? cals.get(id)?.defaultAlertsWithoutTime : cals.get(id)?.defaultAlertsWithTime)).find(Boolean)
+      : ev.alerts;
+    const start = allDay ? Date.parse(zonedToUtc(o.start, zone)) : Date.parse(o.utcStart);
+    for (const [alertId, al] of Object.entries(alerts ?? {})) {
+      if (al.action !== 'display' || al.trigger['@type'] !== 'OffsetTrigger' || (al.trigger.relativeTo ?? 'start') !== 'start') continue;
+      const at = start + durationMinutes(al.trigger.offset) * 60_000;
+      if (at >= from && at <= to) out.push({ calendarEventId: ev.id, uid: ev.uid, recurrenceId: o.recurrenceId, alertId });
+    }
+  }
+  return out;
+}
+
+const MISSED_WINDOW = 3_600_000; // rappels de la dernière heure
+const MISSED_GRACE = 120_000; // les plus récents peuvent encore arriver par le flux ou le push
+const MISSED_SETTLE = 15_000; // au réveil : laisser le flux et le push se reconnecter et livrer
+
+// Rappels manqués (appareil en veille, page fermée, réseau coupé) : à l'ouverture, au retour au premier plan et au
+// réveil (l'horloge a sauté), un bandeau par rappel de la dernière heure que cet appareil n'a pas montré.
+export function startMissedCheck(deps: {
+  occurrences: (after: string, before: string) => Promise<Occurrence[]>;
+  calendar: () => { status: string; events: CalEvent[]; calendars: Cal[] };
+  show: (a: CalendarAlert, ev: CalEvent | undefined) => void;
+}): () => void {
+  const check = async () => {
+    const s = deps.calendar();
+    if (!visible() || s.status !== 'ready') return;
+    const now = Date.now();
+    try {
+      // Décalages des préréglages : jusqu'à 6 j 15 h avant le début, 9 h après (journée entière).
+      const occs = await deps.occurrences(utc(now - MISSED_WINDOW - DAY), utc(now + 8 * DAY));
+      const shown = await shownTags();
+      const missed = dueAlerts(occs, s.events, s.calendars, now - MISSED_WINDOW, now - MISSED_GRACE).filter((a) => !shown.has(alertTag(a)));
+      if (!missed.length) return;
+      await markShown(missed.map(alertTag));
+      for (const a of missed) deps.show(a, deps.calendar().events.find((e) => e.id === a.calendarEventId));
+    } catch {
+      // réseau indisponible : nouvel essai au prochain retour au premier plan ou réveil
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const later = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void check(), MISSED_SETTLE);
+  };
+  let last = Date.now();
+  const tick = setInterval(() => {
+    const n = Date.now();
+    if (n - last > 2 * 60_000) later();
+    last = n;
+  }, 60_000);
+  const onVisible = () => visible() && later();
+  document.addEventListener('visibilitychange', onVisible);
+  later();
+  return () => {
+    clearTimeout(timer);
+    clearInterval(tick);
+    document.removeEventListener('visibilitychange', onVisible);
+  };
 }
 
 // Premier rappel posé sur cet appareil : autorisation à demander ('allow') ou aide à montrer, une seule fois ;

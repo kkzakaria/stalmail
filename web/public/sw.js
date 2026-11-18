@@ -44,6 +44,20 @@ function alertBody(ev, recurrenceId) {
   return body;
 }
 
+// Rappels déjà montrés sur cet appareil (lus par la page pour les rappels manqués, app/reminders.ts) : gardés 2 h.
+async function markShown(tag) {
+  try {
+    const cache = await self.caches.open(STORE);
+    const now = Date.now();
+    const m = (await read('/__shown.json')) || {};
+    for (const k of Object.keys(m)) if (now - m[k] >= 7_200_000) delete m[k];
+    m[tag] = now;
+    await cache.put('/__shown.json', new Response(JSON.stringify(m), { headers: { 'Content-Type': 'application/json' } }));
+  } catch {
+    // stockage indisponible : la page montrera ce rappel comme manqué
+  }
+}
+
 async function onPush(msg) {
   const index = await read('/__alerts.json');
   const labels = (index && index.labels) || {};
@@ -58,6 +72,7 @@ async function onPush(msg) {
   if (!msg || msg['@type'] !== 'CalendarAlert') return show(labels.reminder, { tag: 'stalmail-push' });
   // Même tag que la page (jmap/webpush.ts alertTag) : une seule notification par rappel.
   const tag = `stalmail-alert:${msg.calendarEventId}:${msg.recurrenceId ?? ''}:${msg.alertId}`;
+  await markShown(tag);
   const data = { url: '/agenda?event=' + encodeURIComponent(msg.calendarEventId) };
   const ev = index && index.events && index.events[msg.calendarEventId];
   if (!ev) return show(labels.reminder, { tag, data });

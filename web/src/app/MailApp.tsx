@@ -6,7 +6,7 @@ import { rolesOf, type Action, type ListItem, type ListParams, type View } from 
 import { deleteDraft, fromOf, inliner, loadEmail, loadIdentities, pickIdentity, saveDraft, updateIdentity, type Identity, type IdentityPatch } from '../jmap/send';
 import { useCalendar, type CalendarStore } from '../jmap/calendarStore';
 import { useContacts, type ContactStore } from '../jmap/contactStore';
-import { startPush } from '../jmap/push';
+import { startPush, type CalendarAlert } from '../jmap/push';
 import { alertIndex, alertTag } from '../jmap/webpush';
 import { suggest } from '../jmap/suggest';
 import { useStore, type NewMail, type Store } from '../jmap/store';
@@ -31,7 +31,7 @@ import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, removeLabelColor, saveLabelColor } from './labels';
 import { chime, summary, systemNotify, unlockOnFirstGesture } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
-import { disableReminders, enableReminders, getReminders, notifyAlert, reminderPrompt, startReminders, writeAlertIndex } from './reminders';
+import { alertContent, disableReminders, enableReminders, getReminders, notifyAlert, reminderPrompt, startMissedCheck, startReminders, writeAlertIndex } from './reminders';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
@@ -133,6 +133,12 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     let poll: ReturnType<typeof setInterval> | undefined;
     let onVisible: (() => void) | undefined;
     let stopReminders: (() => void) | undefined;
+    let stopMissed: (() => void) | undefined;
+    const openAlert = (a: CalendarAlert) => navigate({ name: 'agenda', event: a.calendarEventId });
+    const addAlert = (a: CalendarAlert, msg: string) => {
+      const key = alertTag(a);
+      setAlerts((l) => (l.some((x) => x.key === key) ? l : [...l, { key, msg, open: () => openAlert(a) }]));
+    };
     let cancelled = false;
     void store.load().then(() => {
       if (cancelled || !client.session()) return;
@@ -145,15 +151,22 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
         types, url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed,
         onChange: () => { void store.sync(); void contacts.sync(); void calendar.sync(); },
         onCalendarAlert: (a) => {
-          const open = () => navigate({ name: 'agenda', event: a.calendarEventId });
           const ev = calendar.getState().events.find((e) => e.id === a.calendarEventId);
-          void notifyAlert(a, ev, open, (title, body) => {
-            const key = alertTag(a);
-            setAlerts((l) => (l.some((x) => x.key === key) ? l : [...l, { key, msg: t.calendar.reminderToast(title, body), open }]));
+          void notifyAlert(a, ev, () => openAlert(a), (title, body) => {
+            addAlert(a, t.calendar.reminderToast(title, body));
             if (getPrefs().sound) chime();
           });
         },
       });
+      if (client.session()!.calendars) {
+        stopMissed = startMissedCheck({
+          occurrences: calendar.occurrences, calendar: calendar.getState,
+          show: (a, ev) => {
+            const { title, body } = alertContent(a, ev);
+            addAlert(a, t.calendar.missedToast(title, body));
+          },
+        });
+      }
       // Boîtes partagées par un autre utilisateur : Stalwart n'envoie pas leurs changements sur le flux (seulement
       // ceux du compte et de ses groupes) ; relève périodique pour tout compte autre que le sien.
       const s = client.session()!;
@@ -168,6 +181,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       cancelled = true;
       push?.stop();
       stopReminders?.();
+      stopMissed?.();
       clearInterval(poll);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
     };

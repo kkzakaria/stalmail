@@ -589,8 +589,28 @@ test.describe('rappels', () => {
     const shown = () => page.evaluate(() => (window as unknown as { shown: { title: string; tag?: string }[] }).shown.filter((s) => s.tag?.startsWith('stalmail-alert:')));
     await expect.poll(async () => (await shown()).length, { timeout: 150_000 }).toBe(1);
     expect((await shown())[0].title).toBe(title);
+    // Page à l'écran : bandeau en plus (le système peut masquer la notification).
+    await expect(page.getByRole('status').getByText(title)).toBeVisible();
     await page.waitForTimeout(3000);
     expect(await shown()).toHaveLength(1);
+  });
+
+  test('rappel manqué : bandeau à l’ouverture', async ({ page }) => {
+    const title = `Manqué ${crypto.randomUUID().slice(0, 8)}`;
+    await fakeNotification(page, 'default');
+    // Commence dans 5 à 6 min, rappel 10 min avant : passé depuis 4 à 5 min, jamais montré sur cet appareil.
+    const at = Math.ceil((Date.now() + 300_000) / 60_000) * 60_000;
+    const start = new Intl.DateTimeFormat('sv-SE', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(at).replace(' ', 'T');
+    await createEvent({ title, start, duration: 'PT30M', alerts: { a: { '@type': 'Alert', trigger: { '@type': 'OffsetTrigger', offset: '-PT10M', relativeTo: 'start' }, action: 'display' } } });
+    await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+    await expectInbox(page);
+    const toast = page.getByRole('status').locator('.toast').filter({ hasText: `Rappel manqué : ${title}` });
+    await expect(toast).toBeVisible({ timeout: 30_000 });
+    // Une seule fois : pas de nouveau bandeau au retour au premier plan.
+    await toast.getByRole('button', { name: 'Fermer le rappel' }).click();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForTimeout(20_000);
+    await expect(toast).toBeHidden();
   });
 
   test('écran d’aide', async ({ page }) => {
