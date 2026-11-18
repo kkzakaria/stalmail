@@ -41,7 +41,13 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, 
 }) {
   const phone = useMedia('(max-width: 639px)'); // rupture de @container app
   const view = route.view ?? (phone ? 'list' : 'week');
-  const today = isoDay(new Date());
+  // Horloge à la minute : grise les évènements qui se terminent et suit le changement de jour, page restée ouverte.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  const today = isoDay(now);
   const date = route.date ?? today;
   const { first, last } = rangeOf(view, date);
   const { after, before } = utcBounds(first, last);
@@ -60,7 +66,7 @@ export function AgendaView({ store, state, route, onLogout, onOpenNav, suggest, 
     return Array.from({ length: view === 'week' ? 7 : 30 }, (_, i) => addDays(first, i));
   }, [view, date, first]);
   const items = state.range?.after === after && state.range.before === before ? state.range.items : [];
-  const placed = useMemo(() => placeOccurrences(items, days, state), [items, days, state]);
+  const placed = useMemo(() => placeOccurrences(items, days, { ...state, now }), [items, days, state, now]);
 
   const go = (r: Partial<AgendaRoute>) => navigate({ name: 'agenda', view, date, ...r });
   const step = (dir: 1 | -1) => go({ date: view === 'month' ? shiftMonth(date, dir) : addDays(date, dir * STEP[view]) });

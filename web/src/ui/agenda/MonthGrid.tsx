@@ -10,7 +10,7 @@ const MAX = 3;
 const dow = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', timeZone: 'UTC' });
 
 export const evStyle = (p: Placed) => ({ '--c': p.color }) as CSSProperties;
-export const evClass = (p: Placed) => 'cal-ev' + (p.muted ? ' muted' : '');
+export const evClass = (p: Placed) => 'cal-ev' + (p.muted ? ' muted' : '') + (p.past ? ' past' : '');
 
 export function MonthGrid({ days, month, today, placed, onOpen, onMore }: { days: string[]; month: string; today: string; placed: Map<string, Placed[]>; onOpen: (o: Occurrence) => void; onMore: (day: string) => void }) {
   return (

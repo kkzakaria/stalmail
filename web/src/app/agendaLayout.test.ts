@@ -9,6 +9,17 @@ const timed = (id: string, utcStart: string, utcEnd: string, o: Partial<Occurren
 const ctx = (o: Partial<{ calendars: Cal[]; events: CalEvent[]; identities: string[] }> = {}) => ({ calendars: [cal()], events: [], identities: ['mailto:alice@example.test'], ...o });
 
 describe('placeOccurrences', () => {
+  it('passé : terminé avant maintenant ; journée entière : jusqu’à la fin de son dernier jour', () => {
+    const now = new Date('2026-11-24T10:30:00Z');
+    const items = [timed('fini', '2026-11-24T09:00:00Z', '2026-11-24T10:00:00Z'), timed('encours', '2026-11-24T10:00:00Z', '2026-11-24T11:00:00Z'),
+      occ({ id: 'hier', showWithoutTime: true, start: '2026-11-23T00:00:00', duration: 'P1D', utcStart: '2026-11-23T00:00:00Z', utcEnd: '2026-11-24T00:00:00Z' }),
+      occ({ id: 'jour', showWithoutTime: true, start: '2026-11-24T00:00:00', duration: 'P1D', utcStart: '2026-11-24T00:00:00Z', utcEnd: '2026-11-25T00:00:00Z' })];
+    const m = placeOccurrences(items, ['2026-11-23', '2026-11-24'], { ...ctx(), now });
+    const past = (d: string) => Object.fromEntries(m.get(d)!.map((p) => [p.occ.id, p.past]));
+    expect(past('2026-11-24')).toEqual({ fini: true, encours: false, jour: false });
+    expect(past('2026-11-23')).toEqual({ hier: true });
+  });
+
   it('jour et minutes en heure du navigateur (invitation de New York à 9 h → 15 h à Paris)', () => {
     const m = placeOccurrences([timed('a', '2026-11-24T14:00:00Z', '2026-11-24T15:00:00Z')], ['2026-11-23', '2026-11-24'], ctx());
     expect(m.get('2026-11-23')).toEqual([]);
