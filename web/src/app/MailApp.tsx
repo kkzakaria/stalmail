@@ -66,11 +66,11 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const [refreshing, setRefreshing] = useState(false);
   const { toast, show, offer, dismiss } = useToast();
   const [pushDialog, setPushDialog] = useState<'allow' | HelpCause | null>(null); // rappels : autorisation ou aide
-  // Rappels sans notification du navigateur : seul canal, gardés jusqu'au clic (aucun délai, jamais remplacés).
   // Nouvelle version en ligne : bandeau jusqu'au rechargement ; fermé, il ne revient pas (rechargement jamais forcé).
   const [stale, setStale] = useState(false);
   const updateDismissed = useRef(false);
   useEffect(() => watchUpdate(() => !updateDismissed.current && setStale(true)), []);
+  // Rappels sans notification du navigateur : seul canal, gardés jusqu'au clic (aucun délai, jamais remplacés).
   const [alerts, setAlerts] = useState<{ key: string; msg: string; open: () => void }[]>([]);
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);

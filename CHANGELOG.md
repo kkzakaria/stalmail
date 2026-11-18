@@ -8,7 +8,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 ## [1.1.2] - 2026-11-18
 
 ### Ajouté
-- Quand une nouvelle version de stalmail est installée sur le serveur, le webmail resté ouvert (onglet ou appli installée) l'annonce par un bandeau « Une nouvelle version de stalmail est disponible » avec un bouton Recharger. Il ne recharge jamais seul ; un message en cours d'écriture est enregistré en brouillon au rechargement.
+- Quand une nouvelle version de stalmail est installée sur le serveur, le webmail resté ouvert (onglet ou appli installée) l'annonce par un bandeau « Une nouvelle version de stalmail est disponible » avec un bouton Recharger. Il ne recharge jamais seul ; si un message est en cours d'écriture, il est enregistré en brouillon et le navigateur demande confirmation avant de recharger.
 
 ### Migration
 - Rechargez une dernière fois le webmail à la main sur chaque appareil : les versions suivantes seront annoncées par le bandeau.
