@@ -161,7 +161,8 @@ describe('notifyAlert', () => {
     const toast = vi.fn();
     await notifyAlert(alert, ev, () => {}, toast);
     expect(t.registration.showNotification).toHaveBeenCalledWith('Dentiste', expect.objectContaining({ tag: 'stalmail-alert:d::a', data: { url: '/agenda?event=d' } }));
-    expect(toast).not.toHaveBeenCalled();    await vi.waitFor(() => expect(Object.keys(JSON.parse(t.files.get('/__shown.json') ?? '{}'))).toEqual(['stalmail-alert:d::a']));
+    expect(toast).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(Object.keys(JSON.parse(t.files.get('/__shown.json') ?? '{}'))).toEqual(['stalmail-alert:d::a']));
   });
   it('autorisée, page à l’écran : bandeau en plus de la notification (Windows peut la masquer)', async () => {
     const t = setup();
@@ -233,20 +234,25 @@ describe('rappels manqués', () => {
   const at = (iso: string) => Date.parse(iso);
 
   it('dueAlerts : heure du rappel dans la fenêtre, occurrence par occurrence, alertes par défaut, « email » ignoré', () => {
+    const tz = process.env.TZ;
     process.env.TZ = 'UTC';
-    const events = [ev('m', { alerts: alerts('-PT5M') }), ev('r', { alerts: alerts('-PT15M') }), ev('e', { alerts: alerts('-PT5M', 'email') }), ev('b', { useDefaultAlerts: true, showWithoutTime: true })];
-    const occs = [
-      occ('m', '2026-11-17T12:25:00Z'), // 12 h 20 : dedans
-      occ('m-old', '2026-11-17T10:00:00Z', { baseEventId: 'm', recurrenceId: '2026-11-17T10:00:00' }), // 9 h 55 : avant
-      occ('r1', '2026-11-17T12:30:00Z', { baseEventId: 'r', recurrenceId: '2026-11-17T12:30:00' }), // 12 h 15 : dedans
-      occ('e', '2026-11-17T12:20:00Z'),
-      occ('b', '', { showWithoutTime: true, start: '2026-11-18T00:00:00' }), // veille 9 h : avant
-    ];
-    expect(dueAlerts(occs, events, [cal], at('2026-11-17T11:30:00Z'), at('2026-11-17T12:28:00Z'))).toEqual([
-      { calendarEventId: 'm', uid: 'u-m', recurrenceId: null, alertId: 'a' },
-      { calendarEventId: 'r', uid: 'u-r', recurrenceId: '2026-11-17T12:30:00', alertId: 'a' },
-    ]);
-    expect(dueAlerts(occs.slice(4), events, [cal], at('2026-11-17T08:30:00Z'), at('2026-11-17T09:30:00Z'))).toEqual([{ calendarEventId: 'b', uid: 'u-b', recurrenceId: null, alertId: 'b' }]);
+    try {
+      const events = [ev('m', { alerts: alerts('-PT5M') }), ev('r', { alerts: alerts('-PT15M') }), ev('e', { alerts: alerts('-PT5M', 'email') }), ev('b', { useDefaultAlerts: true, showWithoutTime: true })];
+      const occs = [
+        occ('m', '2026-11-17T12:25:00Z'), // 12 h 20 : dedans
+        occ('m-old', '2026-11-17T10:00:00Z', { baseEventId: 'm', recurrenceId: '2026-11-17T10:00:00' }), // 9 h 55 : avant
+        occ('r1', '2026-11-17T12:30:00Z', { baseEventId: 'r', recurrenceId: '2026-11-17T12:30:00' }), // 12 h 15 : dedans
+        occ('e', '2026-11-17T12:20:00Z'),
+        occ('b', '', { showWithoutTime: true, start: '2026-11-18T00:00:00' }), // veille 9 h : avant
+      ];
+      expect(dueAlerts(occs, events, [cal], at('2026-11-17T11:30:00Z'), at('2026-11-17T12:28:00Z'))).toEqual([
+        { calendarEventId: 'm', uid: 'u-m', recurrenceId: null, alertId: 'a' },
+        { calendarEventId: 'r', uid: 'u-r', recurrenceId: '2026-11-17T12:30:00', alertId: 'a' },
+      ]);
+      expect(dueAlerts(occs.slice(4), events, [cal], at('2026-11-17T08:30:00Z'), at('2026-11-17T09:30:00Z'))).toEqual([{ calendarEventId: 'b', uid: 'u-b', recurrenceId: null, alertId: 'b' }]);
+    } finally {
+      process.env.TZ = tz;
+    }
   });
 
   it('startMissedCheck : un bandeau par rappel non montré de la dernière heure, une seule fois, puis au réveil', async () => {

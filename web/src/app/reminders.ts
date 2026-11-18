@@ -218,6 +218,7 @@ export async function disableReminders(client: Pick<Client, 'request'>): Promise
 // Le serveur garde au pire un abonnement orphelin, que le service de push refuse (désabonné) et qui expire sous 7 jours.
 export async function forgetReminders(): Promise<void> {
   gen++;
+  seen.clear(); // rappels montrés : propres au compte qui se déconnecte
   try {
     const reg = hasSw() ? await navigator.serviceWorker.getRegistration() : undefined;
     await (await reg?.pushManager.getSubscription())?.unsubscribe();
