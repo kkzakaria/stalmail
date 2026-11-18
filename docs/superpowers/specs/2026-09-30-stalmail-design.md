@@ -555,7 +555,7 @@ utilisateur, alias, client OAuth, login, affichage DNS ; seconde exécution → 
   changement de ports).
 - `.env` : `STALMAIL_VERSION` explicite, jamais `latest` en production.
 - Version affichée dans Aide (injectée au build depuis `package.json`).
-- Pas de bannière « nouvelle version » en V1.
+- Bandeau « nouvelle version » depuis la 1.1.2 : le webmail compare le script haché de `index.html` au sien (retour au premier plan, toutes les 30 min) et propose de recharger, sans jamais forcer.
 
 **Sauvegardes : `install.sh backup`**
 
