@@ -61,6 +61,11 @@ export const t = {
     shared: 'Partagé',
     noSend: 'Ce compte partagé ne permet pas d’envoyer de message.',
   },
+  update: {
+    available: 'Une nouvelle version de stalmail est disponible.',
+    reload: 'Recharger',
+    dismiss: 'Plus tard',
+  },
   notify: {
     one: (who: string) => `Nouveau message — ${who}`,
     many: (n: number) => `${n} nouveaux messages`,

@@ -31,6 +31,7 @@ import { isMove, toastFor, viewActions } from './actions';
 import { labelsOf, loadLabelColors, removeLabelColor, saveLabelColor } from './labels';
 import { chime, summary, systemNotify, unlockOnFirstGesture } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
+import { watchUpdate } from './update';
 import { alertContent, disableReminders, enableReminders, getReminders, notifyAlert, reminderPrompt, startMissedCheck, startReminders, writeAlertIndex } from './reminders';
 import { navigate, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
@@ -66,6 +67,10 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const { toast, show, offer, dismiss } = useToast();
   const [pushDialog, setPushDialog] = useState<'allow' | HelpCause | null>(null); // rappels : autorisation ou aide
   // Rappels sans notification du navigateur : seul canal, gardés jusqu'au clic (aucun délai, jamais remplacés).
+  // Nouvelle version en ligne : bandeau jusqu'au rechargement ; fermé, il ne revient pas (rechargement jamais forcé).
+  const [stale, setStale] = useState(false);
+  const updateDismissed = useRef(false);
+  useEffect(() => watchUpdate(() => !updateDismissed.current && setStale(true)), []);
   const [alerts, setAlerts] = useState<{ key: string; msg: string; open: () => void }[]>([]);
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
@@ -677,6 +682,15 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             </button>
           </div>
         ))}
+        {stale && (
+          <div className="toast">
+            <span className="toast-msg">{t.update.available}</span>
+            <button type="button" onClick={() => location.reload()}>{t.update.reload}</button>
+            <button type="button" aria-label={t.update.dismiss} title={t.update.dismiss} onClick={() => { updateDismissed.current = true; setStale(false); }}>
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        )}
         {toast && (
           <div className="toast">
             <span className="toast-msg">{toast.msg}</span>
