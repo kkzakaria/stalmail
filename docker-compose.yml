@@ -12,14 +12,14 @@ services:
   # Le traceur « Log » de Stalwart écrit dans /var/log/stalwart, absent de l'image : Docker crée le volume au nom
   # de root et Stalwart (uid 2000) ne pourrait pas y écrire. Même image que ALPINE dans install.sh.
   stalwart-logs-init:
-    image: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     command: ["chown", "2000:2000", "/logs"]
     volumes:
       - stalwart-logs:/logs
     logging: *logging
 
   stalwart:
-    image: stalwartlabs/stalwart:v1.0.3@sha256:73c684a84c24f5b4206ec266a8deb8986fe44a9f623997e07f084388d943c8bd
+    image: stalwartlabs/stalwart:v1.1.1@sha256:5ebdf474b237161742fe4309396af4ae8797c938e8e6eb7e2d4837332c4f9851
     # Recommandé par Stalwart 1.0 : un init (tini) en PID 1 relaie les signaux et récolte les processus.
     init: true
     restart: unless-stopped
@@ -92,7 +92,7 @@ services:
   # Migration de Stalwart 0.16 vers 1.0 (./install.sh upgrade) : outil officiel, lancé seulement par
   # « compose --profile migrate run ». Lit la 0.16, écrit la 1.0 et l'état de la migration ; aucun réseau.
   stalwart-migrate:
-    image: stalwartlabs/stalwart-migrate:1.0.6@sha256:16711fd919b36a54d121f1d974027bfa068409c454d98ab2f5ac5d747ce401a3
+    image: stalwartlabs/stalwart-migrate:1.0.8@sha256:fa4ed9864bd9c1ee2da858c3db556d713d2c964b92a743f952f7a71da54d80e7
     profiles: [migrate]
     network_mode: none
     volumes:
