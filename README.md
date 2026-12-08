@@ -9,6 +9,7 @@ Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, I
 - Ports ouverts : 25, 80, 443, 465, 993, 4190 et 8443 (administration, à réserver à votre IP ou à un VPN).
 - Le reverse DNS (PTR) de l'IP réglé sur le nom d'hôte, chez votre hébergeur.
 - Le port 25 **sortant** ouvert. Beaucoup d'hébergeurs (OVH, Hetzner, Scaleway…) et tous les FAI résidentiels le bloquent : `install.sh` le détecte et propose un relais SMTP.
+- Accès HTTPS sortant vers `github.com` (console d'administration et règles antispam de Stalwart) ; non bloquant, `install.sh` continue sans.
 - **IPv4 seulement** : stalmail n'écoute pas en IPv6. Ne publiez pas d'enregistrement AAAA pour le nom d'hôte (`./install.sh status` le signale).
 
 ## Installation
