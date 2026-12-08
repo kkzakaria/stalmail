@@ -539,7 +539,20 @@ t "relais 1.0 : host au lieu de address" bash -c '
       *MtaRoute/set*) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"created\":{\"r\":{\"id\":\"r1\"}}},\"c\"]]}" ;;
     esac; }
   provision_relay 2>/dev/null || exit 1
-  jq -e ".[0][1].create.r | .host == \"smtp.a.fr\" and (has(\"address\") | not)" "$req" >/dev/null'
+  jq -e ".[0][1].create.r | .host == \"smtp.a.fr\" and (has(\"address\") | not) and (has(\"authUsername\") | not) and (has(\"authSecret\") | not)
+    and .auth == {\"@type\":\"Basic\", username:\"u\", secret:{\"@type\":\"Value\", secret:\"p\"}}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "relais 1.2 : sans utilisateur → auth None" bash -c '
+  source ./install.sh; set +e
+  RELAY_HOST=smtp.a.fr RELAY_PORT=587 RELAY_USER= RELAY_PASS=
+  req=$(mktemp); set_outbound() { :; }
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *MtaRoute/get*) echo "{\"methodResponses\":[[\"x:MtaRoute/get\",{\"list\":[]},\"g\"]]}" ;;
+      *MtaRoute/set*) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"created\":{\"r\":{\"id\":\"r1\"}}},\"c\"]]}" ;;
+    esac; }
+  provision_relay 2>/dev/null || exit 1
+  jq -e ".[0][1].create.r | .auth == {\"@type\":\"None\"} and (has(\"authUsername\") | not)" "$req" >/dev/null'
 
 # OAuth sur Stalwart 1.0 : scopes du client stalmail-web, nouveau contrat /api/auth
 # shellcheck disable=SC2016

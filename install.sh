@@ -649,10 +649,11 @@ provision_relay() {
     fi
     return 0
   fi
+  # Format Stalwart 1.2 : `auth` ; ≥ 1.2.2 ignore sans erreur authUsername/authSecret (ancien format).
   body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{host: env.H, port: (env.P | tonumber),
       implicitTls: (env.P == "465")}
-    + (if env.U == "" then {authUsername: null, authSecret: {"@type": "None"}}
-       else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
+    + (if env.U == "" then {auth: {"@type": "None"}}
+       else {auth: {"@type": "Basic", username: env.U, secret: {"@type": "Value", secret: env.S}}} end)')
   if [[ -n $route_id ]]; then
     # Mise à jour en place : la stratégie ne bouge que si elle n'était pas déjà « relay ».
     resp=$(printf '%s' "$body" | jq -c --arg i "$route_id" '[["x:MtaRoute/set", {update: {($i): .}}, "u"]]' | stalwart_api) \
