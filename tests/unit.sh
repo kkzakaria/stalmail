@@ -1432,6 +1432,31 @@ t "upgrade_refresh : UpdateApps puis updateRules, deux appels" bash -c \
   '[[ $(grep -c "^a:b " <<<"$1") == 2 && $(grep "^a:b " <<<"$1" | sed -n 1p) == *UpdateApps* && $(grep "^a:b " <<<"$1" | sed -n 2p) == *updateRules* && $1 == *rc=0* && $1 == *github.com* ]]' _ "$out"
 out=$(refresh_run '{"methodResponses":[["x:Task/set",{"notCreated":{"t":{}}},"t"]]}')
 t "upgrade_refresh : refus de l'API → rc 0 et avertissement" has "$out" "refusée"
+# UpdateApps refusé : les règles antispam sont tout de même demandées
+refresh_run1() {
+  bash -c '
+    source ./install.sh; set +e
+    calls=$(mktemp); API_AUTH=a:b
+    stalwart_api() { local req; req=$(cat); echo "$req" >>"$calls"
+      if [[ $req == *UpdateApps* ]]; then echo "{\"methodResponses\":[[\"x:Action/set\",{\"notCreated\":{\"a\":{}}},\"a\"]]}"
+      else echo "{\"methodResponses\":[[\"x:Task/set\",{\"created\":{\"t\":{}}},\"t\"]]}"; fi; }
+    out=$(upgrade_refresh 2>&1); echo "rc=$?"; echo "$out"; cat "$calls"'
+}
+out=$(refresh_run1)
+# shellcheck disable=SC2016
+t "upgrade_refresh : UpdateApps refusé → updateRules tout de même envoyé, rc 0, avertissement" bash -c \
+  '[[ $1 == *rc=0* && $1 == *refusée* && $1 == *updateRules* ]]' _ "$out"
+# Ctrl-C pendant le démarrage qui pose la variable : le retour arrière ne la reprend pas
+# shellcheck disable=SC2016
+t "retour arrière : STALMAIL_ROLE_PERMS jamais transmis au compose up" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; log=$PWD/log
+  archive=x.tar.gz prev_ref=main cur=1.0.0
+  compose() { echo "${STALMAIL_ROLE_PERMS:-}|$*" >>"$log"; }; git() { :; }; restore_backup() { :; }
+  health_check_on_disk() { :; }
+  export STALMAIL_ROLE_PERMS=true
+  ( rollback_upgrade ) >/dev/null 2>&1
+  grep -q "^|up " "$log" && ! grep -q "^true|up" "$log"'
 # shellcheck disable=SC2016
 t "compose : variable du shell ignorée" bash -c '
   grep -qF "STALWART_UPDATE_ROLE_PERMISSIONS: \${STALMAIL_ROLE_PERMS:-}" docker-compose.yml \

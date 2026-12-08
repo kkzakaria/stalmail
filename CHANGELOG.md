@@ -18,7 +18,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - Après la montée de Stalwart, la nouvelle console d'administration (WebUI 2.2.0) et les règles antispam sont téléchargées depuis GitHub. Sans accès Internet, l'ancienne console reste servie ; le téléchargement de la console se refait au redémarrage suivant de Stalwart, une fois le cache expiré.
 - Un relais déjà configuré garde ses identifiants.
 - Retour arrière seulement par la sauvegarde (faite automatiquement en cas d'échec) : ne relancez jamais l'ancienne version sur les données de la 1.2.
-- À faire sans tarder si vous avez stalmail 1.0.0 à 1.1.2 (Stalwart 1.0.3) : la console d'administration disparaît au premier redémarrage après l'expiration de son cache (30 jours), car la nouvelle console exige Stalwart 1.2.4. Le webmail n'est pas touché.
+- À faire sans tarder si vous avez stalmail 1.0.0 à 1.1.2 (Stalwart 1.0.3) : la console d'administration disparaît au premier redémarrage après l'expiration de son cache (30 jours sur une installation migrée depuis stalmail 0.x), car la nouvelle console exige Stalwart 1.2.4. Mettez à jour avant ce délai. Le webmail n'est pas touché.
 
 ## [1.1.2] - 2026-11-18
 

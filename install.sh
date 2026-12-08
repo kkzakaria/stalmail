@@ -541,10 +541,12 @@ rsvp_url_ensure() {
 # Le résultat réel n'est pas observable (« créé » même hors ligne) : meilleur effort, toujours rc 0, jamais de die.
 # Demande API_AUTH.
 upgrade_refresh() {
-  local r
-  if r=$(printf '%s' '[["x:Action/set",{"create":{"a":{"@type":"UpdateApps"}}},"a"]]' | stalwart_api) \
-    && r=$(printf '%s' '[["x:Task/set",{"create":{"t":{"@type":"SpamFilterMaintenance","maintenanceType":"updateRules"}}},"t"]]' | stalwart_api) \
-    && jq -e '.methodResponses[0][1].created.t' <<<"$r" >/dev/null; then
+  local r ok=1
+  r=$(printf '%s' '[["x:Action/set",{"create":{"a":{"@type":"UpdateApps"}}},"a"]]' | stalwart_api) || ok=0
+  jq -e '.methodResponses[0][1].created.a' <<<"$r" >/dev/null 2>&1 || ok=0
+  r=$(printf '%s' '[["x:Task/set",{"create":{"t":{"@type":"SpamFilterMaintenance","maintenanceType":"updateRules"}}},"t"]]' | stalwart_api) || ok=0
+  jq -e '.methodResponses[0][1].created.t' <<<"$r" >/dev/null 2>&1 || ok=0
+  if ((ok)); then
     info "  Console d'administration et règles antispam : mise à jour demandée (téléchargement depuis github.com ; en cas d'échec : docker compose logs stalwart)"
   else
     warn "console d'administration ou règles antispam : demande refusée par Stalwart"
@@ -1403,7 +1405,8 @@ rollback_upgrade() {
   compose down >/dev/null 2>&1 || true
   git checkout -q "$prev_ref" || die "$manual"
   restore_backup "$archive" || die "$manual"
-  STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
+  # Variable des permissions jamais héritée : un Ctrl-C pendant le démarrage qui la pose ne doit pas la rejouer ici.
+  STALMAIL_ROLE_PERMS='' STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
   # Santé jugée par le install.sh restauré : celui-ci peut exiger un scope que l'ancienne version n'a pas.
   health_check_on_disk || die "$manual"
   die "mise à jour annulée, version $cur restaurée"
