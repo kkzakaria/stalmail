@@ -539,7 +539,20 @@ t "relais 1.0 : host au lieu de address" bash -c '
       *MtaRoute/set*) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"created\":{\"r\":{\"id\":\"r1\"}}},\"c\"]]}" ;;
     esac; }
   provision_relay 2>/dev/null || exit 1
-  jq -e ".[0][1].create.r | .host == \"smtp.a.fr\" and (has(\"address\") | not)" "$req" >/dev/null'
+  jq -e ".[0][1].create.r | .host == \"smtp.a.fr\" and (has(\"address\") | not) and (has(\"authUsername\") | not) and (has(\"authSecret\") | not)
+    and .auth == {\"@type\":\"Basic\", username:\"u\", secret:{\"@type\":\"Value\", secret:\"p\"}}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "relais 1.2 : sans utilisateur → auth None" bash -c '
+  source ./install.sh; set +e
+  RELAY_HOST=smtp.a.fr RELAY_PORT=587 RELAY_USER= RELAY_PASS=
+  req=$(mktemp); set_outbound() { :; }
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *MtaRoute/get*) echo "{\"methodResponses\":[[\"x:MtaRoute/get\",{\"list\":[]},\"g\"]]}" ;;
+      *MtaRoute/set*) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"x:MtaRoute/set\",{\"created\":{\"r\":{\"id\":\"r1\"}}},\"c\"]]}" ;;
+    esac; }
+  provision_relay 2>/dev/null || exit 1
+  jq -e ".[0][1].create.r | .auth == {\"@type\":\"None\"} and (has(\"authUsername\") | not)" "$req" >/dev/null'
 
 # OAuth sur Stalwart 1.0 : scopes du client stalmail-web, nouveau contrat /api/auth
 # shellcheck disable=SC2016
@@ -882,6 +895,10 @@ t "migration : v0.16.27 → v1.1.0 refusée" eq "$(stalwart_step_allowed v0.16.2
 t "migration : v1.0.1 → v0.16.27 refusée" eq "$(stalwart_step_allowed v1.0.1 v0.16.27; echo $?)" 1
 t "migration : v1.0.1 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.0.1 v2.0.0; echo $?)" 1
 t "1.0 : v1.0.1 → v1.0.2 admise" stalwart_step_allowed v1.0.1 v1.0.2
+t "1.x : v1.0.3 → v1.2.4 admise" stalwart_step_allowed v1.0.3 v1.2.4
+t "1.x : v1.0.3 → v1.9.0 admise" stalwart_step_allowed v1.0.3 v1.9.0
+t "1.x : v1.2.4 → v1.0.3 refusée" eq "$(stalwart_step_allowed v1.2.4 v1.0.3; echo $?)" 1
+t "1.x : v1.2.4 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.2.4 v2.0.0; echo $?)" 1
 t "0.x inchangé : +1 mineure admise" stalwart_step_allowed v0.16.24 v0.17.0
 t "0.x inchangé : +2 mineures refusées" eq "$(stalwart_step_allowed v0.16.24 v0.18.0; echo $?)" 1
 t "refus : 0.16 antérieure à 0.16.27 → stalmail 0.4.2 d'abord" has "$(upgrade_refusal_msg v0.16.26 v1.0.1)" "./install.sh upgrade 0.4.2"
@@ -1380,5 +1397,71 @@ t "install : sans marqueur → inchangé (compose up)" bash -c 'grep -q "^compos
 # shellcheck disable=SC2016
 t "backup : sans marqueur → inchangé (sauvegarde)" bash -c 'grep -q "^do_backup" <<<"$1" && [[ $1 == *rc=0* ]]' _ "$(entry_run backup 0)"
 t "Compose : --wait-timeout lu sans grep -q (SIGPIPE sous pipefail)" bash -c '! grep -q "grep -q -- --wait-timeout" install.sh'
+# 1.3.0 : Stalwart 1.2 — permissions des rôles posées pour un seul démarrage (jamais dans .env ni reprises du shell)
+perms_run() {
+  NEWV=$1 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; log=$PWD/log
+    docker() { :; }; v1_served() { echo non; }; old_volumes_cleanup() { :; }; health_check_on_disk() { :; }
+    do_backup() { echo a.tar.gz; }; cmd_post_upgrade() { echo post >>"$log"; }
+    upgrade_refresh() { echo "refresh $API_AUTH" >>"$log"; }
+    stalwart_guard() { :; }; stalwart_migrates() { return 1; }
+    stalwart_of() { [[ $1 == HEAD ]] && echo v1.0.3 || echo "$NEWV"; }
+    load_env() { STALMAIL_VERSION=1.0.0 STALWART_ADMIN=a:b; }
+    git() { case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
+    compose() { echo "${STALMAIL_ROLE_PERMS:-}|$*" >>"$log"; }
+    STALMAIL_HEALTH_CHECKED=1 cmd_apply_upgrade 1.0.0 1.0.1 >/dev/null 2>&1; cat "$log"'
+}
+t "apply-upgrade : Stalwart change → variable au premier démarrage, puis recréation sans" eq \
+  "$(perms_run v1.2.4 | grep -v '|pull\||build' | tr '\n' ' ')" \
+  "true|up -d --no-build --force-recreate --wait |up -d --no-build --force-recreate --wait stalwart post refresh a:b "
+t "apply-upgrade : même Stalwart → variable jamais posée, pas de recréation, pas de refresh" eq \
+  "$(perms_run v1.0.3 | grep -v '|pull\||build' | tr '\n' ' ')" \
+  "|up -d --no-build --force-recreate --wait post "
+refresh_run() { # $1 = réponse du faux stalwart_api à la 2e requête
+  R2=$1 bash -c '
+    source ./install.sh; set +e
+    calls=$(mktemp); API_AUTH=a:b
+    stalwart_api() { local req; req=$(cat); echo "${API_AUTH:-VIDE} $req" >>"$calls"
+      if [[ $req == *updateRules* ]]; then echo "$R2"; else echo "{\"methodResponses\":[[\"x:Action/set\",{\"created\":{\"a\":{}}},\"a\"]]}"; fi; }
+    out=$(upgrade_refresh 2>&1); echo "rc=$?"; echo "$out"; cat "$calls"'
+}
+out=$(refresh_run '{"methodResponses":[["x:Task/set",{"created":{"t":{"id":"x"}}},"t"]]}')
+# shellcheck disable=SC2016
+t "upgrade_refresh : UpdateApps puis updateRules, deux appels" bash -c \
+  '[[ $(grep -c "^a:b " <<<"$1") == 2 && $(grep "^a:b " <<<"$1" | sed -n 1p) == *UpdateApps* && $(grep "^a:b " <<<"$1" | sed -n 2p) == *updateRules* && $1 == *rc=0* && $1 == *github.com* ]]' _ "$out"
+out=$(refresh_run '{"methodResponses":[["x:Task/set",{"notCreated":{"t":{}}},"t"]]}')
+t "upgrade_refresh : refus de l'API → rc 0 et avertissement" has "$out" "refusée"
+# UpdateApps refusé : les règles antispam sont tout de même demandées
+refresh_run1() {
+  bash -c '
+    source ./install.sh; set +e
+    calls=$(mktemp); API_AUTH=a:b
+    stalwart_api() { local req; req=$(cat); echo "$req" >>"$calls"
+      if [[ $req == *UpdateApps* ]]; then echo "{\"methodResponses\":[[\"x:Action/set\",{\"notCreated\":{\"a\":{}}},\"a\"]]}"
+      else echo "{\"methodResponses\":[[\"x:Task/set\",{\"created\":{\"t\":{}}},\"t\"]]}"; fi; }
+    out=$(upgrade_refresh 2>&1); echo "rc=$?"; echo "$out"; cat "$calls"'
+}
+out=$(refresh_run1)
+# shellcheck disable=SC2016
+t "upgrade_refresh : UpdateApps refusé → updateRules tout de même envoyé, rc 0, avertissement" bash -c \
+  '[[ $1 == *rc=0* && $1 == *refusée* && $1 == *updateRules* ]]' _ "$out"
+# Ctrl-C pendant le démarrage qui pose la variable : le retour arrière ne la reprend pas
+# shellcheck disable=SC2016
+t "retour arrière : STALMAIL_ROLE_PERMS jamais transmis au compose up" bash -c '
+  source ./install.sh; set +e
+  cd "$(mktemp -d)"; log=$PWD/log
+  archive=x.tar.gz prev_ref=main cur=1.0.0
+  compose() { echo "${STALMAIL_ROLE_PERMS:-}|$*" >>"$log"; }; git() { :; }; restore_backup() { :; }
+  health_check_on_disk() { :; }
+  export STALMAIL_ROLE_PERMS=true
+  ( rollback_upgrade ) >/dev/null 2>&1
+  grep -q "^|up " "$log" && ! grep -q "^true|up" "$log"'
+# shellcheck disable=SC2016
+t "compose : variable du shell ignorée" bash -c '
+  grep -qF "STALWART_UPDATE_ROLE_PERMISSIONS: \${STALMAIL_ROLE_PERMS:-}" docker-compose.yml \
+    && [[ $(grep -c STALWART_UPDATE_ROLE_PERMISSIONS docker-compose.yml) == 1 ]] \
+    && ! grep -v "^ *#" install.sh | grep -q STALWART_UPDATE_ROLE_PERMISSIONS \
+    && STALMAIL_ROLE_PERMS=true bash -c "source ./install.sh; [[ -z \${STALMAIL_ROLE_PERMS:-} ]]"'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

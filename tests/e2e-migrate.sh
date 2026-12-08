@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Test de bout en bout de la migration vers Stalwart 1.0 : départ de la vraie stalmail 0.4.2 (Stalwart 0.16.27), mise à
-# jour lancée par l'orchestrateur de la 0.4.2 vers des étiquettes du contenu de HEAD, dans une copie du dépôt.
+# Test de bout en bout de la migration vers Stalwart 1.0 puis 1.2 : départ de la vraie stalmail 0.4.2 (Stalwart 0.16.27),
+# mise à jour lancée par l'orchestrateur de la 0.4.2 vers des étiquettes du contenu de la vraie v1.1.2 (Stalwart 1.0.3),
+# puis montée de la 1.1.2 vers des étiquettes du contenu de HEAD (Stalwart 1.2.4), retour arrière compris ; dans une copie du dépôt.
 # shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
-# Détruit le projet compose « stalmail-mig » ; construit puis supprime les images stalmail-web:0.4.2 et 95.0.0 à 97.0.0.
+# Détruit le projet compose « stalmail-mig » ; construit puis supprime les images stalmail-web:0.4.2 et 95.0.0 à 98.0.1.
 # Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080 (ceux de tests/e2e-install.sh : ne jamais lancer les deux à la fois).
 # Ne pas lancer depuis un worktree git : `cp -a` copie le fichier .git, les tags/branches créés ici atterriraient dans le dépôt partagé.
 set -euo pipefail
@@ -27,7 +28,7 @@ wipe() {
 cleanup() {
   wipe
   docker rmi stalmail-web:0.4.2 stalmail-web:95.0.0 stalmail-web:95.0.1 stalmail-web:96.0.0 stalmail-web:96.0.1 \
-    stalmail-web:96.0.2 stalmail-web:96.0.3 stalmail-web:97.0.0 >/dev/null 2>&1 || true
+    stalmail-web:96.0.2 stalmail-web:96.0.3 stalmail-web:97.0.0 stalmail-web:98.0.0 stalmail-web:98.0.1 >/dev/null 2>&1 || true
   rm -rf "$W" "$TMPDIR" "$CRON_DIR"
 }
 trap cleanup EXIT
@@ -44,13 +45,20 @@ echo "$signer" >release-signers
 git add -A
 git -c user.name=e2e -c user.email=e2e@example.test commit -qm "e2e : instantané" --allow-empty
 SNAP=$(git rev-parse HEAD)
+# Instantané de la vraie v1.1.2 (dernière en Stalwart 1.0.3), même traitement : source des étiquettes 95.x à 97.x.
+git checkout -q -f --detach v1.1.2
+echo "$signer" >release-signers
+: >upgrade-stops
+git add -A
+git -c user.name=e2e -c user.email=e2e@example.test commit -qm "e2e : instantané v1.1.2" --allow-empty
+SNAP_V1=$(git rev-parse HEAD)
 # Base : la vraie 0.4.2, avec la clé jetable.
 git checkout -q -f -B e2e-main v0.4.2
 echo "$signer" >release-signers
 git -c user.name=e2e -c user.email=e2e@example.test commit -qam "e2e : base 0.4.2"
 BASE=$(git rev-parse HEAD)
 git tag -l | xargs -r git tag -d >/dev/null
-MIGRATE_IMG=$(git show "$SNAP:docker-compose.yml" | grep -oE 'stalwartlabs/stalwart-migrate:[^[:space:]"]+' | head -n 1)
+MIGRATE_IMG=$(git show "$SNAP_V1:docker-compose.yml" | grep -oE 'stalwartlabs/stalwart-migrate:[^[:space:]"]+' | head -n 1)
 wipe
 
 PASS=0 FAIL=0
@@ -58,6 +66,9 @@ t() { local name=$1; shift; if "$@"; then echo "ok - $name"; PASS=$((PASS + 1));
 run() { local log=$1; shift; if ! "$@" >"$log" 2>&1; then echo "--- $log"; cat "$log"; return 1; fi; }
 # run_rc LOG CMD… : code de sortie dans $rc, sortie dans LOG
 run_rc() { local log=$1; shift; if "$@" >"$log" 2>&1; then rc=0; else rc=$?; fi; }
+api() { bash -c 'source ./install.sh; load_env; API_AUTH=$STALWART_ADMIN stalwart_api'; }
+listeners() { echo '[["x:NetworkListener/get",{"ids":null,"properties":["name"]},"g"]]' | api | jq '.methodResponses[0][1].list | length'; }
+relay_auth() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","auth"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")][0].auth | {t: .["@type"], u: .username}'; }
 envv() { bash -c 'source ./install.sh; env_get "$1"' _ "$1"; }
 healthy() { bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'; }
 cid() { docker compose -p "$P" ps -q "$1"; }
@@ -98,13 +109,14 @@ counts() {
     | jm | jq -r '"courriels \(.methodResponses[1][1].list | map(.subject) | sort) ; contacts \(.methodResponses[3][1].list | map(.name.full) | sort)"'
 }
 
-# make_tag VERSION : commit + tag v<VERSION> du contenu de l'instantané (HEAD du dépôt) au-dessus de HEAD, puis retour à HEAD.
+# make_tag VERSION : commit + tag v<VERSION> du contenu d'un instantané (TAG_SRC, par défaut celui de la v1.1.2) au-dessus
+# de HEAD, puis retour à HEAD. TAG_SRC=$SNAP : contenu de HEAD du dépôt.
 # TAG_INSTALL_SED : expression sed sur install.sh (doit modifier le fichier).
 make_tag() {
   local v=$1 head
   head=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
   git checkout -q --detach
-  git read-tree -u --reset "$SNAP"
+  git read-tree -u --reset "${TAG_SRC:-$SNAP_V1}"
   echo "$v" >VERSION
   sed -i "s/## \[Unreleased\]/## [Unreleased]\n\n## [$v] - 2026-11-03\n### Migration\n- Test e2e./" CHANGELOG.md
   if [[ -n ${TAG_INSTALL_SED:-} ]]; then
@@ -253,6 +265,39 @@ t "réparation : STALMAIL_VERSION=97.0.0" test "$(envv STALMAIL_VERSION)" = 97.0
 t "réparation : santé OK" healthy
 t "réparation : décomptes intacts" test "$(counts)" = "$REF"
 t "réparation : anciennes données gardées (même version)" bash -c 'docker volume inspect "$1_stalwart-etc" "$1_stalwart-data" >/dev/null' _ "$P"
+# Relais authentifié au format de Stalwart 1.0 (authUsername/authSecret) : la 1.2 doit le convertir au premier démarrage.
+run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t' ./install.sh
+t "relais (1.1.2) : configuré" grep -q "Relais SMTP : smtp.relay.test:587" out-relay.txt
+NL=$(listeners)
+
+# --- Étape 6 : 1.3.0, Stalwart 1.0.3 → 1.2.4 : retour arrière (98.0.0), puis montée (98.0.1) ---
+section "1.3.0 : Stalwart 1.0.3 → 1.2.4"
+# relay_ok en échec avec une trace : prouve que l'échec vient du contrôle final, Stalwart 1.2 démarrée.
+TAG_SRC=$SNAP TAG_INSTALL_SED='s/^relay_ok\(\) \{/relay_ok() { echo "e2e : relay_ok en échec" >\&2; return 1; }\nrelay_ok_e2e() {/' make_tag 98.0.0
+run_rc out-up-abort.txt ./install.sh upgrade latest
+t "1.2 annulée : échec signalé" test "$rc" != 0
+t "1.2 annulée : échec au contrôle final (relay_ok injecté)" grep -q "e2e : relay_ok en échec" out-up-abort.txt
+t "1.2 annulée : restauration par la sauvegarde" grep -q "échec de la mise à jour : restauration de" out-up-abort.txt
+t "1.2 annulée : version 97.0.0 restaurée" grep -q "mise à jour annulée, version 97.0.0 restaurée" out-up-abort.txt
+t "1.2 annulée : HEAD sur v97.0.0" test "$(git rev-parse HEAD)" = "$(git rev-parse "v97.0.0^{commit}")"
+t "1.2 annulée : STALMAIL_VERSION=97.0.0" test "$(envv STALMAIL_VERSION)" = 97.0.0
+t "1.2 annulée : Stalwart 1.0 en marche" bash -c '[[ $1 == stalwartlabs/stalwart:v1.0.*@* ]] && [[ $(docker inspect -f "{{.State.Running}}" "$2") == true ]]' _ "$(stalwart_image)" "$(cid stalwart)"
+t "1.2 annulée : admin accepté" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
+t "1.2 annulée : décomptes intacts" test "$(counts)" = "$REF"
+TAG_SRC=$SNAP make_tag 98.0.1
+run_rc out-up.txt ./install.sh upgrade latest
+[[ $rc == 0 ]] || cat out-up.txt
+t "1.2 : réussie" test "$rc" = 0
+t "1.2 : STALMAIL_VERSION=98.0.1" test "$(envv STALMAIL_VERSION)" = 98.0.1
+t "1.2 : Stalwart 1.2.4" bash -c '[[ $1 == stalwartlabs/stalwart:v1.2.4@* ]]' _ "$(stalwart_image)"
+t "1.2 : conteneur sans STALWART_UPDATE_ROLE_PERMISSIONS=true" bash -c 'e=$(docker inspect -f "{{json .Config.Env}}" "$1") && ! grep -q STALWART_UPDATE_ROLE_PERMISSIONS=true <<<"$e"' _ "$(cid stalwart)"
+t "1.2 : permissions des rôles mises à jour (sysBrandingGet)" grep -q sysBrandingGet <<<"$(echo '[["x:Role/get",{"ids":null},"g"]]' | api)"
+t "1.2 : relais converti (auth Basic, username u)" test "$(relay_auth)" = '{"t":"Basic","u":"u"}'
+t "1.2 : listeners inchangés ($NL)" test "$(listeners)" = "$NL"
+t "1.2 : décomptes intacts" test "$(counts)" = "$REF"
+t "1.2 : console et antispam : mise à jour demandée" grep -q "mise à jour demandée" out-up.txt
+t "1.2 : santé OK" healthy
+t "1.2 : status" run out-status-up.txt ./install.sh status
 section fin
 
 printf '# durée : %s\n' "${TIMES[@]}"

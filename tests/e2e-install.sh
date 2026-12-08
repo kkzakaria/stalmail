@@ -312,27 +312,6 @@ bash -c 'source ./install.sh; env_set STALWART_ADMIN ""; env_set STALWART_RECOVE
 run out-rebootstrap.txt ./install.sh
 t "re-bootstrap : admin permanent accepté" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
 
-# --- Relais SMTP (FINDINGS : x:MtaRoute Relay + x:MtaOutboundStrategy.route.else) ---
-strategy_else() { echo '[["x:MtaOutboundStrategy/get",{"ids":["singleton"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].route.else'; }
-relay_routes() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name"]},"g"]]' | api | jq -r '[.methodResponses[0][1].list[] | select(.name == "relay")] | length'; }
-run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
-t "relais : route créée" test "$(relay_routes)" = 1
-t "relais : stratégie sortante → relay" test "$(strategy_else)" = "'relay'"
-t "relais : mot de passe conservé littéralement" test "$(envv RELAY_PASS)" = 's3cr$t #1'
-relay_route() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","host","port"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")]'; }
-id1=$(relay_route | jq -r '.[0].id')
-run out-relay2.txt env RELAY_HOST=smtp2.relay.test RELAY_PORT=465 RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
-t "relais : une seule route après changement" test "$(relay_route | jq length)" = 1
-t "relais : mise à jour en place (même id)" test "$(relay_route | jq -r '.[0].id')" = "$id1"
-t "relais : nouvelle adresse et port" test "$(relay_route | jq -r '.[0] | "\(.host):\(.port)"')" = "smtp2.relay.test:465"
-bash -c 'source ./install.sh; env_set RELAY_HOST ""; env_set RELAY_USER ""; env_set RELAY_PASS ""'
-run out-norelay.txt ./install.sh
-t "sans relais : stratégie sortante → mx" test "$(strategy_else)" = "'mx'"
-t "sans relais : route supprimée" test "$(relay_routes)" = 0
-run out-badport.txt env RELAY_HOST=smtp.relay.test RELAY_PORT=abc ./install.sh && bad=0 || bad=1
-t "relais : port invalide refusé" bash -c '[[ $1 == 1 ]] && grep -q "port du relais invalide" out-badport.txt' _ "$bad"
-t "relais : jamais 'relay' sans route" bash -c '[[ $1 != "'"'"'relay'"'"'" || $2 -ge 1 ]]' _ "$(strategy_else)" "$(relay_routes)"
-
 # --- status ---
 run out-status.txt ./install.sh status
 t "status : conteneurs listés" grep -q "stalwart" out-status.txt
@@ -435,6 +414,30 @@ t "invitation : lien de réponse vers Stalwart sur 8443" bash -c '[[ $1 == https
 t "invitation : page RSVP servie par Stalwart sur 8443" bash -c '[[ -n $1 ]] && curl -sk --compressed "$1&m=ACCEPTED" | grep -q "src=\"../ui-"' _ "$rsvp_link"
 t "invitation : réponse de chloé enregistrée (POST sur 8443)" bash -c 'jq -cn --arg t "${1#*\?i=}" "{token: \$t, partstat: \"ACCEPTED\", comment: \"\"}" \
   | curl -sk -H "Content-Type: application/json" --data @- https://localhost:8443/api/calendar/rsvp | jq -e ".type == \"recorded\"" >/dev/null' _ "$rsvp_link"
+# --- Relais SMTP (FINDINGS : x:MtaRoute Relay + x:MtaOutboundStrategy.route.else) ---
+strategy_else() { echo '[["x:MtaOutboundStrategy/get",{"ids":["singleton"]},"g"]]' | api | jq -r '.methodResponses[0][1].list[0].route.else'; }
+relay_routes() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name"]},"g"]]' | api | jq -r '[.methodResponses[0][1].list[] | select(.name == "relay")] | length'; }
+run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
+relay_auth() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","auth"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")][0].auth | {t: .["@type"], u: .username}'; }
+t "relais : authentification enregistrée (Stalwart 1.2)" test "$(relay_auth)" = '{"t":"Basic","u":"u"}'
+t "relais : route créée" test "$(relay_routes)" = 1
+t "relais : stratégie sortante → relay" test "$(strategy_else)" = "'relay'"
+t "relais : mot de passe conservé littéralement" test "$(envv RELAY_PASS)" = 's3cr$t #1'
+relay_route() { echo '[["x:MtaRoute/get",{"ids":null,"properties":["name","host","port"]},"g"]]' | api | jq -c '[.methodResponses[0][1].list[] | select(.name == "relay")]'; }
+id1=$(relay_route | jq -r '.[0].id')
+run out-relay2.txt env RELAY_HOST=smtp2.relay.test RELAY_PORT=465 RELAY_USER=u 'RELAY_PASS=s3cr$t #1' ./install.sh
+t "relais : une seule route après changement" test "$(relay_route | jq length)" = 1
+t "relais : mise à jour en place (même id)" test "$(relay_route | jq -r '.[0].id')" = "$id1"
+t "relais : authentification conservée au changement de route" test "$(relay_auth)" = '{"t":"Basic","u":"u"}'
+t "relais : nouvelle adresse et port" test "$(relay_route | jq -r '.[0] | "\(.host):\(.port)"')" = "smtp2.relay.test:465"
+bash -c 'source ./install.sh; env_set RELAY_HOST ""; env_set RELAY_USER ""; env_set RELAY_PASS ""'
+run out-norelay.txt ./install.sh
+t "sans relais : stratégie sortante → mx" test "$(strategy_else)" = "'mx'"
+t "sans relais : route supprimée" test "$(relay_routes)" = 0
+run out-badport.txt env RELAY_HOST=smtp.relay.test RELAY_PORT=abc ./install.sh && bad=0 || bad=1
+t "relais : port invalide refusé" bash -c '[[ $1 == 1 ]] && grep -q "port du relais invalide" out-badport.txt' _ "$bad"
+t "relais : jamais 'relay' sans route" bash -c '[[ $1 != "'"'"'relay'"'"'" || $2 -ge 1 ]]' _ "$(strategy_else)" "$(relay_routes)"
+
 cur=90.0.1
 
 # --- upgrade : une installation sans listener PROXY (ancienne version) en reçoit un, relais vérifié après coup ---

@@ -4,6 +4,7 @@
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
+unset STALMAIL_ROLE_PERMS # variable interne de cmd_apply_upgrade : une valeur exportée par l'utilisateur est ignorée
 unset STALMAIL_VERSION # seul .env fait foi (une variable exportée fausserait le tag d'image)
 
 PROJECT=${COMPOSE_PROJECT_NAME:-stalmail}
@@ -148,10 +149,13 @@ upgrade_refusal_msg() {
     "$1" "$2" "$(next_stalwart_minor "$1")"
 }
 
+# 0.x : une mineure à la fois. 1.x : toute release de la même majeure peut remplacer une antérieure
+# (stalw.art/docs/install/upgrade, « any 1.x release can be installed over an earlier one »).
 stalwart_upgrade_allowed() {
   local cur tgt
   cur=$(minor_of "$1"); tgt=$(minor_of "$2")
-  ! version_lt "$1" "$2" && [[ ${cur%.*} == "${tgt%.*}" ]] && ((${tgt#*.} - ${cur#*.} <= 1))
+  ! version_lt "$1" "$2" && [[ ${cur%.*} == "${tgt%.*}" ]] \
+    && { [[ ${cur%.*} != 0 ]] || ((${tgt#*.} - ${cur#*.} <= 1)); }
 }
 
 # Étape admise par le garde-fou : règles 0.x (au plus une mineure), ou la migration de 0.16.27 vers toute 1.0.x
@@ -533,6 +537,23 @@ rsvp_url_ensure() {
   return 2
 }
 
+# Après une montée de Stalwart : console d'administration et règles antispam re-téléchargées (github.com).
+# Le résultat réel n'est pas observable (« créé » même hors ligne) : meilleur effort, toujours rc 0, jamais de die.
+# Demande API_AUTH.
+upgrade_refresh() {
+  local r ok=1
+  r=$(printf '%s' '[["x:Action/set",{"create":{"a":{"@type":"UpdateApps"}}},"a"]]' | stalwart_api) || ok=0
+  jq -e '.methodResponses[0][1].created.a' <<<"$r" >/dev/null 2>&1 || ok=0
+  r=$(printf '%s' '[["x:Task/set",{"create":{"t":{"@type":"SpamFilterMaintenance","maintenanceType":"updateRules"}}},"t"]]' | stalwart_api) || ok=0
+  jq -e '.methodResponses[0][1].created.t' <<<"$r" >/dev/null 2>&1 || ok=0
+  if ((ok)); then
+    info "  Console d'administration et règles antispam : mise à jour demandée (téléchargement depuis github.com ; en cas d'échec : docker compose logs stalwart)"
+  else
+    warn "console d'administration ou règles antispam : demande refusée par Stalwart"
+  fi
+  return 0
+}
+
 # Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth, langue des comptes et liens RSVP, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
@@ -645,10 +666,11 @@ provision_relay() {
     fi
     return 0
   fi
+  # Format Stalwart 1.2 : `auth` ; ≥ 1.2.2 ignore sans erreur authUsername/authSecret (ancien format).
   body=$(H=$RELAY_HOST P=$RELAY_PORT U=$RELAY_USER S=$RELAY_PASS jq -cn '{host: env.H, port: (env.P | tonumber),
       implicitTls: (env.P == "465")}
-    + (if env.U == "" then {authUsername: null, authSecret: {"@type": "None"}}
-       else {authUsername: env.U, authSecret: {"@type": "Value", secret: env.S}} end)')
+    + (if env.U == "" then {auth: {"@type": "None"}}
+       else {auth: {"@type": "Basic", username: env.U, secret: {"@type": "Value", secret: env.S}}} end)')
   if [[ -n $route_id ]]; then
     # Mise à jour en place : la stratégie ne bouge que si elle n'était pas déjà « relay ».
     resp=$(printf '%s' "$body" | jq -c --arg i "$route_id" '[["x:MtaRoute/set", {update: {($i): .}}, "u"]]' | stalwart_api) \
@@ -1383,7 +1405,8 @@ rollback_upgrade() {
   compose down >/dev/null 2>&1 || true
   git checkout -q "$prev_ref" || die "$manual"
   restore_backup "$archive" || die "$manual"
-  STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
+  # Variable des permissions jamais héritée : un Ctrl-C pendant le démarrage qui la pose ne doit pas la rejouer ici.
+  STALMAIL_ROLE_PERMS='' STALMAIL_VERSION=$cur compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
   # Santé jugée par le install.sh restauré : celui-ci peut exiger un scope que l'ancienne version n'a pas.
   health_check_on_disk || die "$manual"
   die "mise à jour annulée, version $cur restaurée"
@@ -1403,7 +1426,7 @@ mig() { local c=$1; shift; compose --profile migrate run --rm -T stalwart-migrat
 
 mib() { printf '%s Mo' $((($1 + 1023) / 1024)); }
 
-# Vrai si « stalwart-migrate X.Y.Z » ($1) est la 1.0.6 ou plus : elle écrit pour Stalwart v1.0.3 (épinglé dans le compose).
+# Vrai si « stalwart-migrate X.Y.Z » ($1) est la 1.0.6 ou plus : elle écrit pour Stalwart v1.0.3, première étape vers la 1.x.
 migrate_tool_ok() { local v; v=$(awk '{ print $2 }' <<<"$1"); [[ -n $v ]] && ! version_lt 1.0.6 "$v"; }
 
 # Prérequis de la migration vers la version $1 (référence git), avant la confirmation : outil ≥ 1.0.6, place pour une copie
@@ -1866,7 +1889,7 @@ back_to_start() {
 # avant, le dit. rollback_upgrade n'y est jamais armé : il écrirait une archive de la 0.16 dans les volumes de la 1.0.
 # Une étiquette n'est exécutée que signée par une clé du fichier release-signers de la version qui la précède.
 cmd_apply_upgrade() {
-  local cur=$1 target=$2 ref prev prev_ref archive migrating=0
+  local cur=$1 target=$2 ref prev prev_ref archive perms="" migrating=0
   local -a pull=(pull -q stalwart) vols=()
   load_env
   migration_interrupted_check
@@ -1874,6 +1897,8 @@ cmd_apply_upgrade() {
   prev_ref=$(git symbolic-ref -q --short HEAD || printf '%s' "$prev")
   if [[ $target == "$cur" ]]; then ref=HEAD; else ref="v$target"; fi
   stalwart_guard HEAD "$ref"
+  # Nouvelles permissions des rôles par défaut de Stalwart : pour un seul démarrage, quand sa version change (jamais en réparation).
+  [[ $(stalwart_of HEAD) == "$(stalwart_of "$ref")" ]] || perms=true
   if stalwart_migrates "$(stalwart_of HEAD)" "$(stalwart_of "$ref")"; then
     migrating=1 pull=(--profile migrate pull -q stalwart stalwart-migrate) vols=(stalwart-etc stalwart-data)
   fi
@@ -1917,8 +1942,12 @@ cmd_apply_upgrade() {
   env_set STALMAIL_VERSION "$target"
   # Après coup : listener PROXY et bans (une installation qui n'en a pas les reçoit), puis relais vérifié.
   # Ce script est celui de la version cible (apply-upgrade) : il connaît les réglages qu'elle introduit.
-  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && cmd_post_upgrade; then
+  # Avec les permissions des rôles : une recréation de plus, sans la variable, pour qu'elle ne reste pas posée.
+  if STALMAIL_ROLE_PERMS=$perms STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null \
+    && { [[ -z $perms ]] || STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait stalwart >/dev/null; } \
+    && cmd_post_upgrade; then
     trap - INT TERM
+    [[ -z $perms ]] || API_AUTH=$STALWART_ADMIN upgrade_refresh
     [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else
