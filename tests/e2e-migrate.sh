@@ -272,9 +272,13 @@ NL=$(listeners)
 
 # --- Étape 6 : 1.3.0, Stalwart 1.0.3 → 1.2.4 : retour arrière (98.0.0), puis montée (98.0.1) ---
 section "1.3.0 : Stalwart 1.0.3 → 1.2.4"
-TAG_SRC=$SNAP TAG_INSTALL_SED='s/^relay_ok\(\) \{/relay_ok() { return 1; }\nrelay_ok_e2e() {/' make_tag 98.0.0
+# relay_ok en échec avec une trace : prouve que l'échec vient du contrôle final, Stalwart 1.2 démarrée.
+TAG_SRC=$SNAP TAG_INSTALL_SED='s/^relay_ok\(\) \{/relay_ok() { echo "e2e : relay_ok en échec" >\&2; return 1; }\nrelay_ok_e2e() {/' make_tag 98.0.0
 run_rc out-up-abort.txt ./install.sh upgrade latest
 t "1.2 annulée : échec signalé" test "$rc" != 0
+t "1.2 annulée : échec au contrôle final (relay_ok injecté)" grep -q "e2e : relay_ok en échec" out-up-abort.txt
+t "1.2 annulée : restauration par la sauvegarde" grep -q "échec de la mise à jour : restauration de" out-up-abort.txt
+t "1.2 annulée : version 97.0.0 restaurée" grep -q "mise à jour annulée, version 97.0.0 restaurée" out-up-abort.txt
 t "1.2 annulée : HEAD sur v97.0.0" test "$(git rev-parse HEAD)" = "$(git rev-parse "v97.0.0^{commit}")"
 t "1.2 annulée : STALMAIL_VERSION=97.0.0" test "$(envv STALMAIL_VERSION)" = 97.0.0
 t "1.2 annulée : Stalwart 1.0 en marche" bash -c '[[ $1 == stalwartlabs/stalwart:v1.0.*@* ]] && [[ $(docker inspect -f "{{.State.Running}}" "$2") == true ]]' _ "$(stalwart_image)" "$(cid stalwart)"
@@ -286,7 +290,7 @@ run_rc out-up.txt ./install.sh upgrade latest
 t "1.2 : réussie" test "$rc" = 0
 t "1.2 : STALMAIL_VERSION=98.0.1" test "$(envv STALMAIL_VERSION)" = 98.0.1
 t "1.2 : Stalwart 1.2.4" bash -c '[[ $1 == stalwartlabs/stalwart:v1.2.4@* ]]' _ "$(stalwart_image)"
-t "1.2 : conteneur sans STALWART_UPDATE_ROLE_PERMISSIONS=true" bash -c '! docker inspect -f "{{json .Config.Env}}" "$1" | grep -q STALWART_UPDATE_ROLE_PERMISSIONS=true' _ "$(cid stalwart)"
+t "1.2 : conteneur sans STALWART_UPDATE_ROLE_PERMISSIONS=true" bash -c 'e=$(docker inspect -f "{{json .Config.Env}}" "$1") && ! grep -q STALWART_UPDATE_ROLE_PERMISSIONS=true <<<"$e"' _ "$(cid stalwart)"
 t "1.2 : permissions des rôles mises à jour (sysBrandingGet)" grep -q sysBrandingGet <<<"$(echo '[["x:Role/get",{"ids":null},"g"]]' | api)"
 t "1.2 : relais converti (auth Basic, username u)" test "$(relay_auth)" = '{"t":"Basic","u":"u"}'
 t "1.2 : listeners inchangés ($NL)" test "$(listeners)" = "$NL"
