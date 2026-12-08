@@ -882,6 +882,10 @@ t "migration : v0.16.27 → v1.1.0 refusée" eq "$(stalwart_step_allowed v0.16.2
 t "migration : v1.0.1 → v0.16.27 refusée" eq "$(stalwart_step_allowed v1.0.1 v0.16.27; echo $?)" 1
 t "migration : v1.0.1 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.0.1 v2.0.0; echo $?)" 1
 t "1.0 : v1.0.1 → v1.0.2 admise" stalwart_step_allowed v1.0.1 v1.0.2
+t "1.x : v1.0.3 → v1.2.4 admise" stalwart_step_allowed v1.0.3 v1.2.4
+t "1.x : v1.0.3 → v1.9.0 admise" stalwart_step_allowed v1.0.3 v1.9.0
+t "1.x : v1.2.4 → v1.0.3 refusée" eq "$(stalwart_step_allowed v1.2.4 v1.0.3; echo $?)" 1
+t "1.x : v1.2.4 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.2.4 v2.0.0; echo $?)" 1
 t "0.x inchangé : +1 mineure admise" stalwart_step_allowed v0.16.24 v0.17.0
 t "0.x inchangé : +2 mineures refusées" eq "$(stalwart_step_allowed v0.16.24 v0.18.0; echo $?)" 1
 t "refus : 0.16 antérieure à 0.16.27 → stalmail 0.4.2 d'abord" has "$(upgrade_refusal_msg v0.16.26 v1.0.1)" "./install.sh upgrade 0.4.2"

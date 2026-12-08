@@ -148,10 +148,13 @@ upgrade_refusal_msg() {
     "$1" "$2" "$(next_stalwart_minor "$1")"
 }
 
+# 0.x : une mineure à la fois. 1.x : toute release de la même majeure peut remplacer une antérieure
+# (stalw.art/docs/install/upgrade, « any 1.x release can be installed over an earlier one »).
 stalwart_upgrade_allowed() {
   local cur tgt
   cur=$(minor_of "$1"); tgt=$(minor_of "$2")
-  ! version_lt "$1" "$2" && [[ ${cur%.*} == "${tgt%.*}" ]] && ((${tgt#*.} - ${cur#*.} <= 1))
+  ! version_lt "$1" "$2" && [[ ${cur%.*} == "${tgt%.*}" ]] \
+    && { [[ ${cur%.*} != 0 ]] || ((${tgt#*.} - ${cur#*.} <= 1)); }
 }
 
 # Étape admise par le garde-fou : règles 0.x (au plus une mineure), ou la migration de 0.16.27 vers toute 1.0.x
