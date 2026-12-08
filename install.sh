@@ -537,6 +537,21 @@ rsvp_url_ensure() {
   return 2
 }
 
+# Après une montée de Stalwart : console d'administration et règles antispam re-téléchargées (github.com).
+# Le résultat réel n'est pas observable (« créé » même hors ligne) : meilleur effort, toujours rc 0, jamais de die.
+# Demande API_AUTH.
+upgrade_refresh() {
+  local r
+  if r=$(printf '%s' '[["x:Action/set",{"create":{"a":{"@type":"UpdateApps"}}},"a"]]' | stalwart_api) \
+    && r=$(printf '%s' '[["x:Task/set",{"create":{"t":{"@type":"SpamFilterMaintenance","maintenanceType":"updateRules"}}},"t"]]' | stalwart_api) \
+    && jq -e '.methodResponses[0][1].created.t' <<<"$r" >/dev/null; then
+    info "  Console d'administration et règles antispam : mise à jour demandée (téléchargement depuis github.com ; en cas d'échec : docker compose logs stalwart)"
+  else
+    warn "console d'administration ou règles antispam : demande refusée par Stalwart"
+  fi
+  return 0
+}
+
 # Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth, langue des comptes et liens RSVP, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
@@ -1929,6 +1944,7 @@ cmd_apply_upgrade() {
     && { [[ -z $perms ]] || STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait stalwart >/dev/null; } \
     && cmd_post_upgrade; then
     trap - INT TERM
+    [[ -z $perms ]] || API_AUTH=$STALWART_ADMIN upgrade_refresh
     [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"
   else

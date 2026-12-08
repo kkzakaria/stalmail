@@ -1404,19 +1404,34 @@ perms_run() {
     cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; log=$PWD/log
     docker() { :; }; v1_served() { echo non; }; old_volumes_cleanup() { :; }; health_check_on_disk() { :; }
     do_backup() { echo a.tar.gz; }; cmd_post_upgrade() { echo post >>"$log"; }
+    upgrade_refresh() { echo "refresh $API_AUTH" >>"$log"; }
     stalwart_guard() { :; }; stalwart_migrates() { return 1; }
     stalwart_of() { [[ $1 == HEAD ]] && echo v1.0.3 || echo "$NEWV"; }
-    load_env() { STALMAIL_VERSION=1.0.0; }
+    load_env() { STALMAIL_VERSION=1.0.0 STALWART_ADMIN=a:b; }
     git() { case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
     compose() { echo "${STALMAIL_ROLE_PERMS:-}|$*" >>"$log"; }
     STALMAIL_HEALTH_CHECKED=1 cmd_apply_upgrade 1.0.0 1.0.1 >/dev/null 2>&1; cat "$log"'
 }
 t "apply-upgrade : Stalwart change → variable au premier démarrage, puis recréation sans" eq \
   "$(perms_run v1.2.4 | grep -v '|pull\||build' | tr '\n' ' ')" \
-  "true|up -d --no-build --force-recreate --wait |up -d --no-build --force-recreate --wait stalwart post "
-t "apply-upgrade : même Stalwart → variable jamais posée, pas de recréation" eq \
+  "true|up -d --no-build --force-recreate --wait |up -d --no-build --force-recreate --wait stalwart post refresh a:b "
+t "apply-upgrade : même Stalwart → variable jamais posée, pas de recréation, pas de refresh" eq \
   "$(perms_run v1.0.3 | grep -v '|pull\||build' | tr '\n' ' ')" \
   "|up -d --no-build --force-recreate --wait post "
+refresh_run() { # $1 = réponse du faux stalwart_api à la 2e requête
+  R2=$1 bash -c '
+    source ./install.sh; set +e
+    calls=$(mktemp); API_AUTH=a:b
+    stalwart_api() { local req; req=$(cat); echo "${API_AUTH:-VIDE} $req" >>"$calls"
+      if [[ $req == *updateRules* ]]; then echo "$R2"; else echo "{\"methodResponses\":[[\"x:Action/set\",{\"created\":{\"a\":{}}},\"a\"]]}"; fi; }
+    out=$(upgrade_refresh 2>&1); echo "rc=$?"; echo "$out"; cat "$calls"'
+}
+out=$(refresh_run '{"methodResponses":[["x:Task/set",{"created":{"t":{"id":"x"}}},"t"]]}')
+# shellcheck disable=SC2016
+t "upgrade_refresh : UpdateApps puis updateRules, deux appels" bash -c \
+  '[[ $(grep -c "^a:b " <<<"$1") == 2 && $(grep "^a:b " <<<"$1" | sed -n 1p) == *UpdateApps* && $(grep "^a:b " <<<"$1" | sed -n 2p) == *updateRules* && $1 == *rc=0* && $1 == *github.com* ]]' _ "$out"
+out=$(refresh_run '{"methodResponses":[["x:Task/set",{"notCreated":{"t":{}}},"t"]]}')
+t "upgrade_refresh : refus de l'API → rc 0 et avertissement" has "$out" "refusée"
 # shellcheck disable=SC2016
 t "compose : variable du shell ignorée" bash -c '
   grep -qF "STALWART_UPDATE_ROLE_PERMISSIONS: \${STALMAIL_ROLE_PERMS:-}" docker-compose.yml \
