@@ -4,6 +4,7 @@
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
+unset STALMAIL_ROLE_PERMS # variable interne de cmd_apply_upgrade : une valeur exportée par l'utilisateur est ignorée
 unset STALMAIL_VERSION # seul .env fait foi (une variable exportée fausserait le tag d'image)
 
 PROJECT=${COMPOSE_PROJECT_NAME:-stalmail}
@@ -1406,7 +1407,7 @@ mig() { local c=$1; shift; compose --profile migrate run --rm -T stalwart-migrat
 
 mib() { printf '%s Mo' $((($1 + 1023) / 1024)); }
 
-# Vrai si « stalwart-migrate X.Y.Z » ($1) est la 1.0.6 ou plus : elle écrit pour Stalwart v1.0.3 (épinglé dans le compose).
+# Vrai si « stalwart-migrate X.Y.Z » ($1) est la 1.0.6 ou plus : elle écrit pour Stalwart v1.0.3, première étape vers la 1.x.
 migrate_tool_ok() { local v; v=$(awk '{ print $2 }' <<<"$1"); [[ -n $v ]] && ! version_lt 1.0.6 "$v"; }
 
 # Prérequis de la migration vers la version $1 (référence git), avant la confirmation : outil ≥ 1.0.6, place pour une copie
@@ -1869,7 +1870,7 @@ back_to_start() {
 # avant, le dit. rollback_upgrade n'y est jamais armé : il écrirait une archive de la 0.16 dans les volumes de la 1.0.
 # Une étiquette n'est exécutée que signée par une clé du fichier release-signers de la version qui la précède.
 cmd_apply_upgrade() {
-  local cur=$1 target=$2 ref prev prev_ref archive migrating=0
+  local cur=$1 target=$2 ref prev prev_ref archive perms="" migrating=0
   local -a pull=(pull -q stalwart) vols=()
   load_env
   migration_interrupted_check
@@ -1877,6 +1878,8 @@ cmd_apply_upgrade() {
   prev_ref=$(git symbolic-ref -q --short HEAD || printf '%s' "$prev")
   if [[ $target == "$cur" ]]; then ref=HEAD; else ref="v$target"; fi
   stalwart_guard HEAD "$ref"
+  # Nouvelles permissions des rôles par défaut de Stalwart : pour un seul démarrage, quand sa version change (jamais en réparation).
+  [[ $(stalwart_of HEAD) == "$(stalwart_of "$ref")" ]] || perms=true
   if stalwart_migrates "$(stalwart_of HEAD)" "$(stalwart_of "$ref")"; then
     migrating=1 pull=(--profile migrate pull -q stalwart stalwart-migrate) vols=(stalwart-etc stalwart-data)
   fi
@@ -1920,7 +1923,10 @@ cmd_apply_upgrade() {
   env_set STALMAIL_VERSION "$target"
   # Après coup : listener PROXY et bans (une installation qui n'en a pas les reçoit), puis relais vérifié.
   # Ce script est celui de la version cible (apply-upgrade) : il connaît les réglages qu'elle introduit.
-  if STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null && cmd_post_upgrade; then
+  # Avec les permissions des rôles : une recréation de plus, sans la variable, pour qu'elle ne reste pas posée.
+  if STALMAIL_ROLE_PERMS=$perms STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait >/dev/null \
+    && { [[ -z $perms ]] || STALMAIL_VERSION=$target compose up -d --no-build --force-recreate --wait stalwart >/dev/null; } \
+    && cmd_post_upgrade; then
     trap - INT TERM
     [[ $target == "$cur" ]] || docker image rm "stalmail-web:$cur" >/dev/null 2>&1 || true
     info "Mise à jour vers $target terminée (sauvegarde : $archive)"

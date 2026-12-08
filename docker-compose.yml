@@ -19,7 +19,7 @@ services:
     logging: *logging
 
   stalwart:
-    image: stalwartlabs/stalwart:v1.0.3@sha256:73c684a84c24f5b4206ec266a8deb8986fe44a9f623997e07f084388d943c8bd
+    image: stalwartlabs/stalwart:v1.2.4@sha256:df7bab393cf4cf35c66358cec777d8329049b523ec0a3846f79741f9136b4518
     # Recommandé par Stalwart 1.0 : un init (tini) en PID 1 relaie les signaux et récolte les processus.
     init: true
     restart: unless-stopped
@@ -27,6 +27,8 @@ services:
       stalwart-logs-init:
         condition: service_completed_successfully
     environment:
+      # Nouvelles permissions des rôles par défaut : posée par apply-upgrade pour un seul démarrage quand Stalwart change de version, jamais dans .env.
+      STALWART_UPDATE_ROLE_PERMISSIONS: ${STALMAIL_ROLE_PERMS:-}
       # Vide hors bootstrap : l'admin de secours est alors désactivé (spec §4.5.5).
       STALWART_RECOVERY_ADMIN: ${STALWART_RECOVERY_ADMIN:-}
       # URL publiée dans la découverte OAuth/JMAP : l'admin native (sinon le port est omis et sa

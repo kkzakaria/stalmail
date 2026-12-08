@@ -1384,5 +1384,31 @@ t "install : sans marqueur → inchangé (compose up)" bash -c 'grep -q "^compos
 # shellcheck disable=SC2016
 t "backup : sans marqueur → inchangé (sauvegarde)" bash -c 'grep -q "^do_backup" <<<"$1" && [[ $1 == *rc=0* ]]' _ "$(entry_run backup 0)"
 t "Compose : --wait-timeout lu sans grep -q (SIGPIPE sous pipefail)" bash -c '! grep -q "grep -q -- --wait-timeout" install.sh'
+# 1.3.0 : Stalwart 1.2 — permissions des rôles posées pour un seul démarrage (jamais dans .env ni reprises du shell)
+perms_run() {
+  NEWV=$1 bash -c '
+    source ./install.sh; set +e
+    cd "$(mktemp -d)"; STALMAIL_DIR=$PWD ENV_FILE=$PWD/.env; log=$PWD/log
+    docker() { :; }; v1_served() { echo non; }; old_volumes_cleanup() { :; }; health_check_on_disk() { :; }
+    do_backup() { echo a.tar.gz; }; cmd_post_upgrade() { echo post >>"$log"; }
+    stalwart_guard() { :; }; stalwart_migrates() { return 1; }
+    stalwart_of() { [[ $1 == HEAD ]] && echo v1.0.3 || echo "$NEWV"; }
+    load_env() { STALMAIL_VERSION=1.0.0; }
+    git() { case $1 in rev-parse) echo abc ;; symbolic-ref) echo main ;; esac; }
+    compose() { echo "${STALMAIL_ROLE_PERMS:-}|$*" >>"$log"; }
+    STALMAIL_HEALTH_CHECKED=1 cmd_apply_upgrade 1.0.0 1.0.1 >/dev/null 2>&1; cat "$log"'
+}
+t "apply-upgrade : Stalwart change → variable au premier démarrage, puis recréation sans" eq \
+  "$(perms_run v1.2.4 | grep -v '|pull\||build' | tr '\n' ' ')" \
+  "true|up -d --no-build --force-recreate --wait |up -d --no-build --force-recreate --wait stalwart post "
+t "apply-upgrade : même Stalwart → variable jamais posée, pas de recréation" eq \
+  "$(perms_run v1.0.3 | grep -v '|pull\||build' | tr '\n' ' ')" \
+  "|up -d --no-build --force-recreate --wait post "
+# shellcheck disable=SC2016
+t "compose : variable du shell ignorée" bash -c '
+  grep -qF "STALWART_UPDATE_ROLE_PERMISSIONS: \${STALMAIL_ROLE_PERMS:-}" docker-compose.yml \
+    && [[ $(grep -c STALWART_UPDATE_ROLE_PERMISSIONS docker-compose.yml) == 1 ]] \
+    && ! grep -v "^ *#" install.sh | grep -q STALWART_UPDATE_ROLE_PERMISSIONS \
+    && STALMAIL_ROLE_PERMS=true bash -c "source ./install.sh; [[ -z \${STALMAIL_ROLE_PERMS:-} ]]"'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
