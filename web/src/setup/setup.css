@@ -66,3 +66,6 @@ code { font-family: var(--mono-font); font-size: 0.9em; word-break: break-all; }
 .dns .todo .state { color: var(--warn); }
 .okline { color: var(--ok); margin: 0; }
 .log { height: 18rem; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0.75rem; font: 0.8rem/1.4 var(--mono-font); white-space: pre-wrap; word-break: break-all; }
+.suffixed { display: flex; align-items: center; gap: 0.4rem; }
+.suffixed input { flex: 1; min-width: 0; }
+.field .suffix { font-weight: 400; color: var(--ink-2); }

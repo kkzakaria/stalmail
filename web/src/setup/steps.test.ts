@@ -37,3 +37,19 @@ describe('helpers', () => {
     expect(pollGaveUp(1000, 1000 + 300_000)).toBe(true);
   });
 });
+
+import { localPartError, passwordError } from './steps';
+describe('compte', () => {
+  it('localPartError : même jeu de caractères qu’install.sh', () => {
+    for (const ok of ['', 'marie', 'a.b+c', 'x_y-z%1']) expect(localPartError(ok)).toBe('');
+    for (const ko of ['.marie', 'marie.', 'zoé', 'a b', "o'brien", 'a@b']) expect(localPartError(ko)).not.toBe('');
+  });
+  it('passwordError : longueur et confirmation', () => {
+    expect(passwordError('', '')).toBe('');
+    expect(passwordError('court', '')).toBe('');
+    expect(passwordError('court', 'court')).toMatch(/12 caractères/);
+    expect(passwordError('abcdefghijkl', 'abcdefghijkm')).toBe('Les deux mots de passe ne sont pas identiques.');
+    expect(passwordError('abcdefghijkl', '')).toBe('');
+    expect(passwordError('abcdefghijkl', 'abcdefghijkl')).toBe('');
+  });
+});

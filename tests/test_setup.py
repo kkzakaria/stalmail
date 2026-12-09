@@ -509,9 +509,10 @@ class ServerTest(unittest.TestCase):
         self.req("POST", "/domain", {"domain": "a.fr", "hostname": "mail.a.fr"})
         st, _, _ = self.req("POST", "/account", {"name": "M", "email": "moi@a.fr", "password": "court"})
         self.assertEqual(st, 400)
-        st, _, _ = self.req("POST", "/account", {"name": "M", "email": "moi@a.fr", "password": None})
-        self.assertEqual(st, 204)
-        self.assertGreaterEqual(len(self.app.state.answers["password"]), 20)
+        for pw in (None, ""):  # mot de passe obligatoire : l'assistant n'en génère plus
+            st, _, _ = self.req("POST", "/account", {"name": "M", "email": "moi@a.fr", "password": pw})
+            self.assertEqual(st, 400)
+        self.assertNotIn("password", self.app.state.answers)
 
     def test_checks_disk_409(self):
         self.start()
@@ -633,7 +634,8 @@ class ServerTest(unittest.TestCase):
             self.req("POST", "/install")
             st = self.wait_install()
         self.assertEqual(st["step"], "account")
-        self.assertIn("mot de passe refusé", st["error"])
+        self.assertIn("trop facile à deviner", st["error"])
+        self.assertNotIn("install.sh", st["error"])
         self.assertNotIn("password", self.app.state.answers)
 
     def test_install_failure_keeps_step(self):
@@ -701,7 +703,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.req("POST", "/done")[0], 204)
         st, b, _ = self.req("GET", "/summary")
         self.assertEqual(st, 200)
-        self.assertEqual((b["webmail"], b["email"], b["password"]), ("https://mail.a.fr/", "moi@a.fr", PW))
+        self.assertEqual((b["webmail"], b["email"]), ("https://mail.a.fr/", "moi@a.fr"))
+        self.assertNotIn("password", b)  # choisi par la personne : jamais renvoyé
         self.assertEqual(b["checks"]["port25"], "ok")
         self.assertEqual(b["dnsMissing"], [])
 
@@ -930,6 +933,19 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((s.step, s.running, s.switching), ("install", False, False))
         self.assertIn("relancez", s.error)
         self.assertNotIn("password", s.answers)
+
+    def test_restart_install_takes_password_from_env(self):
+        # Mot de passe déjà écrit dans .env par un essai précédent : la relance ne le redemande pas.
+        os.makedirs(self.p(".setup"))
+        wizard.State(step="install", answers={"domain": "a.fr", "hostname": "mail.a.fr", "email": "moi@a.fr",
+                                              "name": "M"}).save(self.p(".setup", "state.json"))
+        self.write_env()
+        self.start()
+        self.login()
+        self.assertEqual(self.req("POST", "/install")[0], 202)
+        self.wait_install()
+        with open(os.path.join(self.fake, "env.validate")) as f:
+            self.assertIn(f"ADMIN_EMAIL_PASSWORD={PW}", f.read())
 
     def test_corrupt_state_set_aside(self):
         os.makedirs(self.p(".setup"))

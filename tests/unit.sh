@@ -1502,7 +1502,7 @@ t "pick_public_ip 172.16/12 -> distante" eq "$(pick_public_ip 172.20.0.1 9.9.9.9
 t "pick_public_ip vide -> distante" eq "$(pick_public_ip '' 9.9.9.9)" 9.9.9.9
 t "pick_public_ip publique -> locale" eq "$(pick_public_ip 1.2.3.4 9.9.9.9)" 1.2.3.4
 t "pick_public_ip 172.32 est publique" eq "$(pick_public_ip 172.32.0.1 9.9.9.9)" 172.32.0.1
-wv() { MAIL_DOMAIN=a.fr MAIL_HOSTNAME=mail.a.fr ADMIN_EMAIL=z@a.fr env "$@" bash ./install.sh wizard validate; }
+wv() { MAIL_DOMAIN=a.fr MAIL_HOSTNAME=mail.a.fr ADMIN_EMAIL=z@a.fr ADMIN_EMAIL_PASSWORD=abcdefghijkl env "$@" bash ./install.sh wizard validate; }
 t "wizard validate ok" eq "$(wv)" '{"ok":true}'
 t "wizard validate email hors domaine" eq "$(wv ADMIN_EMAIL=z@b.fr | jq -r .field)" email
 t "wizard validate nom avec apostrophe accepté" eq "$(wv ADMIN_NAME="Zoé O'Brien" | jq -r .ok)" true
@@ -1514,7 +1514,7 @@ done
 for p in 1 587 65535; do
   t "wizard validate port relais $p accepté" eq "$(wv RELAY_HOST=r.fr RELAY_PORT=$p | jq -r .ok)" true
 done
-t "wizard validate mot de passe absent accepté" eq "$(wv ADMIN_EMAIL_PASSWORD= | jq -r .ok)" true
+t "wizard validate mot de passe absent refusé" eq "$(wv ADMIN_EMAIL_PASSWORD= | jq -r .field)" password
 t "wizard validate mot de passe court refusé" eq "$(wv ADMIN_EMAIL_PASSWORD=court | jq -r .field)" password
 t "wizard validate mot de passe apostrophe refusé" eq "$(wv ADMIN_EMAIL_PASSWORD="abcdefghijkl'm" | jq -r .field)" password
 t "wizard validate mot de passe > 128 refusé" eq "$(wv ADMIN_EMAIL_PASSWORD="$(printf 'a%.0s' {1..129})" | jq -r .field)" password
@@ -1537,6 +1537,12 @@ t "wizard validate email point final" eq "$(wv ADMIN_EMAIL=z@a.fr. | jq -r .fiel
 for e in "z'x@a.fr" 'z$(x)@a.fr' 'z`x`@a.fr' 'z x@a.fr' 'z"x@a.fr' 'z\x@a.fr'; do
   t "wizard validate email refusé : $e" eq "$(wv ADMIN_EMAIL="$e" | jq -r .field)" email
 done
+t "wizard validate email hors domaine : message sans nom de variable" eq "$(wv ADMIN_EMAIL=z@b.fr | jq -r .error)" "l'adresse doit se terminer par @a.fr"
+for e in .z@a.fr z.@a.fr admin@a.fr; do
+  t "wizard validate email refusé : $e" eq "$(wv ADMIN_EMAIL="$e" | jq -r .field)" email
+done
+t "wizard validate : aucun message ne cite une variable" bash -c '! for e in z@b.fr z@a.fr. "z x@a.fr" admin@a.fr; do
+  MAIL_DOMAIN=a.fr MAIL_HOSTNAME=mail.a.fr ADMIN_EMAIL="$e" bash ./install.sh wizard validate; done | grep -q ADMIN_'
 t "wizard validate email local pointé accepté" eq "$(wv ADMIN_EMAIL=a.b+c@a.fr | jq -r .ok)" true
 t "wizard check JSON" bash -c '
   source ./install.sh; set +e

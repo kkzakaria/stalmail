@@ -36,7 +36,7 @@ export function Domain({ state, refresh, onError }: ScreenProps) {
           }} placeholder="exemple.fr" autoFocus required />
         <Field
           label="Nom de ce serveur"
-          hint="Souvent mail.suivi de votre domaine. Il doit mener à cette machine."
+          hint={`Souvent « mail. » suivi de votre domaine, par exemple mail.${domain.trim() || 'exemple.fr'}. Il doit mener à cette machine.`}
           value={hostname}
           onChange={(e) => {
             setEdited(true);

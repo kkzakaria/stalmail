@@ -2039,13 +2039,21 @@ wizard_validate_field() {
     domain) validate_hostname "$MAIL_DOMAIN" ;;
     hostname) validate_hostname "$MAIL_HOSTNAME" ;;
     email)
-      # Partie locale restreinte : env_set et le shell n'aiment ni apostrophe, ni $, ni guillemets.
-      [[ ${ADMIN_EMAIL%@*} =~ ^[A-Za-z0-9._%+-]+$ ]] || { echo "adresse invalide : $ADMIN_EMAIL"; return 1; }
-      validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN" ;;
+      # Messages pour l'assistant, sans nom de variable. Partie locale restreinte : env_set et le shell
+      # n'aiment ni apostrophe, ni $, ni guillemets.
+      local lp=${ADMIN_EMAIL%@*} dom=${ADMIN_EMAIL#*@}
+      [[ ${dom,,} == "${MAIL_DOMAIN,,}" ]] || { echo "l'adresse doit se terminer par @$MAIL_DOMAIN"; return 1; }
+      [[ $lp =~ ^[A-Za-z0-9._%+-]+$ && $lp != .* && $lp != *. ]] || {
+        echo "avant le @, seuls les lettres sans accent, les chiffres et . _ % + - sont permis (pas de point au début ni à la fin)"
+        return 1
+      }
+      [[ ${lp,,} != admin ]] || { echo "« admin » est réservé : choisissez un autre début d'adresse"; return 1; }
+      validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN" >/dev/null || { echo "adresse invalide : $ADMIN_EMAIL"; return 1; } ;;
     name) ((${#ADMIN_NAME} <= 100)) || { echo "nom affiché trop long (100 caractères au plus)"; return 1; } ;;
     relay) wizard_validate_relay ;;
     password)
-      [[ -z $ADMIN_EMAIL_PASSWORD ]] && return 0
+      # Assistant : mot de passe toujours choisi par la personne (la ligne de commande, elle, en génère un).
+      [[ -n $ADMIN_EMAIL_PASSWORD ]] || { echo "choisissez un mot de passe (12 caractères au moins)"; return 1; }
       [[ $ADMIN_EMAIL_PASSWORD != *"'"* ]] || { echo "l'apostrophe n'est pas autorisée"; return 1; }
       ((${#ADMIN_EMAIL_PASSWORD} >= 12 && ${#ADMIN_EMAIL_PASSWORD} <= 128)) || { echo "le mot de passe doit faire de 12 à 128 caractères"; return 1; } ;;
   esac

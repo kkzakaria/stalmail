@@ -91,11 +91,11 @@ Réussite : sur un serveur Ubuntu ou Debian vierge (essai de référence : Hetzn
 
 1. **Bienvenue** : saisie du code.
 2. **Domaine** : nom de domaine des adresses et nom du serveur (proposé : `mail.<domaine>`). Vérification que l'enregistrement A du nom du serveur pointe vers ce serveur. Tant qu'il ne pointe pas ici, l'écran explique quoi créer chez le fournisseur de domaine, et vérifie à nouveau à la demande.
-3. **Premier compte** : nom affiché et adresse ; mot de passe proposé (généré) ou choisi, avec les règles de Stalwart (zxcvbn ≥ 3).
+3. **Premier compte** : nom affiché ; adresse saisie par son début seulement, suivi de « @<domaine> » fixe (le serveur refuse toute adresse hors du domaine) ; mot de passe obligatoire, choisi par la personne (12 caractères au moins, règles de Stalwart zxcvbn ≥ 3), saisi deux fois (« Confirmez le mot de passe ») avec option « Afficher ». L'assistant n'en génère jamais.
 4. **Vérifications** : port 25 sortant, reverse DNS, place disque. Seule la place disque insuffisante bloque. Port 25 fermé : deux voies expliquées, demander l'ouverture à l'hébergeur (lien d'aide) ou saisir un relais SMTP ; on peut continuer sans, avec un avertissement clair. Reverse DNS absent : avertissement et explication.
 5. **Installation** : progression en direct (téléchargements, démarrage, configuration), puis passage sur le vrai nom (§ 6.5).
 6. **DNS** : liste des enregistrements à créer (DNS manuel), chacun vérifié en direct (✓ ou à faire), avec copie en un clic. L'écran ne bloque pas : on peut passer à « Terminé » avant que tout soit ✓ (la propagation peut prendre des heures). Tant que l'assistant est ouvert, il active MTA-STS et l'autoconfiguration (comme une relance de `./install.sh`) dès que leurs enregistrements apparaissent ; sinon, la console d'entretien s'en chargera.
-7. **Terminé** : lien du webmail, adresse du compte, mot de passe (lu dans `.env`, affiché à chaque visite de cet écran tant que l'assistant est ouvert, jamais ailleurs), état de la délivrabilité (comme `./install.sh status`), et ce qui reste à faire (enregistrements DNS manquants, port 25).
+7. **Terminé** : lien du webmail, adresse du compte, « Votre mot de passe : celui que vous avez choisi » (jamais renvoyé ni affiché), état de la délivrabilité (comme `./install.sh status`), et ce qui reste à faire (enregistrements DNS manquants, port 25).
 
 ### 6.5 Passage de l'IP au vrai nom
 

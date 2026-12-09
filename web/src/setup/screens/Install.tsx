@@ -80,7 +80,10 @@ export function Install({ state, refresh, onError }: ScreenProps) {
       </pre>
       {live.error && !live.running && (
         <>
-          <Alert>L’installation s’est arrêtée : {live.error}</Alert>
+          <Alert>L’installation s’est arrêtée.</Alert>
+          <p className="muted">
+            Détail technique : <code>{live.error}</code>
+          </p>
           <Alert>{err}</Alert>
           <button type="button" onClick={retry} disabled={busy}>
             Réessayer

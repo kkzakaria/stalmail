@@ -32,3 +32,17 @@ export const suggestHostname = (domain: string): string => (domain.trim() ? `mai
 export const POLL_GIVE_UP_MS = 5 * 60 * 1000;
 export const pollGaveUp = (failingSince: number | null, now: number): boolean =>
   failingSince !== null && now - failingSince >= POLL_GIVE_UP_MS;
+
+// Début d'adresse (avant @) : même règle qu'install.sh ; message en clair, '' si correct ou vide.
+export const localPartError = (local: string): string =>
+  !local || (/^[A-Za-z0-9._%+-]+$/.test(local) && !local.startsWith('.') && !local.endsWith('.'))
+    ? ''
+    : 'Avant le @, seuls les lettres sans accent, les chiffres et . _ % + - sont permis (pas de point au début ni à la fin).';
+
+// Mot de passe et confirmation : message en clair dès que la confirmation est commencée, '' sinon.
+export function passwordError(pw: string, confirm: string): string {
+  if (!confirm) return '';
+  if (pw.length < 12) return 'Le mot de passe doit faire 12 caractères au moins.';
+  if (confirm && pw !== confirm) return 'Les deux mots de passe ne sont pas identiques.';
+  return '';
+}

@@ -98,7 +98,9 @@ t "cookie __Host- posé" grep -q '__Host-stalmail-setup' "$L/jar-127.0.0.1"
 # --- Écrans 2 à 5 ---
 t "/state : étape domain" bash -c '[[ $(req GET 127.0.0.1 /state) == 200 && $(jb .step) == domain ]]'
 t "domaine et nom" test "$(req POST 127.0.0.1 /domain '{"domain":"example.test","hostname":"localhost"}')" = 204
-t "compte (mot de passe généré)" test "$(req POST 127.0.0.1 /account '{"name":"Alice Martin","email":"alice@example.test"}')" = 204
+ADMIN_PW=e2e-Admin-$(openssl rand -hex 12)
+t "compte sans mot de passe → 400" test "$(req POST 127.0.0.1 /account '{"name":"Alice Martin","email":"alice@example.test"}')" = 400
+t "compte (mot de passe choisi)" test "$(req POST 127.0.0.1 /account "$(P=$ADMIN_PW jq -cn '{name: "Alice Martin", email: "alice@example.test", password: env.P}')")" = 204
 t "vérifications" bash -c '[[ $(req POST 127.0.0.1 /checks) == 200 && $(jb .diskOk) == true ]]'
 RELAY_PASS=e2e-relay-$(openssl rand -hex 12)
 t "relais SMTP" test "$(req POST 127.0.0.1 /relay "$(P=$RELAY_PASS jq -cn '{host: "relay.example.test", port: "587", user: "e2e", pass: env.P}')")" = 204
@@ -140,17 +142,18 @@ t "relance : étape dns conservée" bash -c '[[ $(req GET localhost /state) == 2
 
 # --- Fin ---
 t "écran 6 terminé → 204" test "$(req POST localhost /done)" = 204
-PW=$(envv ADMIN_EMAIL_PASSWORD)
 # Secrets comparés dans ce shell, jamais passés en argument.
-summary_ok() { [[ $(req GET localhost /summary) == 200 && -n $PW && $(jb .password) == "$PW" && $(jb .email) == alice@example.test ]]; }
-t "/summary : mot de passe de .env" summary_ok
-t "connexion OAuth du compte" bash -c 'source ./install.sh; load_env; oauth_login_ok'
+pw_ok() { [[ $(envv ADMIN_EMAIL_PASSWORD) == "$ADMIN_PW" ]]; }
+t "mot de passe choisi gardé dans .env" pw_ok
+summary_ok() { [[ $(req GET localhost /summary) == 200 && $(jb 'has("password")') == false && $(jb .email) == alice@example.test ]]; }
+t "/summary : adresse, sans mot de passe" summary_ok
+t "connexion OAuth du compte avec le mot de passe choisi" bash -c 'source ./install.sh; load_env; oauth_login_ok'
 relay_ok() { [[ $(envv RELAY_PASS) == "$RELAY_PASS" ]]; }
 t "relais : RELAY_PASS dans .env" relay_ok
 ADM=$(envv STALWART_ADMIN)
 mapfile -t TOKENS < <(awk '$6 == "__Host-stalmail-setup" { print $7 }' "$L"/jar-*)
 # Motifs par un fichier : aucun secret dans les arguments de grep.
-printf '%s\n' "$PW" "$ADM" "${ADM#*:}" "$RELAY_PASS" "$OLD" "$CODE" "${TOKENS[@]}" >"$L/secrets"
+printf '%s\n' "$ADMIN_PW" "$ADM" "${ADM#*:}" "$RELAY_PASS" "$OLD" "$CODE" "${TOKENS[@]}" >"$L/secrets"
 t "aucune ligne de secret vide" bash -c '! grep -qx "" "$1" && (($(wc -l <"$1") >= 8))' _ "$L/secrets"
 # Avant /finish : state.json (journal d'install.sh) existe encore. Code 1 exigé : 0 = secret trouvé, 2 = grep en
 # erreur (ne doit pas passer pour « rien trouvé »).

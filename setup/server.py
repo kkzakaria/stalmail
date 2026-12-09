@@ -7,7 +7,6 @@ import errno
 import io
 import json
 import os
-import secrets
 import shutil
 import signal
 import socket
@@ -276,7 +275,12 @@ class App:
                 self._fail("erreur interne de l'assistant : relancez l'installation")
 
     def _install_steps(self):
-        out = self._wizard_json("validate", self._env())
+        env = self._env()
+        if "ADMIN_EMAIL_PASSWORD" not in env:
+            # Relance après redémarrage (mot de passe jamais écrit dans state.json) : s'il est déjà dans .env,
+            # c'est lui qu'install.sh garde ; ne pas en redemander un autre, qui serait ignoré.
+            env["ADMIN_EMAIL_PASSWORD"] = read_env(os.path.join(self.root, ".env")).get("ADMIN_EMAIL_PASSWORD", "")
+        out = self._wizard_json("validate", env)
         if not out.get("ok"):
             return self._fail(str(out.get("error")), SCREEN_OF.get(out.get("field"), "account"))
         if not os.path.exists(self.active):  # phase « ip » : le Caddy temporaire sert encore la page
@@ -303,9 +307,10 @@ class App:
     def _fail_from(self, err, rc):
         msg = err[len("Erreur : "):] if err else f"l'installation a échoué (code {rc})"
         if "mot de passe refusé par le serveur" in msg:
-            with self.state_lock:  # install.sh l'a retiré de .env : un autre sera choisi ou généré
+            with self.state_lock:  # install.sh l'a retiré de .env : un autre sera choisi
                 self.state.answers.pop("password", None)
-            return self._fail(msg, "account")
+            return self._fail("Ce mot de passe a été refusé : il est trop facile à deviner. "
+                              "Choisissez-en un plus long ou moins prévisible.", "account")
         self._fail(msg)
 
     def _switch(self) -> bool:
@@ -448,13 +453,10 @@ class App:
         return 204, None
 
     def r_account(self, body, client):
-        pw = body.get("password")
-        if pw is None:
-            pw = secrets.token_urlsafe(18)
-        else:
-            pw = text(body, "password", 128)
-            if len(pw) < 12:
-                raise Refused(400, "le mot de passe doit faire au moins 12 caractères", field="password")
+        pw = body.get("password")  # toujours choisi par la personne : l'assistant n'en génère pas
+        if not isinstance(pw, str) or not 12 <= len(pw) <= 128:
+            raise Refused(400, "choisissez un mot de passe de 12 à 128 caractères", field="password")
+        pw = text(body, "password", 128)
         d = {"name": text(body, "name", 100), "email": text(body, "email"), "password": pw}
         self._validate(d, ("email", "name", "password"))
         with self.state_lock:
@@ -541,7 +543,6 @@ class App:
         return 200, {
             "webmail": f"https://{host}{'' if port in ('', '443') else ':' + port}/",
             "email": env.get("ADMIN_EMAIL") or a.get("email", ""),
-            "password": env.get("ADMIN_EMAIL_PASSWORD", ""),
             "checks": {k: chk.get(k) for k in ("port25", "a", "ptr")},
             "dnsMissing": [r for r in self._dns().get("records", []) if isinstance(r, dict) and not r.get("ok")],
         }

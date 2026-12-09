@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ApiError, call } from '../api';
 import { ptrOk } from '../steps';
-import { Alert, CopyButton, Frame, useAction, type ScreenProps } from '../ui';
+import { Alert, Frame, useAction, type ScreenProps } from '../ui';
 
 interface Summary {
   webmail: string;
   email: string;
-  password: string;
   checks: { port25?: string; ptr?: string };
   dnsMissing: { name: string; type: string }[];
 }
@@ -28,7 +27,6 @@ export function Done({ state, onError }: ScreenProps) {
         if (e instanceof ApiError) throw e;
       }
       setClosed(true);
-      setS(null); // le mot de passe ne reste pas en mémoire de la page
     });
 
   if (closed) {
@@ -49,13 +47,7 @@ export function Done({ state, onError }: ScreenProps) {
           <p>
             Adresse : <strong>{s.email}</strong>
           </p>
-          {s.password && (
-            <p>
-              Mot de passe : <code>{s.password}</code> <CopyButton text={s.password} />
-              <br />
-              <small className="muted">Notez-le maintenant : il ne sera plus affiché.</small>
-            </p>
-          )}
+          <p>Votre mot de passe : celui que vous avez choisi.</p>
           {(s.dnsMissing.length > 0 || !ptrOk(s.checks.ptr, state.hostname) || s.checks.port25 !== 'ok') && (
             <div className="box">
               <p>Il reste à faire :</p>

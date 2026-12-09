@@ -1,19 +1,26 @@
 import { useState } from 'react';
 import { call } from '../api';
+import { localPartError, passwordError } from '../steps';
 import { Alert, Field, Frame, useAction, type ScreenProps } from '../ui';
 
 export function Account({ state, refresh, onError }: ScreenProps) {
+  const domain = state.answers.domain ?? '';
   const [name, setName] = useState(state.answers.name ?? '');
-  const [email, setEmail] = useState(state.answers.email ?? '');
-  const [own, setOwn] = useState(false);
+  // Seul le début de l'adresse se saisit ; le domaine est imposé (le serveur le vérifie aussi).
+  const [local, setLocal] = useState((state.answers.email ?? '').split('@')[0]);
   const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [show, setShow] = useState(false);
   const { busy, err, run } = useAction(onError);
-  const bad = own && password.length < 12;
+  const localErr = localPartError(local.trim());
+  const pwErr = passwordError(password, confirm);
+  const ready = name.trim() && local.trim() && !localErr && password.length >= 12 && confirm === password;
 
   const go = (ev: React.FormEvent) => {
     ev.preventDefault();
+    if (!ready) return;
     return run(async () => {
-      await call('POST', '/account', { name: name.trim(), email: email.trim(), password: own ? password : null });
+      await call('POST', '/account', { name: name.trim(), email: `${local.trim()}@${domain}`, password });
       await refresh();
     });
   };
@@ -24,32 +31,37 @@ export function Account({ state, refresh, onError }: ScreenProps) {
         <p>Cette adresse sera celle de l’administrateur, vous.</p>
         <Alert>{state.error}</Alert>
         <Field label="Votre nom" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" autoFocus required />
+        <label className="field">
+          <span>Adresse mail</span>
+          <span className="suffixed">
+            <input value={local} onChange={(e) => setLocal(e.target.value)} placeholder="vous" autoComplete="off" required />
+            <span className="suffix">@{domain}</span>
+          </span>
+          {localErr && <small className="alert">{localErr}</small>}
+        </label>
         <Field
-          label="Adresse mail"
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder={`vous@${state.answers.domain ?? 'exemple.fr'}`}
-          autoComplete="off"
+          label="Mot de passe"
+          hint="12 caractères au moins. Notez-le : il ne vous sera pas rappelé."
+          type={show ? 'text' : 'password'}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete="new-password"
+          required
+        />
+        <Field
+          label="Confirmez le mot de passe"
+          type={show ? 'text' : 'password'}
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+          autoComplete="new-password"
           required
         />
         <label className="check">
-          <input type="checkbox" checked={own} onChange={(e) => setOwn(e.target.checked)} /> Choisir mon mot de passe
+          <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /> Afficher
         </label>
-        {own ? (
-          <Field
-            label="Mot de passe"
-            hint="12 caractères au moins."
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="new-password"
-          />
-        ) : (
-          <p className="muted">Sinon, nous en créons un solide pour vous ; il vous sera montré à la fin.</p>
-        )}
+        <Alert>{pwErr}</Alert>
         <Alert>{err}</Alert>
-        <button type="submit" disabled={busy || bad || !name.trim() || !email.trim()}>
+        <button type="submit" disabled={busy || !ready}>
           Continuer
         </button>
       </form>
