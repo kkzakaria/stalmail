@@ -191,5 +191,17 @@ rm -rf "$TMP/c13"
 t "sans installation : version vérifiée extraite" prepare_tree "$TMP/origin" "$TMP/c13" >"$TMP/out"
 t "sans installation : dernière version" eq "$(head_of "$TMP/c13")" "$(git -C "$TMP/origin" rev-parse 'v1.4.91^{commit}')"
 
+# launch_setup : installation terminée (même antérieure à 1.4.0, sans setup-web) → sortie 0 sans lancer install.sh.
+mkdir -p "$TMP/l1"; : >"$TMP/l1/.env"; printf 'echo "Erreur : usage"; exit 1\n' >"$TMP/l1/install.sh"
+out=$( (launch_setup "$TMP/l1" "") 2>&1); rc=$?
+t "launch_setup : terminée → code 0, install.sh non lancé" eq "$rc:$out" "0:"
+mkdir -p "$TMP/l2/.setup"; : >"$TMP/l2/.setup/state.json"; : >"$TMP/l2/.env"
+printf 'echo "$PWD $* $STALMAIL_SETUP_HOSTNAME"\n' >"$TMP/l2/install.sh"
+t "launch_setup : en cours → setup-web avec le nom" eq "$( (launch_setup "$TMP/l2" mail.a.fr) 2>&1)" "$TMP/l2 setup-web mail.a.fr"
+mkdir -p "$TMP/l3/.setup"
+out=$( (launch_setup "$TMP/l3" "") 2>&1); rc=$?
+t "launch_setup : install.sh absent → message clair" eq "$rc:$out" \
+  "1:Erreur : $TMP/l3/install.sh introuvable : ce dossier n'est pas une installation complète de stalmail. Déplacez-le ou supprimez-le vous-même, puis relancez."
+
 echo "$PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

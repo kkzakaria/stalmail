@@ -93,7 +93,7 @@ services:
     volumes:
       - $SETUPD/srv:/srv-setup:ro
 YML
-# Serveur factice : GET → {"ping":1} ; POST → longueur du corps et délai entre l'ouverture de la connexion par Caddy
+# Serveur factice : GET → {"ping":1} (…/xff : l'en-tête X-Forwarded-For reçu) ; POST → longueur du corps et délai entre l'ouverture de la connexion par Caddy
 # et la fin de la lecture du corps (HTTP/1.0 : une connexion par requête, comme setup/server.py).
 python3 -c '
 import http.server, json, os, socketserver, sys, time
@@ -106,7 +106,7 @@ class H(http.server.BaseHTTPRequestHandler):
         b = json.dumps({"len": len(body), "ms": int((time.monotonic() - self.t0) * 1000)}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
-        b = b"{\"ping\":1}"
+        b = json.dumps({"xff": self.headers.get("X-Forwarded-For")}).encode() if self.path.endswith("/xff") else b"{\"ping\":1}"
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def address_string(self): return "unix"
     def log_message(self, *a): pass
@@ -119,6 +119,10 @@ chmod 777 "$SETUPD/run/setup.sock"
 SETUP_RUN_DIR=$SETUPD/run dc -f docker-compose.yml -f compose.setup.yml -f "$SETUPD/override.yml" up -d --no-deps --wait stalmail-web >/dev/null
 t "assistant : /setup/api/state relayé vers le socket (montage :ro)" \
   test "$(curl -sk https://localhost:8444/setup/api/state)" = '{"ping":1}'
+# Verrou par client de l'assistant : il lit X-Forwarded-For, que Caddy doit écraser (sinon chaque essai changerait de client).
+xff() { curl -sk -H "X-Forwarded-For: 6.6.6.6, 7.7.7.7" "$1/setup/api/xff" | jq -r .xff; }
+xff_ok() { [[ $1 =~ ^[0-9]+(\.[0-9]+){3}$ && $1 != 6.6.6.6 ]] || { echo "    X-Forwarded-For reçu : $1"; return 1; }; }
+t "assistant : X-Forwarded-For du client écrasé par Caddy" xff_ok "$(xff https://localhost:8444)"
 t "assistant : API en nosniff" bash -c 'grep -qi "^x-content-type-options: nosniff" <<<"$1"' _ "$(hdr https://localhost:8444/setup/api/state)"
 t "assistant : /setup/ sert la page" bash -c 'curl -sk https://localhost:8444/setup/ | grep -q "assistant factice"'
 t "assistant : /setup/ avec la CSP du webmail, no-store et COOP" \
@@ -179,6 +183,7 @@ for _ in $(seq 30); do curl -sk -o /dev/null https://localhost:18443/setup/ && b
 t "Caddy temporaire : /setup/ sert la page, CSP, no-store, sans Server ni HSTS" \
   bash -c 'grep -q "^HTTP/[0-9.]* 200" <<<"$1" && grep -qi "^content-security-policy: default-src .self.; script-src .self.;" <<<"$1" && grep -qi "^cache-control: no-store" <<<"$1" && ! grep -qi "^server:" <<<"$1" && ! grep -qi "^strict-transport-security:" <<<"$1"' _ "$(hdr https://localhost:18443/setup/)"
 t "Caddy temporaire : API relayée vers le socket (montage :ro)" test "$(curl -sk https://localhost:18443/setup/api/state)" = '{"ping":1}'
+t "Caddy temporaire : X-Forwarded-For du client écrasé" xff_ok "$(xff https://localhost:18443)"
 t "Caddy temporaire : corps envoyé lentement reçu d'un coup" bash -c 'jq -e ".len == 208 and .ms < 500" <<<"$1" >/dev/null' _ "$(trickle 18443)"
 t "Caddy temporaire : corps > 16 Kio refusé (413)" test "$(big https://localhost:18443/setup/api/login)" = 413
 t "Caddy temporaire : client qui se tait à 16 Kio pile → socket jamais ouvert" test "$(stall 18443)" = 0

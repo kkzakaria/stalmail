@@ -555,7 +555,8 @@ class App:
 
     def r_finish(self, body, client):
         # Réponse d'abord : le nettoyage recrée le Caddy qui la porte.
-        return 204, None, [], lambda: threading.Thread(target=self.stop, args=(True,)).start()
+        expire = ("Set-Cookie", f"{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+        return 204, None, [expire], lambda: threading.Thread(target=self.stop, args=(True,)).start()
 
 
 class Handler(BaseHTTPRequestHandler):

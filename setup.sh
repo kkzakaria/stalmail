@@ -86,6 +86,15 @@ prepare_tree() {
   fetch_verified "$1" "$2"
 }
 
+# Lance l'assistant de $1 (nom de secours $2). Installation terminée : rien à lancer (prepare_tree a donné le conseil
+# de mise à jour), et une version antérieure à 1.4.0 n'aurait pas « setup-web ».
+launch_setup() {
+  if install_finished "$1"; then exit 0; fi
+  [[ -f $1/install.sh ]] || die "$1/install.sh introuvable : ce dossier n'est pas une installation complète de stalmail. Déplacez-le ou supprimez-le vous-même, puis relancez."
+  cd "$1"
+  STALMAIL_SETUP_HOSTNAME=$2 exec bash ./install.sh setup-web
+}
+
 require_root() { ((EUID == 0)) || die "lancez la ligne en root : $SETUP_LINE"; }
 
 check_os() {
@@ -172,8 +181,7 @@ main() {
   install_base
   if ! docker_ready; then install_docker; fi
   prepare_tree "${STALMAIL_SETUP_REPO:-$REPO_URL}" /opt/stalmail
-  cd /opt/stalmail
-  STALMAIL_SETUP_HOSTNAME=$hostname exec bash ./install.sh setup-web
+  launch_setup /opt/stalmail "$hostname"
 }
 
 [[ ${STALMAIL_SETUP_SOURCED:-} == 1 ]] || main "$@"

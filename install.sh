@@ -399,7 +399,8 @@ bootstrap_finalize() {
   if [[ -n $old && $(auth_status "$old") != 401 ]]; then die "l'administrateur de secours est toujours actif"; fi
   rm -f "$BOOTSTRAP_RESPONSE"
   info "Administrateur Stalwart : ${admin%%:*}"
-  info "Mot de passe (affiché une seule fois, conservé dans .env) : ${admin#*:}"
+  # Assistant web : son journal (state.json) ne doit contenir aucun secret.
+  [[ ${STALMAIL_WIZARD:-0} == 1 ]] || info "Mot de passe (affiché une seule fois, conservé dans .env) : ${admin#*:}"
 }
 
 bootstrap_stalwart() {
@@ -2054,7 +2055,8 @@ wizard_validate_relay() {
     ((${#v} <= 255)) || { echo "valeur du relais trop longue (255 caractères au plus)"; return 1; }
   done
   validate_hostname "$RELAY_HOST" || return 1
-  [[ -z $RELAY_PORT || $RELAY_PORT =~ ^[0-9]+$ ]] || { echo "port du relais invalide : « $RELAY_PORT » (nombre attendu)"; return 1; }
+  [[ -z $RELAY_PORT ]] || { [[ $RELAY_PORT =~ ^[0-9]{1,5}$ ]] && ((10#$RELAY_PORT >= 1 && 10#$RELAY_PORT <= 65535)); } \
+    || { echo "port du relais invalide : « $RELAY_PORT » (nombre de 1 à 65535 attendu)"; return 1; }
   [[ $RELAY_USER$RELAY_PASS != *"'"* ]] || { echo "l'apostrophe n'est pas autorisée dans l'identifiant ni le mot de passe du relais"; return 1; }
 }
 
@@ -2158,7 +2160,7 @@ cmd_wizard() {
 # Mêmes noms que setup/server.py, qui les retire à la bascule et à l'arrêt.
 SETUP_CADDY=stalmail-setup-caddy
 SETUP_VOLUME=stalmail-setup-caddy-data
-SETUP_FALLBACK='curl -fsSL https://raw.githubusercontent.com/kkzakaria/stalmail/main/setup.sh | bash -s -- --hostname mail.votre-domaine.fr'
+SETUP_FALLBACK='curl -fsSL https://raw.githubusercontent.com/kkzakaria/stalmail/main/setup.sh | sudo bash -s -- --hostname mail.votre-domaine.fr'
 
 # IP de l'assistant : PUBLIC_IP, sinon l'adresse locale si publique, sinon celle vue d'Internet. Message sur stdout et
 # code 1 si elle est introuvable, ou si l'adresse locale est publique mais pas celle vue d'Internet (on ne devine pas).
@@ -2317,6 +2319,9 @@ cmd_setup_web() {
     die "une installation est en cours : attendez la fin avant de relancer. Le code d'accès n'est conservé nulle part et ne peut pas être réaffiché : s'il est perdu, attendez la fin (ou l'échec) de l'installation, puis relancez ./install.sh setup-web pour en obtenir un nouveau."
   fi
   ip=$(setup_public_ip) || die "$ip"
+  # Arrêté avant le choix de la phase : en phase « nom », son arrêt relance stalmail-web (wizard detach), qui
+  # occuperait alors 80/443 face au Caddy temporaire d'une phase « ip » choisie trop tôt.
+  setup_stop_server
   if [[ -e $s/state.json && -n $(compose ps -q stalmail-web 2>/dev/null) ]]; then
     setup_web_name "$ip"
   else

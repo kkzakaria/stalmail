@@ -19,8 +19,8 @@ La ligne installe Docker et les outils nécessaires, clone stalmail dans `/opt/s
 
 Ouvrez cette adresse dans votre navigateur (le certificat est un vrai certificat Let's Encrypt pour l'IP, sans alerte) et saisissez le code. Gardez-le pour vous : il donne la main sur le serveur jusqu'à la fin de l'installation. L'assistant demande le domaine et le nom du serveur (son enregistrement A doit déjà pointer vers l'IP), le premier compte (mot de passe généré ou choisi), vérifie le port 25 sortant (et propose un relais SMTP s'il est bloqué), installe, puis bascule sur `https://<nom du serveur>/setup/` (même code) pour les enregistrements DNS à créer, vérifiés en direct. Il se termine sur le récapitulatif (adresse du webmail, mot de passe du compte) et s'arrête : `/setup/` n'existe plus ensuite.
 
-- **Code perdu, page fermée, connexion coupée** : relancez `cd /opt/stalmail && sudo ./install.sh setup-web` ; un nouveau code est affiché et l'assistant reprend à l'écran où il était. Seule exception : pendant l'installation elle-même, attendez qu'elle se termine.
-- **Inactivité** : l'assistant s'arrête seul après 2 h sans action (au plus 24 h après son lancement). Avant la fin de l'installation, relancez-le de la même façon ; une fois stalmail installé (écran des DNS), il se termine pour de bon et `./install.sh status` prend le relais.
+- **Code perdu, page fermée, connexion coupée** : relancez `cd /opt/stalmail && sudo ./install.sh setup-web` ; un nouveau code est affiché et l'assistant reprend à l'écran où il était. Seule exception : pendant l'installation elle-même, attendez qu'elle se termine. Si vous l'aviez lancé avec `--hostname` et que stalmail n'est pas encore installé, relancez plutôt la ligne de secours complète (avec `--hostname`) : sinon l'assistant repart sur l'IP.
+- **Inactivité** : avant la fin de l'installation, l'assistant s'arrête seul après 2 h sans action (au plus 24 h après son lancement) : relancez-le de la même façon. Une fois stalmail installé, il s'arrête pour de bon 2 h après l'arrivée sur l'écran des DNS, même si vous êtes encore dessus : `./install.sh status` et `./install.sh dns` prennent alors le relais.
 - **Pas de certificat pour l'IP** après 90 s (ports 80/443 filtrés par un pare-feu de l'hébergeur, Let's Encrypt injoignable) : tout est arrêté et la ligne de secours est affichée. Créez d'abord l'enregistrement A du nom du serveur, puis :
 
   ```bash
@@ -30,7 +30,7 @@ Ouvrez cette adresse dans votre navigateur (le certificat est un vrai certificat
 Prérequis propres à cette voie (en plus de ceux ci-dessous) :
 
 - ports **entrants** 80 et 443 (certificat et assistant), et 25 pour recevoir le courrier ;
-- accès **sortant** à `github.com` et `raw.githubusercontent.com` (dépôt et versions), `download.docker.com` (Docker), `acme-v02.api.letsencrypt.org` (certificats), au registre Docker Hub (`registry-1.docker.io`, images de base et de Stalwart) et à `registry.npmjs.org` (construction du webmail sur le serveur) ;
+- accès **sortant** à `github.com` et `raw.githubusercontent.com` (dépôt et versions), `download.docker.com` (Docker), `acme-v02.api.letsencrypt.org` (certificats), `api.ipify.org` (IP publique du serveur), au registre Docker Hub (`registry-1.docker.io`, images de base et de Stalwart) et à `registry.npmjs.org` (construction du webmail sur le serveur) ;
 - 2 Go d'espace disque libre au moins.
 
 `setup.sh` est lu sur la branche `main` sans signature (la confiance repose sur GitHub et HTTPS). Voie vérifiable : clonez le dépôt, vérifiez la signature de l'étiquette contre `release-signers` (obtenu par un autre canal que ce dépôt pour une vraie garantie) **et** le nom inscrit dans l'étiquette signée (une ancienne version signée republiée sous un autre nom passerait sinon), puis lancez le script de cette étiquette (`T` : dernière version, voir `git tag -l`) :
@@ -146,7 +146,7 @@ Performance (spec §8.3) : `tests/e2e-web.sh` charge 3 000 conversations dans le
 
 Publier une version : mettre la même version dans `VERSION` et `web/package.json`, dater sa section dans `CHANGELOG.md` (avec « Migration »), fusionner, puis `git tag vX.Y.Z && git push origin vX.Y.Z`. Le workflow `release` vérifie la version (tag = `VERSION` = `package.json`, section datée dans `CHANGELOG.md`, commit sur `main`) et publie l'image `ghcr.io/kkzakaria/stalmail-web` (`X.Y.Z`, `X.Y`, `latest`) ; tant que le dépôt est privé, l'image l'est aussi ; si le dépôt devient public, rendre aussi le paquet public (Packages → stalmail-web → Package settings), sa visibilité ne suit pas.
 
-Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright contre une vraie installation en localhost, plusieurs minutes) ; `bash tests/unit.sh`, `bash tests/stack.sh`, `bash tests/e2e-install.sh` pour `install.sh` et la pile. Playwright demande les dépendances système de Chromium : `cd web && sudo npx playwright install-deps chromium`.
+Tests : `cd web && npm test` (Vitest) ; `bash tests/e2e-web.sh` (Playwright contre une vraie installation en localhost, plusieurs minutes) ; `bash tests/unit.sh`, `bash tests/stack.sh`, `bash tests/e2e-install.sh` pour `install.sh` et la pile ; `bash tests/setup-unit.sh` pour `setup.sh`, `python3 -m unittest discover -s tests -p 'test_*.py'` (dont `tests/test_setup.py`) et `bash tests/e2e-setup.sh` pour l'assistant web. Playwright demande les dépendances système de Chromium : `cd web && sudo npx playwright install-deps chromium`.
 
 ## Récupération
 

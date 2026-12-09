@@ -1482,6 +1482,12 @@ t "wizard validate email hors domaine" eq "$(wv ADMIN_EMAIL=z@b.fr | jq -r .fiel
 t "wizard validate nom avec apostrophe accepté" eq "$(wv ADMIN_NAME="Zoé O'Brien" | jq -r .ok)" true
 t "wizard validate mot de passe relais avec apostrophe refusé" eq "$(wv RELAY_HOST=r.fr RELAY_PASS="a'b" | jq -r .field)" relay
 t "wizard validate port relais invalide" eq "$(wv RELAY_HOST=r.fr RELAY_PORT=x | jq -r .field)" relay
+for p in 0 65536 99999 123456; do
+  t "wizard validate port relais $p refusé" eq "$(wv RELAY_HOST=r.fr RELAY_PORT=$p | jq -r .field)" relay
+done
+for p in 1 587 65535; do
+  t "wizard validate port relais $p accepté" eq "$(wv RELAY_HOST=r.fr RELAY_PORT=$p | jq -r .ok)" true
+done
 t "wizard validate mot de passe absent accepté" eq "$(wv ADMIN_EMAIL_PASSWORD= | jq -r .ok)" true
 t "wizard validate mot de passe court refusé" eq "$(wv ADMIN_EMAIL_PASSWORD=court | jq -r .field)" password
 t "wizard validate mot de passe apostrophe refusé" eq "$(wv ADMIN_EMAIL_PASSWORD="abcdefghijkl'm" | jq -r .field)" password
@@ -1520,6 +1526,13 @@ t "STALMAIL_WIZARD=1 masque le mot de passe du résumé" bash -c '
   source ./install.sh; set +e
   MAIL_HOSTNAME=m.a.fr WEBMAIL_PORT=443 ADMIN_PORT=8443 USER_CREATED=1 ADMIN_EMAIL=z@a.fr ADMIN_EMAIL_PASSWORD=s3cretpass12
   [[ $(STALMAIL_WIZARD=1 print_summary 2>&1) != *"Mot de passe"* && $(print_summary 2>&1) == *"Mot de passe"* ]]'
+t "STALMAIL_WIZARD=1 masque le mot de passe de l'administrateur Stalwart" bash -c '
+  source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
+  BOOTSTRAP_RESPONSE=$d/r STALWART_RECOVERY_ADMIN=
+  env_set() { :; }; compose() { :; }; auth_status() { echo 200; }
+  fin() { echo "{\"methodResponses\":[[\"x\",{\"updated\":{\"singleton\":{\"username\":\"admin\",\"secret\":\"S3cr3t-adm\"}}}]]}" >"$d/r"; bootstrap_finalize 2>&1; }
+  w=$(STALMAIL_WIZARD=1 fin); n=$(fin)
+  [[ $w != *S3cr3t-adm* && $w == *"Administrateur Stalwart : admin"* && $n == *"S3cr3t-adm"* ]]'
 # dns_record_ok TYPE ATTENDU (valeurs lues sur stdin)
 dkim='v=DKIM1; k=rsa; p=AAAA'
 t "dns_record_ok TXT identique" bash -c 'source ./install.sh; set +e; dns_record_ok TXT "$1" <<<"$1"' _ "$dkim"
@@ -1649,6 +1662,12 @@ t "setup-web : STALMAIL_SETUP_IMAGE → pas de build" bash -c "$sw"'
 t "setup-web : state.json mais stalmail arrêté → phase ip" bash -c "$sw"'
   mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
   cmd_setup_web >/dev/null 2>&1 && grep -q "^docker run -d --name stalmail-setup-caddy" args'
+t "setup-web : ancien assistant en phase nom arrêté avant le choix de la phase (son arrêt relance stalmail-web)" bash -c "$sw"'
+  mkdir -p .setup proc/77; echo 77 > .setup/server.pid; printf "python3\0%s/setup/server.py\0" "$d" > proc/77/cmdline
+  echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  kill() { echo "kill $*" >> "$d/kills"; rm -rf "${d:?}/proc/$1"; touch "$d/web_running"; } # wizard detach
+  out=$(cmd_setup_web 2>&1) || { echo "$out"; exit 1; }
+  grep -q "^kill 77$" kills && ! grep -qE "^docker (run|build)" args && [[ $out == *"https://mail.a.fr/setup/"* ]]'
 t "setup-web phase name : surcharge compose, pas de Caddy temporaire" bash -c "$sw"'
   mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env; touch web_running
   out=$(cmd_setup_web 2>&1) || { echo "$out"; exit 1; }
@@ -1657,7 +1676,7 @@ t "setup-web phase name : surcharge compose, pas de Caddy temporaire" bash -c "$
   && [[ $out == *"https://mail.a.fr/setup/"* ]] && nocode && [[ $(cat env) == code=ABCDE-FGHJK ]]'
 t "setup-web : certificat non obtenu → tout arrêté, erreurs ACME, commande de secours, code 1" bash -c "$sw"'
   touch cert_fail; out=$(cmd_setup_web 2>&1); rc=$?
-  ((rc == 1)) && [[ $out == *"bash -s -- --hostname mail.votre-domaine.fr"* && $out == *"acme: timeout"* && $out != *"serving initial"* ]] \
+  ((rc == 1)) && [[ $out == *"| sudo bash -s -- --hostname mail.votre-domaine.fr"* && $out == *"acme: timeout"* && $out != *"serving initial"* ]] \
   && [[ $(grep -c "^curl .*/setup/" args) -ge 20 ]] \
   && l=$(grep -n "^docker logs stalmail-setup-caddy" args | cut -d: -f1) && r=$(grep -n "^docker rm -f stalmail-setup-caddy" args | tail -n 1 | cut -d: -f1) \
   && ((l < r)) && grep -q "^docker volume rm -f stalmail-setup-caddy-data" args && grep -q "^kill 4242" kills && nocode && [[ $out != *ABCDE-FGHJK* ]]'

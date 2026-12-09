@@ -149,6 +149,13 @@ relay_ok() { [[ $(envv RELAY_PASS) == "$RELAY_PASS" ]]; }
 t "relais : RELAY_PASS dans .env" relay_ok
 ADM=$(envv STALWART_ADMIN)
 mapfile -t TOKENS < <(awk '$6 == "__Host-stalmail-setup" { print $7 }' "$L"/jar-*)
+# Motifs par un fichier : aucun secret dans les arguments de grep.
+printf '%s\n' "$PW" "$ADM" "${ADM#*:}" "$RELAY_PASS" "$OLD" "$CODE" "${TOKENS[@]}" >"$L/secrets"
+t "aucune ligne de secret vide" bash -c '! grep -qx "" "$1" && (($(wc -l <"$1") >= 8))' _ "$L/secrets"
+# Avant /finish : state.json (journal d'install.sh) existe encore. Code 1 exigé : 0 = secret trouvé, 2 = grep en
+# erreur (ne doit pas passer pour « rien trouvé »).
+t "avant /finish : state.json présent" test -s .setup/state.json
+t "avant /finish : aucun secret dans .setup/" bash -c 'grep -rqF -f "$1" .setup; (($? == 1))' _ "$L/secrets"
 t "/finish → 204" test "$(req POST localhost /finish)" = 204
 t "/finish : assistant arrêté" server_gone
 t "/finish : aucun processus server.py" bash -c '! pgrep -f "$1/setup/server.py" >/dev/null' _ "$W"
@@ -159,11 +166,7 @@ t "/finish : surcharge retirée (.setup/active)" test ! -e .setup/active
 t "/setup/ → 404" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/setup/)" = 404
 t "/setup/api/state → 404" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/setup/api/state)" = 404
 t "webmail toujours servi" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/)" = 200
-# Motifs par un fichier : aucun secret dans les arguments de grep.
-printf '%s\n' "$PW" "$ADM" "${ADM#*:}" "$RELAY_PASS" "$OLD" "$CODE" "${TOKENS[@]}" >"$L/secrets"
-t "aucune ligne de secret vide" bash -c '! grep -qx "" "$1" && (($(wc -l <"$1") >= 8))' _ "$L/secrets"
-# Code 1 exigé : 0 = secret trouvé, 2 = grep en erreur (ne doit pas passer pour « rien trouvé »).
-t "aucun secret dans .setup/" bash -c 'grep -rqF -f "$1" .setup; (($? == 1))' _ "$L/secrets"
+t "après /finish : aucun secret dans .setup/" bash -c 'grep -rqF -f "$1" .setup; (($? == 1))' _ "$L/secrets"
 run "$L/out-again.txt" ./install.sh setup-web
 t "setup-web après la fin : « déjà installé »" grep -q "déjà installé" "$L/out-again.txt"
 t "status sans erreur" run "$L/out-status.txt" ./install.sh status

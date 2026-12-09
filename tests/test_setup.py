@@ -712,8 +712,10 @@ class ServerTest(unittest.TestCase):
         self.to_dns()
         self.req("POST", "/done")
         with mock.patch.dict(os.environ, {"FAKE_DETACH_WAIT": "1"}):
-            st, _, _ = self.req("POST", "/finish")
+            st, _, r = self.req("POST", "/finish")
             self.assertEqual(st, 204)
+            self.assertEqual(r.getheader("Set-Cookie"),
+                             f"{server.COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
             open(os.path.join(self.fake, "go"), "w").close()
             self.th.join(5)
         self.assertFalse(self.th.is_alive())
