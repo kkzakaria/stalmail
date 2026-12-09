@@ -2302,6 +2302,8 @@ cmd_setup_web() {
   if [[ -e $s/done || (-e $ENV_FILE && ! -e $s/state.json) ]]; then
     port=$(env_get WEBMAIL_PORT)
     info "stalmail est déjà installé sur ce serveur : $(webmail_origin "$(env_get MAIL_HOSTNAME)" "${port:-443}")/"
+    # Assistant terminé sans nettoyage complet (tué, durée de vie dépassée) : le certificat de l'IP ne servira plus.
+    docker inspect "$SETUP_CADDY" >/dev/null 2>&1 || docker volume rm -f "$SETUP_VOLUME" >/dev/null 2>&1 || true
     return 0
   fi
   check_deps

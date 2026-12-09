@@ -3,7 +3,8 @@
 # dépôt : tout le parcours par l'API (curl -k, cookie), la bascule de l'IP vers le nom, la reprise après arrêt, la fin.
 # Détruit le projet compose « stalmail-e2e-setup ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
 # Conteneur stalmail-setup-caddy et volume stalmail-setup-caddy-data : noms fixes, le test refuse de partir s'ils
-# existent déjà (assistant réel en cours sur la machine). Construit puis supprime l'image locale stalmail-e2e-setup:test.
+# existent déjà (assistant réel en cours sur la machine). Construit puis supprime les images locales stalmail-e2e-setup:test
+# et stalmail-web:89.0.0.
 # shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,6 +12,8 @@ TMPDIR=$(mktemp -d); export TMPDIR
 W=$(mktemp -d)
 L=$(mktemp -d) # sorties et cookies, hors de la copie : le contrôle des fuites porte sur .setup/
 IMG=stalmail-e2e-setup:test
+# Version fictive dans la copie : `wizard build` étiquette stalmail-web:<VERSION>, étiquette commune à toute la machine.
+FAKE_VERSION=89.0.0
 export COMPOSE_PROJECT_NAME=stalmail-e2e-setup
 # Fausse commande crontab : les tests ne doivent jamais toucher la crontab réelle de l'utilisateur.
 CRON_DIR=$(mktemp -d)
@@ -29,7 +32,7 @@ cleanup() {
   docker rm -f stalmail-setup-caddy >/dev/null 2>&1 || true
   (cd "$W" && docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans >/dev/null 2>&1) || true
   docker volume rm -f stalmail-setup-caddy-data >/dev/null 2>&1 || true
-  docker rmi "$IMG" >/dev/null 2>&1 || true
+  docker rmi "$IMG" "stalmail-web:$FAKE_VERSION" >/dev/null 2>&1 || true
   rm -rf "$W" "$L" "$TMPDIR" "$CRON_DIR"
 }
 trap cleanup EXIT
@@ -37,6 +40,7 @@ trap cleanup EXIT
 cp -a "$ROOT/." "$W/"
 cd "$W"
 rm -rf .env .bootstrap-response.json backups .setup
+echo "$FAKE_VERSION" >VERSION
 docker compose -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1 || true
 
 PASS=0 FAIL=0
@@ -158,7 +162,8 @@ t "webmail toujours servi" test "$(curl -sk -o /dev/null -w '%{http_code}' https
 # Motifs par un fichier : aucun secret dans les arguments de grep.
 printf '%s\n' "$PW" "$ADM" "${ADM#*:}" "$RELAY_PASS" "$OLD" "$CODE" "${TOKENS[@]}" >"$L/secrets"
 t "aucune ligne de secret vide" bash -c '! grep -qx "" "$1" && (($(wc -l <"$1") >= 8))' _ "$L/secrets"
-t "aucun secret dans .setup/" bash -c '! grep -rqF -f "$1" .setup' _ "$L/secrets"
+# Code 1 exigé : 0 = secret trouvé, 2 = grep en erreur (ne doit pas passer pour « rien trouvé »).
+t "aucun secret dans .setup/" bash -c 'grep -rqF -f "$1" .setup; (($? == 1))' _ "$L/secrets"
 run "$L/out-again.txt" ./install.sh setup-web
 t "setup-web après la fin : « déjà installé »" grep -q "déjà installé" "$L/out-again.txt"
 t "status sans erreur" run "$L/out-status.txt" ./install.sh status

@@ -1589,6 +1589,7 @@ sw='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
 #!/bin/bash
 echo "docker $*" >> "$D/args"
 [[ $1 == run ]] && echo "site=$SETUP_SITE tls=$SETUP_TLS" > "$D/runenv"
+[[ $1 == inspect && ! -e $D/caddy_here ]] && exit 1
 [[ -e $D/up_fail && " $* " == *" --wait "* ]] && exit 1
 [[ $1 == logs ]] && { echo "{\"level\":\"error\",\"msg\":\"challenge failed\",\"error\":\"acme: timeout\"}"; echo "serving initial configuration"; }
 [[ " $* " == *" ps -q stalmail-web "* && -e $D/web_running ]] && echo abc123
@@ -1622,12 +1623,16 @@ EOF
   chmod +x bin/*; PATH=$d/bin:$PATH
   kill() { echo "kill $*" >> "$d/kills"; rm -rf "${d:?}/proc/$1"; }
   nocode() { ! grep -q ABCDE-FGHJK "$d/args"; }'
-t "setup-web : déjà installé (.setup/done) → message, code 0, sans docker" bash -c "$sw"'
+t "setup-web : déjà installé (.setup/done) → message, code 0, rien lancé, volume du certificat retiré" bash -c "$sw"'
   mkdir .setup; touch .setup/done; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
-  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé sur ce serveur : https://mail.a.fr/"* ]] && ! grep -q "^docker" "$d/args" 2>/dev/null'
+  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé sur ce serveur : https://mail.a.fr/"* ]] \
+  && ! grep -qE "^(docker (run|build|rm)|setsid)" "$d/args" && grep -qx "docker volume rm -f stalmail-setup-caddy-data" "$d/args"'
 t "setup-web : .env sans state.json → déjà installé" bash -c "$sw"'
   echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
-  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé"* ]] && [[ ! -e $d/args ]]'
+  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé"* ]] && ! grep -qE "^(docker (run|build|rm)|setsid)" "$d/args"'
+t "setup-web : déjà installé, Caddy temporaire présent → volume gardé" bash -c "$sw"'
+  mkdir .setup; touch .setup/done caddy_here; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé"* ]] && ! grep -q "volume rm" "$d/args"'
 t "setup-web phase ip : build, puis Caddy temporaire (ports publiés, socket en :ro, admin off)" bash -c "$sw"'
   out=$(cmd_setup_web 2>&1) || { echo "$out"; exit 1; }
   b=$(grep -n "^docker build -t stalmail-web:1.4.0 $d\$" args | cut -d: -f1); r=$(grep -n "^docker run -d --name stalmail-setup-caddy " args | cut -d: -f1)
