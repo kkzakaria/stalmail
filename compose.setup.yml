@@ -1,0 +1,10 @@
+# Surcharge utilisée seulement pendant l'assistant d'installation web (install.sh l'ajoute quand .setup/active existe) :
+# ouvre /setup/ dans stalmail-web (SETUP_WIZARD, voir le Caddyfile) et lui donne le socket de l'assistant.
+services:
+  stalmail-web:
+    environment:
+      SETUP_WIZARD: "on"
+    volumes:
+      # Seul le dossier du socket, en lecture seule : .setup contient le jeton et les réponses.
+      # Connexion à un socket sur un montage :ro vérifiée (tests/stack.sh). SETUP_RUN_DIR : variante pour ce test.
+      - ${SETUP_RUN_DIR:-./.setup/run}:/run/stalmail-setup:ro

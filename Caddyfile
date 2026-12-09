@@ -35,6 +35,30 @@
 	}
 }
 
+# Assistant d'installation web (spec 2026-12-09) : /setup/ n'existe que pendant l'assistant. compose.setup.yml met
+# SETUP_WIZARD=on et monte le socket de l'assistant ; sinon /setup/ répond 404.
+(setup-on) {
+	handle /setup/api/* {
+		header X-Content-Type-Options "nosniff"
+		reverse_proxy unix//run/stalmail-setup/setup.sock
+	}
+	handle /setup/* {
+		root * /srv-setup
+		uri strip_prefix /setup
+		import security-headers
+		header Cross-Origin-Opener-Policy "same-origin"
+		header Cache-Control "no-store"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+(setup-off) {
+	handle /setup/* {
+		respond 404
+	}
+}
+
 http://{$MAIL_HOSTNAME} {
 	header -Server
 	# Caddy résout ses propres challenges avant ce bloc ; les autres (Stalwart) sont relayés.
@@ -49,6 +73,8 @@ http://{$MAIL_HOSTNAME} {
 https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 	import tls-{$TLS_MODE}
 	header -Server
+
+	import setup-{$SETUP_WIZARD:off}
 
 	@stalwart path /.well-known/jmap /.well-known/oauth-* /jmap/* /auth/* /api/*
 	handle @stalwart {

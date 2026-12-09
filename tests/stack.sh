@@ -20,7 +20,8 @@ ACME_DIRECTORY='https://acme-staging-v02.api.letsencrypt.org/directory'
 STALWART_RECOVERY_ADMIN='admin:stack-test'
 ENV
 dc() { docker compose -p "$P" --env-file "$ENVF" "$@"; }
-cleanup() { dc down -v --remove-orphans >/dev/null 2>&1 || true; rm -f "$ENVF"; }
+SETUPD=$(mktemp -d)
+cleanup() { dc down -v --remove-orphans >/dev/null 2>&1 || true; kill "${SRV:-}" 2>/dev/null || true; rm -rf "$ENVF" "$SETUPD"; }
 trap cleanup EXIT
 
 PASS=0 FAIL=0
@@ -80,5 +81,38 @@ t "sans STALMAIL_BIND : ports publics sur 0.0.0.0" \
 t "service stalwart-migrate absent sans profil" \
   bash -c '! docker compose -p '"$P"' --env-file "$1" config --services | grep -qx stalwart-migrate && docker compose -p '"$P"' --env-file "$1" --profile migrate config --services | grep -qx stalwart-migrate' _ "$ENVF"
 t "stalwart-migrate : aucun conteneur après compose up" bash -c '[[ -z $(docker ps -aq --filter label=com.docker.compose.project='"$P"' --filter label=com.docker.compose.service=stalwart-migrate) ]]'
+
+# Assistant web : /setup/ absent hors assistant ; avec compose.setup.yml, page et API relayées vers le socket.
+t "/setup/ en 404 sans l'assistant" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/setup/)" = 404
+t "/setup/api/ en 404 sans l'assistant" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/setup/api/state)" = 404
+mkdir -p "$SETUPD/run" "$SETUPD/srv"
+echo '<!doctype html><title>assistant factice</title>' >"$SETUPD/srv/index.html"
+cat >"$SETUPD/override.yml" <<YML
+services:
+  stalmail-web:
+    volumes:
+      - $SETUPD/srv:/srv-setup:ro
+YML
+python3 -c '
+import http.server, os, socketserver, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        b = b"{\"ping\":1}"
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def address_string(self): return "unix"
+    def log_message(self, *a): pass
+class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): pass
+S(sys.argv[1], H).serve_forever()' "$SETUPD/run/setup.sock" &
+SRV=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -S $SETUPD/run/setup.sock ]] && break; sleep 0.3; done
+chmod 777 "$SETUPD/run/setup.sock"
+SETUP_RUN_DIR=$SETUPD/run dc -f docker-compose.yml -f compose.setup.yml -f "$SETUPD/override.yml" up -d --no-deps --wait stalmail-web >/dev/null
+t "assistant : /setup/api/state relayé vers le socket (montage :ro)" \
+  test "$(curl -sk https://localhost:8444/setup/api/state)" = '{"ping":1}'
+t "assistant : API en nosniff" bash -c 'grep -qi "^x-content-type-options: nosniff" <<<"$1"' _ "$(hdr https://localhost:8444/setup/api/state)"
+t "assistant : /setup/ sert la page" bash -c 'curl -sk https://localhost:8444/setup/ | grep -q "assistant factice"'
+t "assistant : /setup/ avec la CSP du webmail, no-store et COOP" \
+  bash -c 'grep -qi "^content-security-policy: default-src .self.; script-src .self.;" <<<"$1" && grep -qi "^cache-control: no-store" <<<"$1" && grep -qi "^cross-origin-opener-policy: same-origin" <<<"$1"' _ "$(hdr https://localhost:8444/setup/)"
+t "assistant : le webmail reste servi" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/)" = 200
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

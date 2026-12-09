@@ -210,7 +210,22 @@ ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PAS
   STALWART_ADMIN STALWART_RECOVERY_ADMIN MTA_STS AUTOCONFIG)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
 
-compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" --env-file "$ENV_FILE" "$@"; }
+# L'assistant web tourne-t-il encore ? server.pid désigne un processus dont la ligne de commande contient setup/server.py.
+setup_alive() {
+  local pid
+  pid=$(cat "$STALMAIL_DIR/.setup/server.pid" 2>/dev/null) || return 1
+  [[ $pid =~ ^[0-9]+$ ]] && tr '\0' ' ' <"${STALMAIL_PROC:-/proc}/$pid/cmdline" 2>/dev/null | grep -q 'setup/server\.py'
+}
+
+# .setup/active : l'assistant est en cours, la surcharge ouvre /setup/ dans stalmail-web. S'il est mort sans nettoyer,
+# la marque est supprimée : sinon la surcharge resterait active et /setup/ ouvert à vie.
+compose() {
+  local -a files=()
+  if [[ -e $STALMAIL_DIR/.setup/active ]]; then
+    if setup_alive; then files=(-f "$STALMAIL_DIR/docker-compose.yml" -f "$STALMAIL_DIR/compose.setup.yml"); else rm -f "$STALMAIL_DIR/.setup/active"; fi
+  fi
+  env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" "${files[@]}" -p "$PROJECT" --env-file "$ENV_FILE" "$@"
+}
 
 load_env() {
   local k
@@ -697,14 +712,19 @@ provision_relay() {
   info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
 }
 
+# Lignes de la zone de MAIL_DOMAIN que l'utilisateur publie (filtrées ; MTA-STS et autoconfiguration retirés hors port 443).
+dns_zone_lines() {
+  jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
+    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone \
+    | if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then cat; else grep -vE '^(_?mta-sts|autoconfig|autodiscover)\.'; fi
+}
+
 print_dns() {
   local ip=127.0.0.1
   [[ $MAIL_HOSTNAME == localhost ]] || ip=${PUBLIC_IP:-$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)}
   info ""
   info "Enregistrements DNS à créer chez votre fournisseur de domaine :"
-  jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
-    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone \
-    | if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then cat; else grep -vE '^(_?mta-sts|autoconfig|autodiscover)\.'; fi
+  dns_zone_lines
   printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
   [[ ${WEBMAIL_PORT:-443} != 443 ]] || info "MTA-STS et autoconfiguration (mta-sts, autoconfig, autodiscover) s'activent une fois ces noms publiés : relancez alors ./install.sh."
   info "Ou laissez Stalwart les publier chez votre fournisseur (sauf A et MX) : voir « DNS automatique » dans le README, puis ./install.sh dns."
@@ -2056,11 +2076,72 @@ wizard_check() {
     '{ip: $ip, a: $a, ptr: $ptr, port25: $p25, disk_free_kb: $d}'
 }
 
+# dns_record_ok TYPE ATTENDU : valeurs DNS lues sur stdin (une par ligne) ; 0 si l'enregistrement attendu y figure.
+dns_record_ok() {
+  local type=$1 exp=$2 v
+  local -a vals
+  mapfile -t vals
+  case $type in
+    TXT) for v in "${vals[@]}"; do [[ ${v//\" \"/} == "$exp" ]] && return 0; done ;;
+    MX) exp=${exp##* } exp=${exp%.}
+      for v in "${vals[@]}"; do v=${v##* } v=${v%.}; [[ ${v,,} == "${exp,,}" ]] && return 0; done ;;
+    CNAME) exp=${exp%.}
+      points_here "${PUBLIC_IP:-}" "${MAIL_HOSTNAME:-}" <<<"$(printf '%s\n' "${vals[@]}")" && return 0
+      for v in "${vals[@]}"; do v=${v%.}; [[ ${v,,} == "${exp,,}" ]] && return 0; done ;;
+    A) for v in "${vals[@]}"; do [[ $v == "$exp" ]] && return 0; done ;;
+  esac
+  return 1
+}
+
+# Zone attendue + ligne A du nom d'hôte, comparées au DNS qui fait autorité : un JSON {records, readable}.
+wizard_dns() {
+  local zone ip auth line name type val readable=1 vals ok recs='[]'
+  zone=$(dns_zone_lines) || die "zone DNS illisible"
+  ip=${PUBLIC_IP:-$(public_ip)}
+  zone+=$'\n'$(printf '%s. A %s' "$MAIL_HOSTNAME" "$ip")
+  alpine_ready && auth=$(dns_authority) || readable=0
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    read -r name type val <<<"$line"
+    [[ $type != TXT ]] || val=${val#\"} val=${val%\"}
+    ok=false
+    if ((readable)); then
+      if vals=$(dns_lookup "$auth" "$type" "${name%.}"); then
+        [[ $type == CNAME ]] && vals+=$'\n'$(dns_lookup "$auth" A "${name%.}" || true)
+        if dns_record_ok "$type" "$val" <<<"$vals"; then ok=true; fi
+      else
+        readable=0
+      fi
+    fi
+    recs=$(jq -c --arg n "${name%.}" --arg t "$type" --arg v "$val" --argjson o "$ok" '. + [{name: $n, type: $t, value: $v, ok: $o}]' <<<"$recs")
+  done <<<"$zone"
+  # Lecture impossible en cours de route : aucun « ok » ne doit survivre.
+  jq -c --argjson r "$readable" '{records: (if $r == 1 then . else map(.ok = false) end), readable: ($r == 1)}' <<<"$recs"
+}
+
+# Construction de l'image du webmail avec les réponses de l'assistant (environnement, comme « install »).
+wizard_build() {
+  configure_env
+  load_env
+  compose build stalmail-web
+}
+
+# Fin de l'assistant : retire la surcharge (plus de /setup/) et la clé du certificat de l'IP.
+wizard_detach() {
+  rm -f "$STALMAIL_DIR/.setup/active"
+  docker volume rm -f stalmail-setup-caddy-data >/dev/null 2>&1 || true
+  compose up -d --no-deps --wait stalmail-web
+}
+
 cmd_wizard() {
   case ${1:-} in
     validate) wizard_validate ;;
     check) wizard_check ;;
-    *) die "usage : $0 wizard <validate|check>" ;;
+    dns) load_env; wizard_dns ;;
+    build) wizard_build ;;
+    services) load_env; services_sync ;;
+    detach) load_env; wizard_detach ;;
+    *) die "usage : $0 wizard <validate|check|dns|build|services|detach>" ;;
   esac
 }
 

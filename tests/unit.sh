@@ -1520,5 +1520,50 @@ t "STALMAIL_WIZARD=1 masque le mot de passe du résumé" bash -c '
   source ./install.sh; set +e
   MAIL_HOSTNAME=m.a.fr WEBMAIL_PORT=443 ADMIN_PORT=8443 USER_CREATED=1 ADMIN_EMAIL=z@a.fr ADMIN_EMAIL_PASSWORD=s3cretpass12
   [[ $(STALMAIL_WIZARD=1 print_summary 2>&1) != *"Mot de passe"* && $(print_summary 2>&1) == *"Mot de passe"* ]]'
+# dns_record_ok TYPE ATTENDU (valeurs lues sur stdin)
+dkim='v=DKIM1; k=rsa; p=AAAA'
+t "dns_record_ok TXT identique" bash -c 'source ./install.sh; set +e; dns_record_ok TXT "$1" <<<"$1"' _ "$dkim"
+t "dns_record_ok TXT recolle les morceaux" bash -c 'source ./install.sh; set +e; dns_record_ok TXT "$1" <<<"v=DKIM1; k=rsa; p=\" \"AAAA"' _ "$dkim"
+t "dns_record_ok TXT différent refusé" bash -c 'source ./install.sh; set +e; ! dns_record_ok TXT "$1" <<<"v=DKIM1; k=rsa; p=BBBB"' _ "$dkim"
+t "dns_record_ok TXT absent refusé" bash -c 'source ./install.sh; set +e; ! dns_record_ok TXT "$1" </dev/null' _ "$dkim"
+t "dns_record_ok MX avec point final" bash -c 'source ./install.sh; set +e; dns_record_ok MX "10 mail.a.fr" <<<"10 mail.a.fr."'
+t "dns_record_ok MX sans point, casse ignorée" bash -c 'source ./install.sh; set +e; dns_record_ok MX "10 mail.a.fr." <<<"10 MAIL.a.fr"'
+t "dns_record_ok MX autre hôte refusé" bash -c 'source ./install.sh; set +e; ! dns_record_ok MX "10 mail.a.fr" <<<"10 autre.a.fr."'
+t "dns_record_ok CNAME cible égale" bash -c 'source ./install.sh; set +e; dns_record_ok CNAME "mail.a.fr." <<<"mail.a.fr"'
+t "dns_record_ok CNAME : A vers ce serveur" bash -c 'source ./install.sh; set +e; MAIL_HOSTNAME=mail.a.fr PUBLIC_IP=1.2.3.4 dns_record_ok CNAME "mail.a.fr." <<<"1.2.3.4"'
+t "dns_record_ok CNAME autre cible refusé" bash -c 'source ./install.sh; set +e; export MAIL_HOSTNAME=mail.a.fr PUBLIC_IP=1.2.3.4; ! dns_record_ok CNAME "mail.a.fr." <<<"x.b.fr."'
+t "dns_record_ok A égal" bash -c 'source ./install.sh; set +e; dns_record_ok A 1.2.3.4 <<<"1.2.3.4"'
+t "dns_record_ok A différent refusé" bash -c 'source ./install.sh; set +e; ! dns_record_ok A 1.2.3.4 <<<"5.6.7.8"'
+
+# wizard dns : JSON (zone et résolution factices)
+wdns='source ./install.sh; set +e; MAIL_DOMAIN=a.fr MAIL_HOSTNAME=mail.a.fr PUBLIC_IP=1.2.3.4 WEBMAIL_PORT=443
+  load_env() { :; }; alpine_ready() { return 0; }
+  dns_zone_lines() { printf "%s\n" "a.fr. MX   10 mail.a.fr." "sel._domainkey.a.fr. TXT  \"v=DKIM1; p=AA\"" "mta-sts.a.fr. CNAME mail.a.fr."; }'
+t "wizard dns : ok / pas ok selon le DNS" bash -c "$wdns"'
+  dns_authority() { echo 9.9.9.9; }
+  dns_lookup() { case "$2 $3" in "MX a.fr") echo "10 mail.a.fr.";; "TXT sel._domainkey.a.fr") echo "v=DKIM1; p=ZZ";; "A mail.a.fr") echo 1.2.3.4;; esac; }
+  out=$(cmd_wizard dns)
+  [[ $(jq -c "[.records[]|[.type,.ok]]" <<<"$out") == "[[\"MX\",true],[\"TXT\",false],[\"CNAME\",false],[\"A\",true]]" ]] \
+  && [[ $(jq -r ".readable, .records[1].name, .records[1].value" <<<"$out" | tr "\n" " ") == "true sel._domainkey.a.fr v=DKIM1; p=AA " ]]'
+t "wizard dns : autorité illisible" bash -c "$wdns"'
+  dns_authority() { return 1; }
+  out=$(cmd_wizard dns)
+  [[ $(jq -c "[.readable, ([.records[].ok]|any), (.records|length)]" <<<"$out") == "[false,false,4]" ]]'
+
+# compose : surcharge seulement si l'assistant tourne (.setup/active et server.pid vivant)
+cws='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
+  mkdir -p "$d/bin" "$d/.setup" "$d/proc/42"; STALMAIL_DIR=$d STALMAIL_PROC=$d/proc ENV_FILE=/dev/null
+  printf "#!/bin/sh\necho \"\$@\" >> %s/args\n" "$d" > "$d/bin/docker"; chmod +x "$d/bin/docker"; PATH=$d/bin:$PATH'
+t "compose sans .setup/active : sans surcharge" bash -c "$cws"'
+  compose ps; ! grep -q compose.setup.yml "$d/args"'
+t "compose avec .setup/active et assistant vivant : surcharge" bash -c "$cws"'
+  touch "$d/.setup/active"; echo 42 > "$d/.setup/server.pid"; printf "python3\0/x/setup/server.py\0" > "$d/proc/42/cmdline"
+  compose ps; grep -q -- "-f $d/docker-compose.yml -f $d/compose.setup.yml" "$d/args" && [[ -e $d/.setup/active ]]'
+t "compose : pid mort ou autre processus → .setup/active supprimé, sans surcharge" bash -c "$cws"'
+  touch "$d/.setup/active"; echo 42 > "$d/.setup/server.pid"; printf "bash\0" > "$d/proc/42/cmdline"
+  compose ps; ! grep -q compose.setup.yml "$d/args" && [[ ! -e $d/.setup/active ]]'
+t "compose : active sans server.pid → supprimé" bash -c "$cws"'
+  touch "$d/.setup/active"; compose ps; ! grep -q compose.setup.yml "$d/args" && [[ ! -e $d/.setup/active ]]'
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

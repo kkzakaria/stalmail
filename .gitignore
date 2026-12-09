@@ -11,3 +11,5 @@ spikes/acme/ca-bundle.crt
 .bans-state
 .bans-state.*
 .bans.lock
+.setup/
+web/dist-setup/
