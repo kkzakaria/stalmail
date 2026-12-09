@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests des fonctions pures d'install.sh. Usage : bash tests/unit.sh
-# shellcheck disable=SC2329  # fausses commandes (curl, docker…) appelées indirectement par la fonction testée
+# shellcheck disable=SC2329,SC2016  # fausses commandes (curl, docker…) appelées indirectement par la fonction testée
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091  # source=../install.sh : source suivi sans -x
@@ -1463,5 +1463,52 @@ t "compose : variable du shell ignorée" bash -c '
     && [[ $(grep -c STALWART_UPDATE_ROLE_PERMISSIONS docker-compose.yml) == 1 ]] \
     && ! grep -v "^ *#" install.sh | grep -q STALWART_UPDATE_ROLE_PERMISSIONS \
     && STALMAIL_ROLE_PERMS=true bash -c "source ./install.sh; [[ -z \${STALMAIL_ROLE_PERMS:-} ]]"'
+# validate_hostname, pick_public_ip, wizard validate|check
+t "hostname valide" validate_hostname mail.exemple.fr
+t "hostname localhost" validate_hostname localhost
+t "hostname un seul label refusé" eq "$(validate_hostname mail >/dev/null; echo $?)" 1
+t "hostname avec apostrophe refusé" eq "$(validate_hostname "mail.a'b.fr" >/dev/null; echo $?)" 1
+t "hostname avec espace refusé" eq "$(validate_hostname "mail .a.fr" >/dev/null; echo $?)" 1
+t "hostname label > 63 refusé" eq "$(validate_hostname "$(printf 'a%.0s' {1..64}).fr" >/dev/null; echo $?)" 1
+t "pick_public_ip privée -> distante" eq "$(pick_public_ip 192.168.1.5 9.9.9.9)" 9.9.9.9
+t "pick_public_ip CGNAT -> distante" eq "$(pick_public_ip 100.64.0.1 9.9.9.9)" 9.9.9.9
+t "pick_public_ip 172.16/12 -> distante" eq "$(pick_public_ip 172.20.0.1 9.9.9.9)" 9.9.9.9
+t "pick_public_ip vide -> distante" eq "$(pick_public_ip '' 9.9.9.9)" 9.9.9.9
+t "pick_public_ip publique -> locale" eq "$(pick_public_ip 1.2.3.4 9.9.9.9)" 1.2.3.4
+t "pick_public_ip 172.32 est publique" eq "$(pick_public_ip 172.32.0.1 9.9.9.9)" 172.32.0.1
+wv() { MAIL_DOMAIN=a.fr MAIL_HOSTNAME=mail.a.fr ADMIN_EMAIL=z@a.fr env "$@" bash ./install.sh wizard validate; }
+t "wizard validate ok" eq "$(wv)" '{"ok":true}'
+t "wizard validate email hors domaine" eq "$(wv ADMIN_EMAIL=z@b.fr | jq -r .field)" email
+t "wizard validate nom avec apostrophe accepté" eq "$(wv ADMIN_NAME="Zoé O'Brien" | jq -r .ok)" true
+t "wizard validate mot de passe relais avec apostrophe refusé" eq "$(wv RELAY_HOST=r.fr RELAY_PASS="a'b" | jq -r .field)" relay
+t "wizard validate port relais invalide" eq "$(wv RELAY_HOST=r.fr RELAY_PORT=x | jq -r .field)" relay
+t "wizard validate mot de passe absent accepté" eq "$(wv ADMIN_EMAIL_PASSWORD= | jq -r .ok)" true
+t "wizard validate mot de passe court refusé" eq "$(wv ADMIN_EMAIL_PASSWORD=court | jq -r .field)" password
+t "wizard validate mot de passe apostrophe refusé" eq "$(wv ADMIN_EMAIL_PASSWORD="abcdefghijkl'm" | jq -r .field)" password
+t "wizard validate mot de passe > 128 refusé" eq "$(wv ADMIN_EMAIL_PASSWORD="$(printf 'a%.0s' {1..129})" | jq -r .field)" password
+t "wizard validate mot de passe 12 car. accepté" eq "$(wv ADMIN_EMAIL_PASSWORD=abcdefghijkl | jq -r .ok)" true
+t "wizard validate nom > 100 refusé" eq "$(wv ADMIN_NAME="$(printf 'a%.0s' {1..101})" | jq -r .field)" name
+t "wizard validate relais > 255 refusé" eq "$(wv RELAY_HOST=r.fr RELAY_USER="$(printf 'a%.0s' {1..256})" | jq -r .field)" relay
+t "wizard validate domaine invalide" eq "$(wv MAIL_DOMAIN=a | jq -r .field)" domain
+t "wizard validate hostname invalide" eq "$(wv MAIL_HOSTNAME=mail | jq -r .field)" hostname
+t "wizard validate relais hôte invalide" eq "$(wv RELAY_HOST=r | jq -r .field)" relay
+t "wizard validate premier champ fautif gagne" eq "$(wv MAIL_DOMAIN=a MAIL_HOSTNAME=m | jq -r .field)" domain
+for f in MAIL_DOMAIN:domain MAIL_HOSTNAME:hostname ADMIN_EMAIL:email ADMIN_NAME:name RELAY_HOST:relay RELAY_USER:relay RELAY_PASS:relay ADMIN_EMAIL_PASSWORD:password; do
+  t "wizard validate saut de ligne dans ${f%%:*}" eq "$(wv RELAY_HOST=r.fr "${f%%:*}=x"$'\n'"y" | jq -r .field)" "${f##*:}"
+done
+t "wizard check JSON" bash -c '
+  source ./install.sh; set +e
+  public_ip() { echo 1.2.3.4; }; resolve_a() { echo 1.2.3.4; }; resolve_ptr() { echo mail.a.fr; }
+  probe_port25() { echo closed; }; df() { printf "Avail\n5000000\n"; }; ip() { echo "1.1.1.1 via 10.0.0.1 src 10.0.0.2"; }
+  [[ $(MAIL_HOSTNAME=mail.a.fr cmd_wizard check) == "{\"ip\":\"1.2.3.4\",\"a\":\"1.2.3.4\",\"ptr\":\"mail.a.fr\",\"port25\":\"closed\",\"disk_free_kb\":5000000}" ]]'
+t "wizard check PUBLIC_IP prioritaire" bash -c '
+  source ./install.sh; set +e
+  public_ip() { echo 1.2.3.4; }; resolve_a() { echo ""; }; resolve_ptr() { :; }; probe_port25() { echo ok; }
+  df() { printf "Avail\n1\n"; }; ip() { echo "1.1.1.1 src 8.8.8.8"; }
+  [[ $(PUBLIC_IP=5.6.7.8 MAIL_HOSTNAME=mail.a.fr cmd_wizard check | jq -r .ip) == 5.6.7.8 ]]'
+t "STALMAIL_WIZARD=1 masque le mot de passe du résumé" bash -c '
+  source ./install.sh; set +e
+  MAIL_HOSTNAME=m.a.fr WEBMAIL_PORT=443 ADMIN_PORT=8443 USER_CREATED=1 ADMIN_EMAIL=z@a.fr ADMIN_EMAIL_PASSWORD=s3cretpass12
+  [[ $(STALMAIL_WIZARD=1 print_summary 2>&1) != *"Mot de passe"* && $(print_summary 2>&1) == *"Mot de passe"* ]]'
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

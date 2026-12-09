@@ -36,6 +36,17 @@ validate_admin_email() {
   fi
 }
 
+# Nom d'hôte DNS : « localhost » ou au moins 2 labels LDH ; message sur stdout et code 1 sinon.
+validate_hostname() {
+  local h=${1,,} l
+  [[ $h == localhost ]] && return 0
+  if ((${#h} > 253)) || [[ $h != *.* ]]; then echo "nom d'hôte invalide : $1"; return 1; fi
+  local IFS=.
+  for l in $h; do
+    [[ $l =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || { echo "nom d'hôte invalide : $1"; return 1; }
+  done
+}
+
 webmail_origin() {
   if [[ $2 == 443 ]]; then printf 'https://%s\n' "$1"; else printf 'https://%s:%s\n' "$1" "$2"; fi
 }
@@ -708,7 +719,8 @@ print_summary() {
   info "Administration Stalwart : https://$MAIL_HOSTNAME:$ADMIN_PORT/admin"
   if [[ ${USER_CREATED:-0} == 1 ]]; then
     info "Premier utilisateur : $ADMIN_EMAIL"
-    info "Mot de passe (affiché une seule fois, conservé dans .env) : $ADMIN_EMAIL_PASSWORD"
+    # L'assistant web affiche le mot de passe lui-même : pas dans son journal.
+    [[ ${STALMAIL_WIZARD:-0} == 1 ]] || info "Mot de passe (affiché une seule fois, conservé dans .env) : $ADMIN_EMAIL_PASSWORD"
   fi
 }
 
@@ -1974,6 +1986,84 @@ cmd_install() {
   print_summary
 }
 
+# ---------- Sous-commandes internes de l'assistant web ----------
+
+# IP à publier : l'adresse locale si publique, sinon celle vue de l'extérieur (NAT, CGNAT).
+pick_public_ip() {
+  local l=$1
+  if [[ ! $l =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || $l =~ ^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; then
+    printf '%s\n' "$2"
+  else
+    printf '%s\n' "$l"
+  fi
+}
+
+# Premier défaut trouvé : message sur stdout et code 1. Ne meurt jamais (la sortie doit rester du JSON).
+wizard_validate_field() {
+  local f=$1 mine
+  case $f in
+    domain) mine=$MAIL_DOMAIN ;; hostname) mine=$MAIL_HOSTNAME ;; email) mine=$ADMIN_EMAIL ;; name) mine=$ADMIN_NAME ;;
+    relay) mine=$RELAY_HOST$RELAY_PORT$RELAY_USER$RELAY_PASS ;; password) mine=$ADMIN_EMAIL_PASSWORD ;;
+  esac
+  [[ $mine != *[[:cntrl:]]* ]] || { echo "caractère de contrôle interdit"; return 1; }
+  case $f in
+    domain) validate_hostname "$MAIL_DOMAIN" ;;
+    hostname) validate_hostname "$MAIL_HOSTNAME" ;;
+    email) validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN" ;;
+    name) ((${#ADMIN_NAME} <= 100)) || { echo "nom affiché trop long (100 caractères au plus)"; return 1; } ;;
+    relay) wizard_validate_relay ;;
+    password)
+      [[ -z $ADMIN_EMAIL_PASSWORD ]] && return 0
+      [[ $ADMIN_EMAIL_PASSWORD != *"'"* ]] || { echo "l'apostrophe n'est pas autorisée"; return 1; }
+      ((${#ADMIN_EMAIL_PASSWORD} >= 12 && ${#ADMIN_EMAIL_PASSWORD} <= 128)) || { echo "le mot de passe doit faire de 12 à 128 caractères"; return 1; } ;;
+  esac
+}
+
+wizard_validate_relay() {
+  local v
+  [[ -n $RELAY_HOST ]] || return 0
+  for v in "$RELAY_HOST" "$RELAY_PORT" "$RELAY_USER" "$RELAY_PASS"; do
+    ((${#v} <= 255)) || { echo "valeur du relais trop longue (255 caractères au plus)"; return 1; }
+  done
+  validate_hostname "$RELAY_HOST" || return 1
+  [[ -z $RELAY_PORT || $RELAY_PORT =~ ^[0-9]+$ ]] || { echo "port du relais invalide : « $RELAY_PORT » (nombre attendu)"; return 1; }
+  [[ $RELAY_USER$RELAY_PASS != *"'"* ]] || { echo "l'apostrophe n'est pas autorisée dans l'identifiant ni le mot de passe du relais"; return 1; }
+}
+
+wizard_validate() {
+  local MAIL_DOMAIN=${MAIL_DOMAIN:-} MAIL_HOSTNAME=${MAIL_HOSTNAME:-} ADMIN_EMAIL=${ADMIN_EMAIL:-} ADMIN_NAME=${ADMIN_NAME:-}
+  local RELAY_HOST=${RELAY_HOST:-} RELAY_PORT=${RELAY_PORT:-} RELAY_USER=${RELAY_USER:-} RELAY_PASS=${RELAY_PASS:-}
+  local ADMIN_EMAIL_PASSWORD=${ADMIN_EMAIL_PASSWORD:-} f err
+  for f in domain hostname email name relay password; do
+    if ! err=$(wizard_validate_field "$f"); then
+      jq -nc --arg f "$f" --arg e "$err" '{ok: false, field: $f, error: $e}'
+      return 0
+    fi
+  done
+  echo '{"ok":true}'
+}
+
+wizard_check() {
+  local host=${MAIL_HOSTNAME:?MAIL_HOSTNAME requis} ip local_ip
+  if [[ -n ${PUBLIC_IP:-} ]]; then
+    ip=$PUBLIC_IP
+  else
+    local_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+    if [[ -n $local_ip ]] && [[ $(pick_public_ip "$local_ip" x) == "$local_ip" ]]; then ip=$local_ip; else ip=$(public_ip); fi
+  fi
+  jq -nc --arg ip "$ip" --arg a "$(resolve_a "$host")" --arg ptr "$(resolve_ptr "${ip:-0.0.0.0}")" \
+    --arg p25 "$(probe_port25)" --argjson d "$(df --output=avail . | tail -n 1 | tr -d ' ')" \
+    '{ip: $ip, a: $a, ptr: $ptr, port25: $p25, disk_free_kb: $d}'
+}
+
+cmd_wizard() {
+  case ${1:-} in
+    validate) wizard_validate ;;
+    check) wizard_check ;;
+    *) die "usage : $0 wizard <validate|check>" ;;
+  esac
+}
+
 # ---------- Point d'entrée ----------
 
 main() {
@@ -1987,6 +2077,7 @@ main() {
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
     post-upgrade) cmd_post_upgrade ;;
+    wizard) shift; cmd_wizard "$@" ;; # interne
     health-check) cmd_health_check ;; # interne
     check-upgrade) shift; cmd_check_upgrade "$@" ;; # interne
     apply-upgrade) # interne : étape appliquée depuis une copie extraite par cmd_upgrade (son git checkout réécrirait ce script)
