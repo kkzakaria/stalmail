@@ -1496,6 +1496,16 @@ t "wizard validate premier champ fautif gagne" eq "$(wv MAIL_DOMAIN=a MAIL_HOSTN
 for f in MAIL_DOMAIN:domain MAIL_HOSTNAME:hostname ADMIN_EMAIL:email ADMIN_NAME:name RELAY_HOST:relay RELAY_USER:relay RELAY_PASS:relay ADMIN_EMAIL_PASSWORD:password; do
   t "wizard validate saut de ligne dans ${f%%:*}" eq "$(wv RELAY_HOST=r.fr "${f%%:*}=x"$'\n'"y" | jq -r .field)" "${f##*:}"
 done
+for h in 't*.fr' 'a?.fr' 'a[b].fr' 'a.fr.' '.a.fr' 'a..fr'; do
+  t "hostname refusé : $h" eq "$(validate_hostname "$h" >/dev/null; echo $?)" 1
+  t "wizard validate domaine refusé : $h" eq "$(wv MAIL_DOMAIN="$h" ADMIN_EMAIL="z@$h" | jq -r .field)" domain
+done
+t "wizard validate hostname point final" eq "$(wv MAIL_HOSTNAME=mail.a.fr. | jq -r .field)" hostname
+t "wizard validate email point final" eq "$(wv ADMIN_EMAIL=z@a.fr. | jq -r .field)" email
+for e in "z'x@a.fr" 'z$(x)@a.fr' 'z`x`@a.fr' 'z x@a.fr' 'z"x@a.fr' 'z\x@a.fr'; do
+  t "wizard validate email refusé : $e" eq "$(wv ADMIN_EMAIL="$e" | jq -r .field)" email
+done
+t "wizard validate email local pointé accepté" eq "$(wv ADMIN_EMAIL=a.b+c@a.fr | jq -r .ok)" true
 t "wizard check JSON" bash -c '
   source ./install.sh; set +e
   public_ip() { echo 1.2.3.4; }; resolve_a() { echo 1.2.3.4; }; resolve_ptr() { echo mail.a.fr; }

@@ -38,13 +38,10 @@ validate_admin_email() {
 
 # Nom d'hôte DNS : « localhost » ou au moins 2 labels LDH ; message sur stdout et code 1 sinon.
 validate_hostname() {
-  local h=${1,,} l
+  local h=${1,,} label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
   [[ $h == localhost ]] && return 0
-  if ((${#h} > 253)) || [[ $h != *.* ]]; then echo "nom d'hôte invalide : $1"; return 1; fi
-  local IFS=.
-  for l in $h; do
-    [[ $l =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || { echo "nom d'hôte invalide : $1"; return 1; }
-  done
+  # Une seule regex : pas de découpage (donc pas de globbing), ni point final ni label vide.
+  if ((${#h} > 253)) || [[ ! $h =~ ^($label\.)+$label$ ]]; then echo "nom d'hôte invalide : $1"; return 1; fi
 }
 
 webmail_origin() {
@@ -2009,7 +2006,10 @@ wizard_validate_field() {
   case $f in
     domain) validate_hostname "$MAIL_DOMAIN" ;;
     hostname) validate_hostname "$MAIL_HOSTNAME" ;;
-    email) validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN" ;;
+    email)
+      # Partie locale restreinte : env_set et le shell n'aiment ni apostrophe, ni $, ni guillemets.
+      [[ ${ADMIN_EMAIL%@*} =~ ^[A-Za-z0-9._%+-]+$ ]] || { echo "adresse invalide : $ADMIN_EMAIL"; return 1; }
+      validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN" ;;
     name) ((${#ADMIN_NAME} <= 100)) || { echo "nom affiché trop long (100 caractères au plus)"; return 1; } ;;
     relay) wizard_validate_relay ;;
     password)
