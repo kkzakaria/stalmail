@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ApiError, call } from '../api';
+import { ptrOk } from '../steps';
 import { Alert, CopyButton, Frame, useAction, type ScreenProps } from '../ui';
 
 interface Summary {
@@ -10,7 +11,7 @@ interface Summary {
   dnsMissing: { name: string; type: string }[];
 }
 
-export function Done({ onError }: ScreenProps) {
+export function Done({ state, onError }: ScreenProps) {
   const [s, setS] = useState<Summary | null>(null);
   const [closed, setClosed] = useState(false);
   const { busy, err, run } = useAction(onError);
@@ -55,13 +56,13 @@ export function Done({ onError }: ScreenProps) {
               <small className="muted">Notez-le maintenant : il ne sera plus affiché.</small>
             </p>
           )}
-          {(s.dnsMissing.length > 0 || s.checks.ptr === '' || s.checks.port25 !== 'ok') && (
+          {(s.dnsMissing.length > 0 || !ptrOk(s.checks.ptr, state.hostname) || s.checks.port25 !== 'ok') && (
             <div className="box">
               <p>Il reste à faire :</p>
               <ul>
                 {s.dnsMissing.length > 0 && <li>créer {s.dnsMissing.length} enregistrement(s) chez votre fournisseur de domaine ;</li>}
                 {s.checks.port25 !== 'ok' && <li>faire ouvrir le port 25 par votre hébergeur (ou utiliser un relais) ;</li>}
-                {s.checks.ptr === '' && <li>régler l’adresse inverse (PTR) chez votre hébergeur.</li>}
+                {!ptrOk(s.checks.ptr, state.hostname) && <li>régler l’adresse inverse (PTR) chez votre hébergeur.</li>}
               </ul>
             </div>
           )}

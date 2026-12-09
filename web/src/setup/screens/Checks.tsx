@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ApiError, call } from '../api';
+import { ptrOk } from '../steps';
 import { Alert, Field, Frame, useAction, type ScreenProps } from '../ui';
 
 interface Result {
@@ -9,7 +10,8 @@ interface Result {
   diskOk: boolean;
 }
 
-const HELP = 'https://docs.hetzner.com/konsoleh/server/mail/mail-delivery/'; // aide générique ; à défaut : demandez à votre hébergeur
+// Hetzner bloque les ports 25 et 465 par défaut ; l'hébergeur de l'utilisateur peut être un autre.
+const HELP = 'https://docs.hetzner.com/cloud/servers/faq/';
 
 export function Checks({ state, refresh, onError }: ScreenProps) {
   const [res, setRes] = useState<Result | null>(null);
@@ -62,8 +64,8 @@ export function Checks({ state, refresh, onError }: ScreenProps) {
           <li className={res.port25 === 'ok' ? 'ok' : 'ko'}>
             {res.port25 === 'ok' ? 'Les autres serveurs peuvent vous envoyer du courrier.' : 'La porte du courrier (port 25) est fermée.'}
           </li>
-          <li className={res.ptr.replace(/\.$/, '') === state.hostname ? 'ok' : 'warn'}>
-            {res.ptr.replace(/\.$/, '') === state.hostname
+          <li className={ptrOk(res.ptr, state.hostname) ? 'ok' : 'warn'}>
+            {ptrOk(res.ptr, state.hostname)
               ? 'L’adresse inverse de votre serveur est correcte.'
               : 'L’adresse inverse (PTR) de votre serveur n’est pas réglée : certains destinataires, comme Gmail, risquent de refuser vos mails. Cela se règle chez votre hébergeur, vous pourrez le faire après.'}
           </li>
@@ -72,8 +74,7 @@ export function Checks({ state, refresh, onError }: ScreenProps) {
       {closed && res.diskOk && (
         <div className="box">
           <p>
-            Beaucoup d’hébergeurs bloquent cette porte au départ. Deux solutions : <a href={HELP} target="_blank" rel="noreferrer">demandez à votre hébergeur de l’ouvrir</a>{' '}
-            (puis revérifiez), ou faites passer vos mails sortants par un service de relais.
+            Beaucoup d’hébergeurs bloquent cette porte au départ. Deux solutions : demandez à votre hébergeur d’ouvrir le port 25 sortant (puis revérifiez ; chez Hetzner : <a href={HELP} target="_blank" rel="noreferrer">comment faire débloquer le port 25</a>), ou faites passer vos mails sortants par un service de relais.
           </p>
           <button type="button" className="ghost" onClick={() => setRelayFormOpen(!relayFormOpen)} aria-expanded={relayFormOpen}>
             Utiliser un relais

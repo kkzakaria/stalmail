@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { ApiError, call } from '../api';
+import { suggestHostname } from '../steps';
 import { Alert, CopyButton, Field, Frame, useAction, type ScreenProps } from '../ui';
 
 export function Domain({ state, refresh, onError }: ScreenProps) {
   const [domain, setDomain] = useState(state.answers.domain ?? '');
   const [hostname, setHostname] = useState(state.answers.hostname ?? '');
+  const [edited, setEdited] = useState(!!state.answers.hostname);
   const [missing, setMissing] = useState<{ ip: string } | null>(null);
   const { busy, err, run } = useAction(onError);
 
@@ -25,14 +27,21 @@ export function Domain({ state, refresh, onError }: ScreenProps) {
 
   return (
     <Frame step="domain" title="Votre nom de domaine">
+      <Alert>{state.error}</Alert>
       <form onSubmit={go}>
         <p>Quel est le nom de domaine de vos adresses mail ? Par exemple : exemple.fr pour des adresses en @exemple.fr.</p>
-        <Field label="Nom de domaine" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="exemple.fr" autoFocus required />
+        <Field label="Nom de domaine" value={domain} onChange={(e) => {
+            setDomain(e.target.value);
+            if (!edited) setHostname(suggestHostname(e.target.value));
+          }} placeholder="exemple.fr" autoFocus required />
         <Field
           label="Nom de ce serveur"
           hint="Souvent mail.suivi de votre domaine. Il doit mener à cette machine."
           value={hostname}
-          onChange={(e) => setHostname(e.target.value)}
+          onChange={(e) => {
+            setEdited(true);
+            setHostname(e.target.value);
+          }}
           placeholder="mail.exemple.fr"
           required
         />

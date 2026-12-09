@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { call } from '../api';
+import { ApiError, call } from '../api';
+import { pollGaveUp } from '../steps';
 import { Alert, Frame, useAction, type ScreenProps, type State } from '../ui';
 
 // Sonde par image : connect-src 'self' interdit fetch ; img-src https: permet de savoir si le nom répond déjà.
@@ -16,6 +17,8 @@ export function Install({ state, refresh, onError }: ScreenProps) {
   const [switching, setSwitching] = useState(state.switching);
   const logEnd = useRef<HTMLPreElement>(null);
   const { busy, err, run } = useAction(onError);
+  const [lost, setLost] = useState(false);
+  const failingSince = useRef<number | null>(null);
   const host = state.hostname;
 
   // Interrogation toutes les 2 s, seulement ici. Une coupure après `switching` est attendue (le Caddy temporaire s'arrête).
@@ -23,12 +26,18 @@ export function Install({ state, refresh, onError }: ScreenProps) {
     const t = setInterval(async () => {
       try {
         const s = await call<State>('GET', '/state');
+        failingSince.current = null;
+        setLost(false);
         setLive(s);
         if (s.switching) setSwitching(true);
         if (s.step !== 'install') await refresh();
       } catch (e) {
+        // stalmail-web est recréé pendant l'installation : seul 401 renvoie au code, le reste se retente.
+        if (e instanceof ApiError && e.status === 401) return onError(e);
         if (switching) return;
-        onError(e);
+        failingSince.current ??= Date.now();
+        if (pollGaveUp(failingSince.current, Date.now())) return onError(e);
+        setLost(true);
       }
     }, 2000);
     return () => clearInterval(t);
@@ -65,6 +74,7 @@ export function Install({ state, refresh, onError }: ScreenProps) {
   return (
     <Frame step="install" title="Installation en cours">
       <p>Cela prend quelques minutes. Gardez cette page ouverte.</p>
+      {lost && <p className="muted" role="status">Connexion perdue, nouvelle tentative…</p>}
       <pre className="log" ref={logEnd} tabIndex={0} aria-label="Journal de l’installation" role="log">
         {live.log.join('\n')}
       </pre>
