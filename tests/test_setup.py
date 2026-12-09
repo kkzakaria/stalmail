@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -245,6 +246,15 @@ PW = "Ch0isi-Par-Marie-42"
 RELAY_PW = "R3layS3cret!x"
 ADMIN_SECRET = "Sup3rAdminS3cret"
 IP = "1.2.3.4"
+
+
+def gone(pid):
+    """Processus disparu ou zombie (mort, en attente de son parent)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except FileNotFoundError:
+        return True
 
 
 class UConn(http.client.HTTPConnection):
@@ -765,6 +775,40 @@ class ServerTest(unittest.TestCase):
         self.assertIn("docker volume rm -f stalmail-setup-caddy-data", c)
         self.assertFalse(os.path.exists(self.p(".setup", "state.json")))
         self.assertTrue(os.path.exists(self.p(".setup", "done")))
+
+    # --- relecture de la tâche 5 : SIGTERM pendant une installation, code hors du journal ---
+
+    def test_sigterm_kills_install_process_group(self):
+        self.start()
+        self.to_checks()
+        self.req("POST", "/checks")
+        pids = os.path.join(self.fake, "pids")
+        with mock.patch.dict(os.environ, {"FAKE_INSTALL_HANG": "1"}):
+            self.assertEqual(self.req("POST", "/install")[0], 202)
+            # /state interrogé : la page doit voir la bascule pour que l'installation commence
+            self.wait(lambda: self.req("GET", "/state")[0] == 200 and os.path.exists(pids) and os.path.getsize(pids),
+                      "install.sh lancé")
+        child, grand = map(int, open(pids).read().split())
+        server.on_sigterm(self.app)
+        self.th.join(10)
+        self.assertFalse(self.th.is_alive())
+        self.wait(lambda: gone(child) and gone(grand), "groupe de processus d'install.sh tué")
+
+    def test_code_never_in_server_log(self):
+        log = self.p("server.log")
+        env = dict(os.environ, STALMAIL_SETUP_CODE=CODE)
+        with open(log, "w") as f:
+            proc = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "setup", "server.py"), "--dir", self.d,
+                                     "--socket", self.sock, "--public-ip", IP], env=env, stdout=f, stderr=f)
+        self.addCleanup(proc.kill)
+        self.wait(lambda: os.path.exists(self.sock), "socket du serveur")
+        self.assertEqual(self.req("POST", "/login", {"code": "ZZZZZ-ZZZZZ"})[0], 401)
+        self.login()
+        proc.terminate()
+        self.assertEqual(proc.wait(10), 0)
+        self.assertFalse(os.path.exists(self.p(".setup", "server.pid")))
+        with open(log) as f:
+            self.assertNotIn(CODE, f.read())
 
     # --- relecture : bascule et lecture bornée ---
 

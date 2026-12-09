@@ -1585,6 +1585,7 @@ sw='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
 #!/bin/bash
 echo "docker $*" >> "$D/args"
 [[ $1 == run ]] && echo "site=$SETUP_SITE tls=$SETUP_TLS" > "$D/runenv"
+[[ -e $D/up_fail && " $* " == *" --wait "* ]] && exit 1
 [[ $1 == logs ]] && { echo "{\"level\":\"error\",\"msg\":\"challenge failed\",\"error\":\"acme: timeout\"}"; echo "serving initial configuration"; }
 [[ " $* " == *" ps -q stalmail-web "* && -e $D/web_running ]] && echo abc123
 exit 0
@@ -1593,6 +1594,7 @@ EOF
 #!/bin/bash
 echo "curl $*" >> "$D/args"
 [[ $* == *ipify* ]] && { echo "${IPIFY:-}"; exit 0; }
+[[ -e $D/hup && $* == */setup/* ]] && { kill -HUP "$(cat "$D/hup")"; exit 7; }
 [[ ! -e $D/cert_fail ]]
 EOF
   cat > bin/python3 <<\EOF
@@ -1605,6 +1607,8 @@ EOF
 #!/bin/bash
 echo "setsid $*" >> "$D/args"
 echo "code=$STALMAIL_SETUP_CODE" > "$D/env"
+[[ ! -e /proc/$$/fd/9 ]] || touch "$D/fd9"
+echo "serveur lancé : $*"
 [[ -e $D/nosock ]] && exit 0
 while (($#)); do [[ $1 == --socket ]] && s=$2; shift; done
 echo 4242 > "$D/.setup/server.pid"; mkdir -p "$D/proc/4242"; printf "python3\0%s\0" "$D/setup/server.py" > "$D/proc/4242/cmdline"
@@ -1681,6 +1685,33 @@ t "setup-web : IP locale privée → IP vue de l extérieur" bash -c "$sw"'
   cmd_setup_web >/dev/null 2>&1 && grep -q -- "--public-ip 203.0.113.9 --site 203.0.113.9$" args'
 t "setup-web : PUBLIC_IP invalide refusée" bash -c "$sw"'
   (PUBLIC_IP="1.2.3.4 x" cmd_setup_web >/dev/null 2>&1); [[ $? == 1 ]] && ! grep -q "^setsid" args'
+t "setup-web : installation en cours (assistant vivant) → refus, rien d'arrêté ni lancé" bash -c "$sw"'
+  mkdir -p .setup proc/77; echo 77 > .setup/server.pid; printf "python3\0%s/setup/server.py\0" "$d" > proc/77/cmdline
+  for st in "{\"running\":true}" "{\"running\":false,\"switching\":true}"; do
+    echo "$st" > .setup/state.json; out=$( (cmd_setup_web) 2>&1); rc=$?
+    ((rc == 1)) && [[ $out == *"une installation est en cours"* && $out == *"ne peut pas être réaffiché"* ]] || exit 1
+  done
+  [[ ! -e kills ]] && ! grep -qE "^(docker (run|build|rm)|setsid)" args'
+t "setup-web : état « running » d'un assistant mort → relance permise" bash -c "$sw"'
+  mkdir .setup; echo "{\"running\":true}" > .setup/state.json; cmd_setup_web >/dev/null 2>&1 && grep -q "^setsid" args'
+t "setup-web : Caddy précédent retiré avant le serveur (même s'il ne démarre pas)" bash -c "$sw"'
+  touch nosock; (cmd_setup_web >/dev/null 2>&1)
+  r=$(grep -n "^docker rm -f stalmail-setup-caddy" args | head -n 1 | cut -d: -f1); l=$(grep -n "^setsid" args | cut -d: -f1)
+  [[ -n $r && -n $l ]] && ((r < l))'
+t "setup-web : SIGHUP pendant l attente du certificat → tout arrêté, pas de code" bash -c "$sw"'
+  out=$(echo "$BASHPID" > hup; cmd_setup_web 2>&1); rc=$?
+  ((rc == 130)) && grep -q "^docker rm -f stalmail-setup-caddy" <(sed -n "/^docker run/,\$p" args) \
+  && grep -q "^docker volume rm -f stalmail-setup-caddy-data" args && grep -q "^kill 4242" kills && [[ $out != *ABCDE-FGHJK* ]]'
+t "setup-web phase name : échec de compose up → stalmail-web relancé sans la surcharge" bash -c "$sw"'
+  mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env; touch web_running up_fail
+  out=$( (cmd_setup_web) 2>&1); rc=$?
+  ((rc == 1)) && [[ ! -e .setup/active ]] && grep -q "^kill 4242" kills \
+  && tail -n 1 args | grep -q "up -d --no-deps stalmail-web$" && ! tail -n 1 args | grep -q compose.setup.yml && [[ $out != *ABCDE-FGHJK* ]]'
+t "setup-web : second lancement simultané refusé" bash -c "$sw"'
+  mkdir .setup; exec 8>.setup/launch.lock; flock -n 8
+  out=$( (cmd_setup_web) 2>&1); [[ $? == 1 && $out == *"un autre ./install.sh setup-web est en cours"* ]] && ! grep -qs "^setsid" args'
+t "setup-web : verrou de lancement non hérité par le serveur, code absent de server.log" bash -c "$sw"'
+  cmd_setup_web >/dev/null 2>&1 && [[ ! -e fd9 ]] && grep -q "serveur lancé" .setup/server.log && ! grep -q ABCDE-FGHJK .setup/server.log'
 t "usage : setup-web listé" bash -c 'source ./install.sh; set +e; grep -q "setup-web" <<<"$(main nimporte 2>&1)"'
 
 echo "# $PASS ok, $FAIL échec(s)"

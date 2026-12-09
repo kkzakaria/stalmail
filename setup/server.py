@@ -731,6 +731,13 @@ class Server(socketserver.ThreadingUnixStreamServer):
             self.slots.release()
 
 
+def on_sigterm(app: App):
+    """SIGTERM (relance de setup-web, kill) : arrêt normal, install.sh en cours compris (son groupe de processus est
+    tué) ; sinon il survivrait au serveur, dans sa propre session, et une relance pourrait en démarrer un second.
+    Dans un fil : stop() finit par httpd.shutdown(), qui attendrait sans fin depuis le fil de serve_forever."""
+    threading.Thread(target=app.stop, args=(False,), daemon=True).start()
+
+
 def make_server(path, app: App) -> Server:
     try:
         os.unlink(path)  # socket périmé d'un arrêt brutal
@@ -767,7 +774,7 @@ def main(argv=None):
     try:
         app = App(root, a.public_ip, a.site or a.public_ip, gate)
         httpd = make_server(a.socket, app)
-        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=httpd.shutdown, daemon=True).start())
+        signal.signal(signal.SIGTERM, lambda *_: on_sigterm(app))
         threading.Thread(target=app.watch, daemon=True).start()
         try:
             httpd.serve_forever()

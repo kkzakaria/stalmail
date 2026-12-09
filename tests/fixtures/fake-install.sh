@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Faux install.sh pour tests/test_setup.py. Chaque appel est noté dans $FAKE_DIR/calls (arguments)
 # et son environnement dans $FAKE_DIR/env.<sous-commande>. Sortie et code de retour pilotés par
-# FAKE_<SOUS-COMMANDE>_OUT (lignes) et FAKE_<SOUS-COMMANDE>_RC ; FAKE_DETACH_WAIT : detach attend $FAKE_DIR/go.
+# FAKE_<SOUS-COMMANDE>_OUT (lignes) et FAKE_<SOUS-COMMANDE>_RC ; FAKE_DETACH_WAIT : detach attend $FAKE_DIR/go ;
+# FAKE_INSTALL_HANG : install lance un petit-enfant, note les deux pid dans $FAKE_DIR/pids et attend.
 set -euo pipefail
 sub=${1:-install}
 [[ $sub != wizard ]] || sub=${2:-}
@@ -16,6 +17,13 @@ case $sub in
     if [[ -n ${FAKE_DETACH_WAIT:-} ]]; then
       for _ in $(seq 100); do [[ -e $FAKE_DIR/go ]] && break; sleep 0.05; done
       [[ -e $FAKE_DIR/go ]] || echo timeout >"$FAKE_DIR/detach-timeout"
+    fi ;;
+  install)
+    def=''
+    if [[ -n ${FAKE_INSTALL_HANG:-} ]]; then
+      sleep 30 &
+      echo "$$ $!" >"$FAKE_DIR/pids"
+      wait
     fi ;;
   *) def='' ;;
 esac

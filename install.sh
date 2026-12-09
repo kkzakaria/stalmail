@@ -2184,7 +2184,8 @@ setup_stop_server() {
   local i
   setup_alive || return 0
   kill "$(cat "$STALMAIL_DIR/.setup/server.pid")" 2>/dev/null || true
-  for ((i = 0; i < 50; i++)); do setup_alive || return 0; sleep 0.2; done
+  # Jusqu'à 2 min : en phase « nom », son arrêt rend stalmail-web sans l'assistant (wizard detach).
+  for ((i = 0; i < 600; i++)); do setup_alive || return 0; sleep 0.2; done
   die "l'assistant précédent (pid $(cat "$STALMAIL_DIR/.setup/server.pid")) ne s'arrête pas : arrêtez-le, puis relancez"
 }
 
@@ -2201,7 +2202,7 @@ setup_server_start() {
   : >>"$log"
   chmod 600 "$log"
   STALMAIL_SETUP_CODE=$code setsid python3 "$STALMAIL_DIR/setup/server.py" --dir "$STALMAIL_DIR" --socket "$run/setup.sock" \
-    --public-ip "$ip" --site "$site" </dev/null >>"$log" 2>&1 &
+    --public-ip "$ip" --site "$site" </dev/null >>"$log" 2>&1 9>&- &
   for ((i = 0; i < 50; i++)); do [[ -S $run/setup.sock ]] && return 0; sleep 0.2; done
   setup_stop_server
   die "l'assistant n'a pas démarré en 10 s : voir $log"
@@ -2254,8 +2255,11 @@ setup_web_ip() {
     info "Construction de l'image depuis cette version vérifiée (quelques minutes ; elle resservira à l'installation)…"
     docker build -t "$image" "$STALMAIL_DIR" || die "construction de l'image impossible"
   fi
-  setup_server_start "$ip" "$site"
+  # Avant le serveur : si celui-ci ne démarre pas, aucun Caddy d'une session précédente ne reste sur 80/443.
   docker rm -f "$SETUP_CADDY" >/dev/null 2>&1 || true
+  # Ctrl-C ou session SSH coupée avant l'affichage du code : rien ne doit rester ouvert avec un code que personne n'a vu.
+  trap 'setup_teardown; exit 130' INT TERM HUP
+  setup_server_start "$ip" "$site"
   # Ports publiés plutôt que --network host, en IPv4 seulement (comme docker-compose.yml : en IPv6, docker-proxy
   # présenterait tous les clients sous l'adresse de la passerelle, et le verrou par client les mêlerait). Seul le
   # dossier du socket est monté, en lecture seule.
@@ -2270,14 +2274,22 @@ setup_web_ip() {
   setup_cert_wait "$tls" "$url" || setup_cert_fail "$site" "$ip"
 }
 
+# Abandon de la phase « nom » : stalmail-web a pu être recréé avec la surcharge (/setup/ relayé vers un socket mort) ;
+# il repart sans elle. .setup/active d'abord : l'assistant arrêté ne lance alors pas lui-même wizard detach.
+setup_name_abort() {
+  rm -f "$STALMAIL_DIR/.setup/active"
+  setup_stop_server
+  compose up -d --no-deps stalmail-web >/dev/null 2>&1 || warn "stalmail-web ne redémarre pas : ./install.sh status"
+}
+
 # Phase « name » (reprise après la bascule, stalmail en service) : /setup/ ouvert dans stalmail-web par la surcharge.
 setup_web_name() {
   local port
+  trap 'setup_name_abort; exit 130' INT TERM HUP
   setup_server_start "$1" "$1"
   touch "$STALMAIL_DIR/.setup/active"
   if ! compose up -d --no-deps --wait stalmail-web; then
-    rm -f "$STALMAIL_DIR/.setup/active"
-    setup_stop_server
+    setup_name_abort
     die "stalmail-web ne redémarre pas avec l'assistant : voir docker compose logs stalmail-web"
   fi
   port=$(env_get WEBMAIL_PORT)
@@ -2292,14 +2304,22 @@ cmd_setup_web() {
     return 0
   fi
   check_deps
-  for c in python3 setsid; do command -v "$c" >/dev/null || die "commande manquante : $c"; done
+  for c in python3 setsid flock; do command -v "$c" >/dev/null || die "commande manquante : $c"; done
   mkdir -m 700 "$s" 2>/dev/null || chmod 700 "$s"
+  # Un seul lancement à la fois (fd 9 fermé pour le serveur, qui sinon garderait le verrou).
+  exec 9>"$s/launch.lock"
+  flock -n 9 || die "un autre ./install.sh setup-web est en cours sur ce serveur : attendez qu'il se termine"
+  # Relancer arrêterait l'assistant, et avec lui install.sh en plein travail. Le code n'est conservé nulle part.
+  if setup_alive && jq -e '.running or .switching' "$s/state.json" >/dev/null 2>&1; then
+    die "une installation est en cours : attendez la fin avant de relancer. Le code d'accès n'est conservé nulle part et ne peut pas être réaffiché : s'il est perdu, attendez la fin (ou l'échec) de l'installation, puis relancez ./install.sh setup-web pour en obtenir un nouveau."
+  fi
   ip=$(setup_public_ip) || die "$ip"
   if [[ -e $s/state.json && -n $(compose ps -q stalmail-web 2>/dev/null) ]]; then
     setup_web_name "$ip"
   else
     setup_web_ip "$ip"
   fi
+  trap - INT TERM HUP
   info ""
   info "════════════════════════════════════════════════════════════"
   info "  Assistant d'installation : $url"
