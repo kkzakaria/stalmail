@@ -21,7 +21,7 @@ STALWART_RECOVERY_ADMIN='admin:stack-test'
 ENV
 dc() { docker compose -p "$P" --env-file "$ENVF" "$@"; }
 SETUPD=$(mktemp -d)
-cleanup() { dc down -v --remove-orphans >/dev/null 2>&1 || true; kill "${SRV:-}" 2>/dev/null || true; rm -rf "$ENVF" "$SETUPD"; }
+cleanup() { dc down -v --remove-orphans >/dev/null 2>&1 || true; docker rm -f stalmail-stack-setup-caddy >/dev/null 2>&1 || true; kill "${SRV:-}" 2>/dev/null || true; rm -rf "$ENVF" "$SETUPD"; }
 trap cleanup EXIT
 
 PASS=0 FAIL=0
@@ -85,7 +85,7 @@ t "stalwart-migrate : aucun conteneur après compose up" bash -c '[[ -z $(docker
 # Assistant web : /setup/ absent hors assistant ; avec compose.setup.yml, page et API relayées vers le socket.
 t "/setup/ en 404 sans l'assistant" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/setup/)" = 404
 t "/setup/api/ en 404 sans l'assistant" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/setup/api/state)" = 404
-mkdir -p "$SETUPD/run" "$SETUPD/srv"
+mkdir -p "$SETUPD/run" "$SETUPD/srv"; : >"$SETUPD/conns"
 echo '<!doctype html><title>assistant factice</title>' >"$SETUPD/srv/index.html"
 cat >"$SETUPD/override.yml" <<YML
 services:
@@ -93,16 +93,26 @@ services:
     volumes:
       - $SETUPD/srv:/srv-setup:ro
 YML
+# Serveur factice : GET → {"ping":1} ; POST → longueur du corps et délai entre l'ouverture de la connexion par Caddy
+# et la fin de la lecture du corps (HTTP/1.0 : une connexion par requête, comme setup/server.py).
 python3 -c '
-import http.server, os, socketserver, sys
+import http.server, json, os, socketserver, sys, time
 class H(http.server.BaseHTTPRequestHandler):
+    def setup(self):
+        self.t0 = time.monotonic(); super().setup()
+        with open(sys.argv[2], "a") as f: f.write("c\n")
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        b = json.dumps({"len": len(body), "ms": int((time.monotonic() - self.t0) * 1000)}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         b = b"{\"ping\":1}"
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def address_string(self): return "unix"
     def log_message(self, *a): pass
-class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): pass
-S(sys.argv[1], H).serve_forever()' "$SETUPD/run/setup.sock" &
+class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    def handle_error(self, *a): pass  # 413 : Caddy coupe la connexion, réponse du serveur factice sans destinataire
+S(sys.argv[1], H).serve_forever()' "$SETUPD/run/setup.sock" "$SETUPD/conns" &
 SRV=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -S $SETUPD/run/setup.sock ]] && break; sleep 0.3; done
 chmod 777 "$SETUPD/run/setup.sock"
@@ -114,5 +124,66 @@ t "assistant : /setup/ sert la page" bash -c 'curl -sk https://localhost:8444/se
 t "assistant : /setup/ avec la CSP du webmail, no-store et COOP" \
   bash -c 'grep -qi "^content-security-policy: default-src .self.; script-src .self.;" <<<"$1" && grep -qi "^cache-control: no-store" <<<"$1" && grep -qi "^cross-origin-opener-policy: same-origin" <<<"$1"' _ "$(hdr https://localhost:8444/setup/)"
 t "assistant : le webmail reste servi" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/)" = 200
+
+# Client lent (relecture de sécurité de la tâche 4) : Caddy lit toute la requête avant d'ouvrir le socket, si bien que
+# le serveur de l'assistant reçoit tout d'un coup ou rien, et qu'un client lent n'y occupe aucune connexion.
+trickle() { # trickle PORT : corps JSON envoyé par morceaux pendant ~2 s ; affiche la réponse du serveur factice
+  python3 - "$1" <<'PY'
+import socket, ssl, sys, time
+port = int(sys.argv[1])
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+s = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port)), server_hostname="localhost")
+body = b'{"x":"' + b"a" * 200 + b'"}'
+s.sendall(b"POST /setup/api/login HTTP/1.1\r\nHost: localhost:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % (port, len(body)))
+for i in range(0, len(body), 25):
+    s.sendall(body[i:i + 25]); time.sleep(0.25)
+r = b""
+while c := s.recv(4096):
+    r += c
+print(r.split(b"\r\n\r\n", 1)[-1].decode())
+PY
+}
+stall() { # stall PORT : annonce 20000 octets, en envoie 16384 (la limite pile) puis se tait 3 s ; affiche les connexions vues par le serveur pendant ce temps
+  local before
+  before=$(wc -l <"$SETUPD/conns")
+  python3 - "$1" <<'PY'
+import socket, ssl, sys, time
+port = int(sys.argv[1])
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+s = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port)), server_hostname="localhost")
+s.sendall(b"POST /setup/api/login HTTP/1.1\r\nHost: localhost:%d\r\nContent-Type: application/json\r\nContent-Length: 20000\r\n\r\n" % port + b"a" * 16384)
+time.sleep(3)
+PY
+  echo $(($(wc -l <"$SETUPD/conns") - before))
+}
+big() { head -c 20000 /dev/zero | tr '\0' a | curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- "$1"; }
+t "assistant : corps envoyé lentement reçu d'un coup par le serveur (tampon de Caddy)" \
+  bash -c 'jq -e ".len == 208 and .ms < 500" <<<"$1" >/dev/null' _ "$(trickle 8444)"
+t "assistant : corps > 16 Kio refusé par Caddy (413)" test "$(big https://localhost:8444/setup/api/login)" = 413
+t "assistant : client qui se tait à 16 Kio pile → socket jamais ouvert" test "$(stall 8444)" = 0
+
+# Caddy temporaire de setup-web (setup/Caddyfile), même image, TLS interne sur localhost, ports locaux seulement.
+SC=stalmail-stack-setup-caddy
+sc_adapt() { docker run --rm -e SETUP_SITE=203.0.113.5 -e "SETUP_TLS=$1" -v "$ROOT/setup/Caddyfile:/etc/caddy/Caddyfile:ro" --entrypoint caddy "stalmail-web:0.0.0-stack" "${@:2}" --config /etc/caddy/Caddyfile 2>/dev/null; }
+for m in ip name internal; do t "setup/Caddyfile valide (SETUP_TLS=$m)" sc_adapt "$m" validate; done
+t "setup/Caddyfile : admin off, default_sni, profil shortlived, délais de lecture" bash -c 'jq -e "
+  .admin.disabled == true
+  and ([.apps.http.servers[].tls_connection_policies[]?.default_sni] | index(\"203.0.113.5\"))
+  and (.apps.tls.automation.policies[0].issuers[0].profile == \"shortlived\")
+  and ([.apps.http.servers[] | .read_header_timeout == 5000000000 and .read_timeout == 10000000000] | all)" <<<"$1" >/dev/null' _ "$(sc_adapt ip adapt)"
+docker rm -f "$SC" >/dev/null 2>&1 || true
+docker run -d --name "$SC" -p 127.0.0.1:18443:443 -p 127.0.0.1:18082:80 --restart no -v "$SETUPD/run:/run/stalmail-setup:ro" \
+  -v "$ROOT/setup/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$SETUPD/srv:/srv-setup:ro" -e SETUP_SITE=localhost -e SETUP_TLS=internal \
+  stalmail-web:0.0.0-stack >/dev/null
+for _ in $(seq 30); do curl -sk -o /dev/null https://localhost:18443/setup/ && break; sleep 0.5; done
+t "Caddy temporaire : /setup/ sert la page, CSP, no-store, sans Server ni HSTS" \
+  bash -c 'grep -q "^HTTP/[0-9.]* 200" <<<"$1" && grep -qi "^content-security-policy: default-src .self.; script-src .self.;" <<<"$1" && grep -qi "^cache-control: no-store" <<<"$1" && ! grep -qi "^server:" <<<"$1" && ! grep -qi "^strict-transport-security:" <<<"$1"' _ "$(hdr https://localhost:18443/setup/)"
+t "Caddy temporaire : API relayée vers le socket (montage :ro)" test "$(curl -sk https://localhost:18443/setup/api/state)" = '{"ping":1}'
+t "Caddy temporaire : corps envoyé lentement reçu d'un coup" bash -c 'jq -e ".len == 208 and .ms < 500" <<<"$1" >/dev/null' _ "$(trickle 18443)"
+t "Caddy temporaire : corps > 16 Kio refusé (413)" test "$(big https://localhost:18443/setup/api/login)" = 413
+t "Caddy temporaire : client qui se tait à 16 Kio pile → socket jamais ouvert" test "$(stall 18443)" = 0
+t "Caddy temporaire : / → /setup/" test "$(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' https://localhost:18443/)" = "302 https://localhost:18443/setup/"
+t "Caddy temporaire : autre chemin en 404" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:18443/admin)" = 404
+t "Caddy temporaire : HTTP → HTTPS" test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost:18082/setup/)" = "308 https://localhost/setup/"
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
-# Usage : ./install.sh [install|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]
+# Usage : ./install.sh [install|setup-web|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
@@ -210,11 +210,17 @@ ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PAS
   STALWART_ADMIN STALWART_RECOVERY_ADMIN MTA_STS AUTOCONFIG)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
 
-# L'assistant web tourne-t-il encore ? server.pid désigne un processus dont la ligne de commande contient setup/server.py.
+# L'assistant web tourne-t-il encore ? server.pid désigne un python dont un argument se termine par /setup/server.py
+# (comparaison par argument : « vim setup/server.py » ou un pid recyclé ne passent pas pour l'assistant).
 setup_alive() {
-  local pid
+  local pid a
+  local -a argv=()
   pid=$(cat "$STALMAIL_DIR/.setup/server.pid" 2>/dev/null) || return 1
-  [[ $pid =~ ^[0-9]+$ ]] && tr '\0' ' ' <"${STALMAIL_PROC:-/proc}/$pid/cmdline" 2>/dev/null | grep -q 'setup/server\.py'
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  mapfile -d '' -t argv 2>/dev/null <"${STALMAIL_PROC:-/proc}/$pid/cmdline" || return 1
+  ((${#argv[@]} > 1)) && [[ ${argv[0]##*/} == python* ]] || return 1
+  for a in "${argv[@]:1}"; do [[ $a == */setup/server.py ]] && return 0; done
+  return 1
 }
 
 # .setup/active : l'assistant est en cours, la surcharge ouvre /setup/ dans stalmail-web. S'il est mort sans nettoyer,
@@ -2005,6 +2011,8 @@ cmd_install() {
 
 # ---------- Sous-commandes internes de l'assistant web ----------
 
+local_ipv4() { ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1; }
+
 # IP à publier : l'adresse locale si publique, sinon celle vue de l'extérieur (NAT, CGNAT).
 pick_public_ip() {
   local l=$1
@@ -2068,7 +2076,7 @@ wizard_check() {
   if [[ -n ${PUBLIC_IP:-} ]]; then
     ip=$PUBLIC_IP
   else
-    local_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+    local_ip=$(local_ipv4)
     if [[ -n $local_ip ]] && [[ $(pick_public_ip "$local_ip" x) == "$local_ip" ]]; then ip=$local_ip; else ip=$(public_ip); fi
   fi
   jq -nc --arg ip "$ip" --arg a "$(resolve_a "$host")" --arg ptr "$(resolve_ptr "${ip:-0.0.0.0}")" \
@@ -2145,6 +2153,161 @@ cmd_wizard() {
   esac
 }
 
+# ---------- Assistant web : lancement (./install.sh setup-web) ----------
+
+# Mêmes noms que setup/server.py, qui les retire à la bascule et à l'arrêt.
+SETUP_CADDY=stalmail-setup-caddy
+SETUP_VOLUME=stalmail-setup-caddy-data
+SETUP_FALLBACK='curl -fsSL https://raw.githubusercontent.com/kkzakaria/stalmail/main/setup.sh | bash -s -- --hostname mail.votre-domaine.fr'
+
+# IP de l'assistant : PUBLIC_IP, sinon l'adresse locale si publique, sinon celle vue d'Internet. Message sur stdout et
+# code 1 si elle est introuvable, ou si l'adresse locale est publique mais pas celle vue d'Internet (on ne devine pas).
+setup_public_ip() {
+  local ip l ext
+  if [[ -n ${PUBLIC_IP:-} ]]; then
+    ip=$PUBLIC_IP
+  else
+    l=$(local_ipv4) ext=$(public_ip)
+    if [[ -n $l && -n $ext && $ext != "$l" && $(pick_public_ip "$l" x) == "$l" ]]; then
+      echo "l'adresse de ce serveur ($l) n'est pas celle vue d'Internet ($ext) : relancez avec PUBLIC_IP=<adresse publique> ./install.sh setup-web"
+      return 1
+    fi
+    ip=$(pick_public_ip "$l" "$ext")
+  fi
+  # Substituée dans le Caddyfile ({$SETUP_SITE}) et dans l'adresse affichée : une IPv4, rien d'autre.
+  [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "IP publique introuvable ou invalide (« $ip ») : relancez avec PUBLIC_IP=<adresse publique> ./install.sh setup-web"; return 1; }
+  printf '%s\n' "$ip"
+}
+
+# Arrête l'assistant de server.pid, seulement si c'est bien lui (un pid recyclé peut désigner n'importe quel processus).
+setup_stop_server() {
+  local i
+  setup_alive || return 0
+  kill "$(cat "$STALMAIL_DIR/.setup/server.pid")" 2>/dev/null || true
+  for ((i = 0; i < 50; i++)); do setup_alive || return 0; sleep 0.2; done
+  die "l'assistant précédent (pid $(cat "$STALMAIL_DIR/.setup/server.pid")) ne s'arrête pas : arrêtez-le, puis relancez"
+}
+
+# Lance setup/server.py hors de la session (setsid : il survit à la fermeture du terminal SSH). Le code d'accès est
+# rangé dans la variable « code » de l'appelant et ne passe au serveur que par son environnement : jamais en argument
+# (visible de tous dans /proc), jamais dans un fichier.
+setup_server_start() {
+  local ip=$1 site=$2 i run=$STALMAIL_DIR/.setup/run log=$STALMAIL_DIR/.setup/server.log
+  code=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from wizard import new_code; print(new_code())' "$STALMAIL_DIR/setup") || code=
+  [[ -n $code ]] || die "impossible de générer le code d'accès"
+  setup_stop_server
+  mkdir -m 700 "$run" 2>/dev/null || chmod 700 "$run"
+  rm -f "$run/setup.sock" # socket périmé d'un arrêt brutal : sinon on le prendrait pour celui du nouveau serveur
+  : >>"$log"
+  chmod 600 "$log"
+  STALMAIL_SETUP_CODE=$code setsid python3 "$STALMAIL_DIR/setup/server.py" --dir "$STALMAIL_DIR" --socket "$run/setup.sock" \
+    --public-ip "$ip" --site "$site" </dev/null >>"$log" 2>&1 &
+  for ((i = 0; i < 50; i++)); do [[ -S $run/setup.sock ]] && return 0; sleep 0.2; done
+  setup_stop_server
+  die "l'assistant n'a pas démarré en 10 s : voir $log"
+}
+
+# Plus rien de l'assistant ne tourne : Caddy temporaire, clé du certificat, serveur.
+setup_teardown() {
+  docker rm -f "$SETUP_CADDY" >/dev/null 2>&1 || true
+  docker volume rm -f "$SETUP_VOLUME" >/dev/null 2>&1 || true
+  setup_stop_server
+}
+
+# Attend que le Caddy temporaire serve /setup/ avec un certificat valide (CA du système), 90 s au plus.
+setup_cert_wait() {
+  local url=$2 i end=$((SECONDS + 90))
+  local -a k=()
+  [[ $1 != internal ]] || k=(-k) # tests seulement : certificat de la CA interne de Caddy
+  for ((i = 0; i < 30 && SECONDS < end; i++)); do
+    curl -fsS --max-time 5 -o /dev/null "${k[@]}" "$url" 2>/dev/null && return 0
+    sleep 3
+  done
+  return 1
+}
+
+# Échec du certificat : journal ACME (lu avant de supprimer le conteneur ; Caddy n'y écrit aucun secret), tout arrêté.
+setup_cert_fail() {
+  local logs
+  logs=$(docker logs "$SETUP_CADDY" 2>&1 | grep -iE 'acme|challenge|error' | tail -n 8 | cut -c 1-400) || true
+  setup_teardown
+  warn "pas de certificat HTTPS pour $1 après 90 s (ports 80 et 443 fermés par un pare-feu ? Let's Encrypt injoignable ?)"
+  [[ -z $logs ]] || printf 'Dernières erreurs de Caddy :\n%s\n' "$logs" >&2
+  printf "Solution de secours : créez l'enregistrement A d'un nom vers %s, puis lancez :\n  %s\n" "$2" "$SETUP_FALLBACK" >&2
+  exit 1
+}
+
+# Phase « ip » : Caddy temporaire, image construite depuis l'arbre vérifié (jamais tirée de ghcr par étiquette),
+# certificat pour l'IP (ou le nom de secours). Range l'adresse dans « url » de l'appelant.
+setup_web_ip() {
+  local ip=$1 site=$1 tls=${SETUP_TLS:-ip} image=${STALMAIL_SETUP_IMAGE:-} err
+  if [[ -n ${STALMAIL_SETUP_HOSTNAME:-} ]]; then
+    site=${STALMAIL_SETUP_HOSTNAME,,} tls=${SETUP_TLS:-name}
+    err=$(validate_hostname "$site") || die "$err"
+    [[ $(resolve_a "$site") == "$ip" ]] \
+      || die "$site ne désigne pas ce serveur : créez chez votre fournisseur DNS l'enregistrement « $site. A $ip », attendez qu'il soit visible, puis relancez"
+  fi
+  case $tls in ip | name | internal) ;; *) die "SETUP_TLS invalide : « $tls » (ip, name ou internal)" ;; esac
+  info "IP publique retenue : $ip"
+  if [[ -z $image ]]; then
+    image=stalmail-web:$(cat "$STALMAIL_DIR/VERSION")
+    info "Construction de l'image depuis cette version vérifiée (quelques minutes ; elle resservira à l'installation)…"
+    docker build -t "$image" "$STALMAIL_DIR" || die "construction de l'image impossible"
+  fi
+  setup_server_start "$ip" "$site"
+  docker rm -f "$SETUP_CADDY" >/dev/null 2>&1 || true
+  # Ports publiés plutôt que --network host, en IPv4 seulement (comme docker-compose.yml : en IPv6, docker-proxy
+  # présenterait tous les clients sous l'adresse de la passerelle, et le verrou par client les mêlerait). Seul le
+  # dossier du socket est monté, en lecture seule.
+  if ! SETUP_SITE=$site SETUP_TLS=$tls docker run -d --name "$SETUP_CADDY" -p 0.0.0.0:80:80 -p 0.0.0.0:443:443 --restart no \
+    -v "$STALMAIL_DIR/.setup/run:/run/stalmail-setup:ro" -v "$STALMAIL_DIR/setup/Caddyfile:/etc/caddy/Caddyfile:ro" \
+    -v "$SETUP_VOLUME:/data" -e SETUP_SITE -e SETUP_TLS "$image" >/dev/null; then
+    setup_teardown
+    die "le Caddy temporaire ne démarre pas (ports 80 et 443 déjà utilisés ?)"
+  fi
+  info "Obtention du certificat HTTPS pour $site (jusqu'à 90 s)…"
+  url=https://$site/setup/
+  setup_cert_wait "$tls" "$url" || setup_cert_fail "$site" "$ip"
+}
+
+# Phase « name » (reprise après la bascule, stalmail en service) : /setup/ ouvert dans stalmail-web par la surcharge.
+setup_web_name() {
+  local port
+  setup_server_start "$1" "$1"
+  touch "$STALMAIL_DIR/.setup/active"
+  if ! compose up -d --no-deps --wait stalmail-web; then
+    rm -f "$STALMAIL_DIR/.setup/active"
+    setup_stop_server
+    die "stalmail-web ne redémarre pas avec l'assistant : voir docker compose logs stalmail-web"
+  fi
+  port=$(env_get WEBMAIL_PORT)
+  url=$(webmail_origin "$(env_get MAIL_HOSTNAME)" "${port:-443}")/setup/
+}
+
+cmd_setup_web() {
+  local s=$STALMAIL_DIR/.setup ip code url port c
+  if [[ -e $s/done || (-e $ENV_FILE && ! -e $s/state.json) ]]; then
+    port=$(env_get WEBMAIL_PORT)
+    info "stalmail est déjà installé sur ce serveur : $(webmail_origin "$(env_get MAIL_HOSTNAME)" "${port:-443}")/"
+    return 0
+  fi
+  check_deps
+  for c in python3 setsid; do command -v "$c" >/dev/null || die "commande manquante : $c"; done
+  mkdir -m 700 "$s" 2>/dev/null || chmod 700 "$s"
+  ip=$(setup_public_ip) || die "$ip"
+  if [[ -e $s/state.json && -n $(compose ps -q stalmail-web 2>/dev/null) ]]; then
+    setup_web_name "$ip"
+  else
+    setup_web_ip "$ip"
+  fi
+  info ""
+  info "════════════════════════════════════════════════════════════"
+  info "  Assistant d'installation : $url"
+  info "  Code d'accès             : $code"
+  info "════════════════════════════════════════════════════════════"
+  info "Ouvrez cette adresse dans votre navigateur et saisissez le code : gardez ce code pour vous."
+}
+
 # ---------- Point d'entrée ----------
 
 main() {
@@ -2166,7 +2329,8 @@ main() {
       [[ -n ${STALMAIL_SELF_COPY:-} ]] || die "apply-upgrade : usage interne de ./install.sh upgrade"
       TMPFILES+=("$STALMAIL_SELF_COPY")
       cmd_apply_upgrade "$@" ;;
-    *) die "usage : $0 [install|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]" ;;
+    setup-web) cmd_setup_web ;;
+    *) die "usage : $0 [install|setup-web|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]" ;;
   esac
 }
 

@@ -40,7 +40,15 @@
 (setup-on) {
 	handle /setup/api/* {
 		header X-Content-Type-Options "nosniff"
-		reverse_proxy unix//run/stalmail-setup/setup.sock
+		# Requête lue en entier par Caddy (16 Kio au plus, comme le serveur) avant d'ouvrir le socket : un client lent
+		# n'occupe aucune des connexions du serveur de l'assistant. Tampon plus grand que la limite : à 16 Kio pile,
+		# un client qui annonce plus puis se tait ferait ouvrir le socket et y resterait (tests/stack.sh).
+		request_body {
+			max_size 16KiB
+		}
+		reverse_proxy unix//run/stalmail-setup/setup.sock {
+			request_buffers 32KiB
+		}
 	}
 	handle /setup/* {
 		root * /srv-setup

@@ -1565,5 +1565,123 @@ t "compose : pid mort ou autre processus → .setup/active supprimé, sans surch
 t "compose : active sans server.pid → supprimé" bash -c "$cws"'
   touch "$d/.setup/active"; compose ps; ! grep -q compose.setup.yml "$d/args" && [[ ! -e $d/.setup/active ]]'
 
+# setup_alive : un élément de argv se termine par /setup/server.py, lancé par python (pas un éditeur ouvert dessus)
+sa='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
+  mkdir -p "$d/.setup" "$d/proc/42"; STALMAIL_DIR=$d STALMAIL_PROC=$d/proc; echo 42 > "$d/.setup/server.pid"'
+t "setup_alive : python3 /chemin/setup/server.py" bash -c "$sa"'
+  printf "python3\0-I\0/x/setup/server.py\0--dir\0/x\0" > "$d/proc/42/cmdline"; setup_alive'
+t "setup_alive : vim setup/server.py n'est pas l'assistant" bash -c "$sa"'
+  printf "vim\0setup/server.py\0" > "$d/proc/42/cmdline"; ! setup_alive'
+t "setup_alive : vim /x/setup/server.py n'est pas l'assistant" bash -c "$sa"'
+  printf "vim\0/x/setup/server.py\0" > "$d/proc/42/cmdline"; ! setup_alive'
+t "setup_alive : nom approchant refusé" bash -c "$sa"'
+  printf "python3\0/x/setup/server.py.bak\0" > "$d/proc/42/cmdline"; ! setup_alive'
+
+# setup-web : docker, curl, python3, setsid, sleep factices (PATH) ; le code n'apparaît dans aucun argument.
+sw='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
+  mkdir -p "$d/bin" "$d/proc" "$d/setup"; cd "$d"; echo 1.4.0 > VERSION; REALPY=$(command -v python3)
+  STALMAIL_DIR=$d STALMAIL_PROC=$d/proc ENV_FILE=.env PUBLIC_IP=203.0.113.5; export D=$d REALPY
+  cat > bin/docker <<\EOF
+#!/bin/bash
+echo "docker $*" >> "$D/args"
+[[ $1 == run ]] && echo "site=$SETUP_SITE tls=$SETUP_TLS" > "$D/runenv"
+[[ $1 == logs ]] && { echo "{\"level\":\"error\",\"msg\":\"challenge failed\",\"error\":\"acme: timeout\"}"; echo "serving initial configuration"; }
+[[ " $* " == *" ps -q stalmail-web "* && -e $D/web_running ]] && echo abc123
+exit 0
+EOF
+  cat > bin/curl <<\EOF
+#!/bin/bash
+echo "curl $*" >> "$D/args"
+[[ $* == *ipify* ]] && { echo "${IPIFY:-}"; exit 0; }
+[[ ! -e $D/cert_fail ]]
+EOF
+  cat > bin/python3 <<\EOF
+#!/bin/bash
+echo "python3 $*" >> "$D/args"
+[[ $1 == -c ]] && echo ABCDE-FGHJK
+exit 0
+EOF
+  cat > bin/setsid <<\EOF
+#!/bin/bash
+echo "setsid $*" >> "$D/args"
+echo "code=$STALMAIL_SETUP_CODE" > "$D/env"
+[[ -e $D/nosock ]] && exit 0
+while (($#)); do [[ $1 == --socket ]] && s=$2; shift; done
+echo 4242 > "$D/.setup/server.pid"; mkdir -p "$D/proc/4242"; printf "python3\0%s\0" "$D/setup/server.py" > "$D/proc/4242/cmdline"
+"$REALPY" -c "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" "$s"
+EOF
+  printf "#!/bin/sh\nexit 0\n" > bin/sleep
+  chmod +x bin/*; PATH=$d/bin:$PATH
+  kill() { echo "kill $*" >> "$d/kills"; rm -rf "${d:?}/proc/$1"; }
+  nocode() { ! grep -q ABCDE-FGHJK "$d/args"; }'
+t "setup-web : déjà installé (.setup/done) → message, code 0, sans docker" bash -c "$sw"'
+  mkdir .setup; touch .setup/done; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé sur ce serveur : https://mail.a.fr/"* ]] && ! grep -q "^docker" "$d/args" 2>/dev/null'
+t "setup-web : .env sans state.json → déjà installé" bash -c "$sw"'
+  echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé"* ]] && [[ ! -e $d/args ]]'
+t "setup-web phase ip : build, puis Caddy temporaire (ports publiés, socket en :ro, admin off)" bash -c "$sw"'
+  out=$(cmd_setup_web 2>&1) || { echo "$out"; exit 1; }
+  b=$(grep -n "^docker build -t stalmail-web:1.4.0 $d\$" args | cut -d: -f1); r=$(grep -n "^docker run -d --name stalmail-setup-caddy " args | cut -d: -f1)
+  [[ -n $b && -n $r ]] && ((b < r)) && grep -q "^docker rm -f stalmail-setup-caddy" args \
+  && grep "^docker run" args | grep -q -- "-p 0.0.0.0:80:80 -p 0.0.0.0:443:443 --restart no -v $d/.setup/run:/run/stalmail-setup:ro -v $d/setup/Caddyfile:/etc/caddy/Caddyfile:ro -v stalmail-setup-caddy-data:/data -e SETUP_SITE -e SETUP_TLS stalmail-web:1.4.0$" \
+  && ! grep -q -- "--network" args && [[ $(cat runenv) == "site=203.0.113.5 tls=ip" ]] \
+  && grep -q "^setsid python3 $d/setup/server.py --dir $d --socket $d/.setup/run/setup.sock --public-ip 203.0.113.5 --site 203.0.113.5$" args \
+  && grep -q "^curl -fsS --max-time 5 -o /dev/null https://203.0.113.5/setup/$" args \
+  && [[ $(cat env) == code=ABCDE-FGHJK ]] && nocode && [[ $(grep -c ABCDE-FGHJK <<<"$out") == 1 ]] \
+  && [[ $out == *"https://203.0.113.5/setup/"* && $out == *"gardez ce code pour vous"* ]] \
+  && [[ $(stat -c %a .setup) == 700 && $(stat -c %a .setup/server.log) == 600 ]]'
+t "setup-web : STALMAIL_SETUP_IMAGE → pas de build" bash -c "$sw"'
+  STALMAIL_SETUP_IMAGE=img:test cmd_setup_web >/dev/null 2>&1 && ! grep -q "^docker build" args && grep -q "^docker run .* img:test$" args'
+t "setup-web : state.json mais stalmail arrêté → phase ip" bash -c "$sw"'
+  mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  cmd_setup_web >/dev/null 2>&1 && grep -q "^docker run -d --name stalmail-setup-caddy" args'
+t "setup-web phase name : surcharge compose, pas de Caddy temporaire" bash -c "$sw"'
+  mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env; touch web_running
+  out=$(cmd_setup_web 2>&1) || { echo "$out"; exit 1; }
+  ! grep -qE "^docker (run|build|rm)" args && [[ -e .setup/active ]] \
+  && grep -q -- "-f $d/docker-compose.yml -f $d/compose.setup.yml .* up -d --no-deps --wait stalmail-web$" args \
+  && [[ $out == *"https://mail.a.fr/setup/"* ]] && nocode && [[ $(cat env) == code=ABCDE-FGHJK ]]'
+t "setup-web : certificat non obtenu → tout arrêté, erreurs ACME, commande de secours, code 1" bash -c "$sw"'
+  touch cert_fail; out=$(cmd_setup_web 2>&1); rc=$?
+  ((rc == 1)) && [[ $out == *"bash -s -- --hostname mail.votre-domaine.fr"* && $out == *"acme: timeout"* && $out != *"serving initial"* ]] \
+  && [[ $(grep -c "^curl .*/setup/" args) -ge 20 ]] \
+  && l=$(grep -n "^docker logs stalmail-setup-caddy" args | cut -d: -f1) && r=$(grep -n "^docker rm -f stalmail-setup-caddy" args | tail -n 1 | cut -d: -f1) \
+  && ((l < r)) && grep -q "^docker volume rm -f stalmail-setup-caddy-data" args && grep -q "^kill 4242" kills && nocode && [[ $out != *ABCDE-FGHJK* ]]'
+t "setup-web : socket absent → échec clair, pas de Caddy" bash -c "$sw"'
+  touch nosock; out=$(cmd_setup_web 2>&1); rc=$?
+  ((rc == 1)) && [[ $out == *"server.log"* ]] && ! grep -q "^docker run" args'
+t "setup-web : socket périmé supprimé avant le lancement" bash -c "$sw"'
+  mkdir -p .setup/run; "$REALPY" -c "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" .setup/run/setup.sock; touch nosock
+  (cmd_setup_web >/dev/null 2>&1); [[ $? == 1 ]] && ! grep -q "^docker run" args'
+t "setup-web : assistant précédent arrêté" bash -c "$sw"'
+  mkdir -p .setup proc/77; echo 77 > .setup/server.pid; printf "python3\0%s/setup/server.py\0" "$d" > proc/77/cmdline
+  cmd_setup_web >/dev/null 2>&1 && grep -q "^kill 77$" kills'
+t "setup-web : autre processus sous ce pid → pas tué" bash -c "$sw"'
+  mkdir -p .setup proc/77; echo 77 > .setup/server.pid; printf "vim\0setup/server.py\0" > proc/77/cmdline
+  cmd_setup_web >/dev/null 2>&1 && ! grep -q "^kill 77" kills 2>/dev/null'
+t "setup-web : nom de secours dont l'A désigne ce serveur" bash -c "$sw"'
+  resolve_a() { echo 203.0.113.5; }
+  out=$(STALMAIL_SETUP_HOSTNAME=mail.a.fr cmd_setup_web 2>&1) && [[ $(cat runenv) == "site=mail.a.fr tls=name" ]] \
+  && grep -q -- "--site mail.a.fr$" args && [[ $out == *"https://mail.a.fr/setup/"* ]]'
+t "setup-web : nom de secours sans le bon A → refus expliqué" bash -c "$sw"'
+  resolve_a() { echo 198.51.100.1; }
+  out=$(STALMAIL_SETUP_HOSTNAME=mail.a.fr cmd_setup_web 2>&1); [[ $? == 1 && $out == *"A"*"203.0.113.5"* ]] && ! grep -q "^setsid" args'
+t "setup-web : nom de secours invalide refusé" bash -c "$sw"'
+  out=$(STALMAIL_SETUP_HOSTNAME="a.fr}x" cmd_setup_web 2>&1); [[ $? == 1 ]] && ! grep -q "^setsid" args'
+t "setup-web : SETUP_TLS inconnu refusé" bash -c "$sw"'
+  (SETUP_TLS=bidon cmd_setup_web >/dev/null 2>&1); [[ $? == 1 ]] && ! grep -qs "^setsid" args'
+t "setup-web : SETUP_TLS=internal → curl -k" bash -c "$sw"'
+  SETUP_TLS=internal cmd_setup_web >/dev/null 2>&1 && grep -q "^curl -fsS --max-time 5 -o /dev/null -k https://203.0.113.5/setup/$" args'
+t "setup-web : IP locale publique ≠ ipify sans PUBLIC_IP → arrêt" bash -c "$sw"'
+  unset PUBLIC_IP; local_ipv4() { echo 198.51.100.7; }; export IPIFY=203.0.113.9
+  out=$(cmd_setup_web 2>&1); [[ $? == 1 && $out == *PUBLIC_IP* ]] && ! grep -q "^setsid" args'
+t "setup-web : IP locale privée → IP vue de l extérieur" bash -c "$sw"'
+  unset PUBLIC_IP; local_ipv4() { echo 10.0.0.2; }; export IPIFY=203.0.113.9
+  cmd_setup_web >/dev/null 2>&1 && grep -q -- "--public-ip 203.0.113.9 --site 203.0.113.9$" args'
+t "setup-web : PUBLIC_IP invalide refusée" bash -c "$sw"'
+  (PUBLIC_IP="1.2.3.4 x" cmd_setup_web >/dev/null 2>&1); [[ $? == 1 ]] && ! grep -q "^setsid" args'
+t "usage : setup-web listé" bash -c 'source ./install.sh; set +e; grep -q "setup-web" <<<"$(main nimporte 2>&1)"'
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))
