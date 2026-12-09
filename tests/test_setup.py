@@ -1,11 +1,19 @@
+import http.client
+import json
 import os
+import socket
 import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "setup"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "setup"))
 import wizard  # noqa: E402
+import server  # noqa: E402
 
 ALPHABET = set("ABCDEFGHJKMNPQRSTVWXYZ23456789")
 CODE = "ABCDE-ABCDE"
@@ -228,6 +236,550 @@ class RedactTest(unittest.TestCase):
 
     def test_short_secret_ignored(self):
         self.assertEqual(wizard.redact("a abc b", ["abc"]), "a abc b")
+
+
+# ---------- Serveur (server.py) : vrai serveur sur socket Unix, faux install.sh et faux docker ----------
+
+FAKE = os.path.join(HERE, "fixtures", "fake-install.sh")
+PW = "Ch0isi-Par-Marie-42"
+RELAY_PW = "R3layS3cret!x"
+ADMIN_SECRET = "Sup3rAdminS3cret"
+IP = "1.2.3.4"
+
+
+class UConn(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=10)
+        self.unix = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(10)
+        self.sock.connect(self.unix)
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = self.tmp.name
+        os.symlink(FAKE, os.path.join(self.d, "install.sh"))
+        self.fake = os.path.join(self.d, "fake")
+        bindir = os.path.join(self.fake, "bin")
+        os.makedirs(bindir)
+        docker = os.path.join(bindir, "docker")
+        with open(docker, "w") as f:
+            f.write('#!/bin/sh\necho "docker $*" >>"$FAKE_DIR/calls"\n')
+        os.chmod(docker, 0o755)
+        env = mock.patch.dict(os.environ, {"FAKE_DIR": self.fake, "PATH": bindir + ":" + os.environ["PATH"]})
+        env.start()
+        self.addCleanup(env.stop)
+        busy = mock.patch.object(server, "port_busy", lambda p: False)
+        busy.start()
+        self.addCleanup(busy.stop)
+        self.clock = Clock()
+        self.sock = os.path.join(self.d, "s.sock")
+        self.token = None
+        self.th = None
+
+    def start(self, site=IP):
+        self.app = server.App(self.d, IP, site, wizard.Gate(CODE, clock=self.clock), clock=self.clock)
+        self.httpd = server.make_server(self.sock, self.app)
+        self.th = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.th.start()
+        self.addCleanup(self._stop)
+
+    def _stop(self):
+        if self.th.is_alive():
+            self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def p(self, *parts):
+        return os.path.join(self.d, *parts)
+
+    def calls(self):
+        try:
+            with open(os.path.join(self.fake, "calls")) as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
+    def req(self, method, path, body=None, host=IP, headers=None, raw=None):
+        h = {"Host": host, "Origin": f"https://{host}", "X-Forwarded-For": "203.0.113.5"}
+        if self.token:
+            h["Cookie"] = f"{server.COOKIE}={self.token}"
+        data = raw
+        if method == "POST":
+            h["Content-Type"] = "application/json"
+            if data is None:
+                data = json.dumps(body or {}).encode()
+        h.update(headers or {})
+        h = {k: v for k, v in h.items() if v is not None}
+        c = UConn(self.sock)
+        c.request(method, "/setup/api" + path, data, h)
+        r = c.getresponse()
+        out = r.read()
+        c.close()
+        return r.status, (json.loads(out) if out else None), r
+
+    def raw(self, data):
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(10)
+        s.connect(self.sock)
+        s.sendall(data)
+        out = s.recv(4096).decode()
+        s.close()
+        return int(out.split()[1])
+
+    def login(self, host=IP):
+        st, _, r = self.req("POST", "/login", {"code": CODE}, host=host)
+        self.assertEqual(st, 204)
+        self.token = r.getheader("Set-Cookie").split(";")[0].split("=", 1)[1]
+        return r
+
+    def to_checks(self, password=PW):
+        self.login()
+        self.assertEqual(self.req("POST", "/domain", {"domain": "a.fr", "hostname": "mail.a.fr"})[0], 204)
+        st, b, _ = self.req("POST", "/account", {"name": "Marie", "email": "moi@a.fr", "password": password})
+        self.assertEqual(st, 204, b)
+        self.assertEqual(self.app.state.step, "checks")
+
+    def wait(self, cond, what):
+        end = time.monotonic() + 5
+        while not cond():
+            if time.monotonic() > end:
+                self.fail(f"délai dépassé : {what}")
+            time.sleep(0.02)
+
+    def wait_install(self):
+        """Interroge /state (ce qui valide la bascule) jusqu'à la fin de l'installation."""
+        self.wait(lambda: not self.req("GET", "/state")[1]["running"], "fin de l'installation")
+        return self.req("GET", "/state")[1]
+
+    def to_dns(self):
+        self.to_checks()
+        self.assertEqual(self.req("POST", "/checks")[0], 200)
+        self.assertEqual(self.req("POST", "/install")[0], 202)
+        st = self.wait_install()
+        self.assertEqual(st["step"], "dns", st)
+
+    def write_env(self):
+        with open(self.p(".env"), "w") as f:
+            f.write(f"MAIL_HOSTNAME='mail.a.fr'\nADMIN_EMAIL='moi@a.fr'\nADMIN_EMAIL_PASSWORD='{PW}'\n"
+                    f"STALWART_RECOVERY_ADMIN='admin:{ADMIN_SECRET}'\nRELAY_PASS='{RELAY_PW}'\n")
+
+    # --- accès ---
+
+    def test_requires_session(self):
+        self.start()
+        self.assertEqual(self.req("GET", "/state")[0], 401)
+
+    def test_post_without_origin_403(self):
+        self.start()
+        self.login()
+        self.assertEqual(self.req("POST", "/domain", {}, headers={"Origin": None})[0], 403)
+
+    def test_sec_fetch_site_cross_403(self):
+        self.start()
+        self.login()
+        for v in ("cross-site", "same-site", "none"):
+            self.assertEqual(self.req("GET", "/state", headers={"Sec-Fetch-Site": v})[0], 403, v)
+        self.assertEqual(self.req("GET", "/state", headers={"Sec-Fetch-Site": "same-origin"})[0], 200)
+
+    def test_login_checks_host(self):
+        self.start()
+        st, _, r = self.req("POST", "/login", {"code": CODE}, host="evil.example")
+        self.assertEqual(st, 421)
+        self.assertIsNone(r.getheader("Set-Cookie"))
+
+    def test_fallback_site_host_allowed(self):
+        self.start(site="mail.a.fr")
+        self.login(host="mail.a.fr:443")
+        self.assertEqual(self.req("GET", "/state", host="mail.a.fr:443")[0], 200)
+        self.assertEqual(self.req("GET", "/state", host=IP)[0], 421)
+
+    def test_login_sets_strict_cookie(self):
+        self.start()
+        c = self.login().getheader("Set-Cookie")
+        for part in ("__Host-stalmail-setup=", "Secure", "HttpOnly", "SameSite=Strict", "Path=/"):
+            self.assertIn(part, c)
+        self.assertEqual(self.app.state.step, "domain")
+
+    def test_login_wrong_code_and_lockout(self):
+        self.start()
+        for _ in range(4):
+            self.assertEqual(self.req("POST", "/login", {"code": "WRONG"})[0], 401)
+        st, b, r = self.req("POST", "/login", {"code": "WRONG"})
+        self.assertEqual(st, 429)
+        self.assertEqual(b["retryAfter"], 30)
+        self.assertEqual(self.req("POST", "/login", {"code": CODE})[0], 429)
+
+    def test_bad_host_421(self):
+        self.start()
+        self.login()
+        for h in ("evil.example", "1.2.3.4.evil.example", ""):
+            self.assertEqual(self.req("GET", "/state", host=h)[0], 421, h)
+
+    def test_post_without_json_415(self):
+        self.start()
+        self.login()
+        self.assertEqual(self.req("POST", "/domain", headers={"Content-Type": "text/plain"})[0], 415)
+
+    def test_cross_origin_403(self):
+        self.start()
+        self.login()
+        self.assertEqual(self.req("POST", "/domain", {}, headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.req("POST", "/domain", {}, headers={"Origin": "http://1.2.3.4"})[0], 403)
+
+    def test_body_too_large_413(self):
+        self.start()
+        self.login()
+        head = (f"POST /setup/api/domain HTTP/1.1\r\nHost: 1.2.3.4\r\nOrigin: https://1.2.3.4\r\n"
+                f"Cookie: {server.COOKIE}={self.token}\r\nContent-Type: application/json\r\n")
+        # le serveur répond sans lire le corps : en-têtes seuls
+        self.assertEqual(self.raw((head + "Content-Length: 17000\r\n\r\n").encode()), 413)
+        self.assertEqual(self.raw((head + "Content-Length: -1\r\n\r\n").encode()), 400)
+
+    def test_missing_length_411_and_chunked_400(self):
+        self.start()
+        head = ("POST /setup/api/login HTTP/1.1\r\nHost: 1.2.3.4\r\nOrigin: https://1.2.3.4\r\n"
+                "Content-Type: application/json\r\n")
+        self.assertEqual(self.raw((head + "\r\n").encode()), 411)
+        self.assertEqual(self.raw((head + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n").encode()), 400)
+
+    def test_malformed_requests(self):
+        self.start()
+        head = ("POST /setup/api/login HTTP/1.1\r\nHost: 1.2.3.4\r\nOrigin: https://1.2.3.4\r\n"
+                "Content-Type: application/json\r\n")
+        self.assertEqual(self.raw((head + "Content-Length: \u00b2\r\n\r\n").encode("latin-1")), 400)
+        self.assertEqual(self.raw((head + "Host: 1.2.3.4\r\nContent-Length: 2\r\n\r\n{}").encode()), 400)
+        self.assertEqual(self.raw(b"GET /x HTTP/2.0\r\n\r\n"), 505)
+        self.assertEqual(self.raw(b"PUT /setup/api/state HTTP/1.1\r\nHost: 1.2.3.4\r\n\r\n"), 501)
+
+    def test_unknown_path_404_and_headers(self):
+        self.start()
+        self.login()
+        st, _, r = self.req("GET", "/nope")
+        self.assertEqual(st, 404)
+        st, _, r = self.req("GET", "/state")
+        self.assertEqual(r.getheader("Cache-Control"), "no-store")
+        self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+        self.assertTrue(r.getheader("Content-Type").startswith("application/json"))
+
+    def test_control_chars_refused(self):
+        self.start()
+        self.login()
+        st, b, _ = self.req("POST", "/domain", {"domain": "a.fr\nX=1", "hostname": "mail.a.fr"})
+        self.assertEqual(st, 400)
+        self.assertNotIn("validate", self.calls())
+
+    # --- écrans ---
+
+    def test_domain_a_mismatch_409(self):
+        self.start()
+        self.login()
+        with mock.patch.dict(os.environ, {"FAKE_CHECK_OUT": '{"ip":"1.2.3.4","a":"9.9.9.9","ptr":"","port25":"ok",'
+                                                            '"disk_free_kb":10485760}'}):
+            st, b, _ = self.req("POST", "/domain", {"domain": "a.fr", "hostname": "mail.a.fr"})
+        self.assertEqual(st, 409)
+        self.assertEqual((b["a"], b["ip"]), ("9.9.9.9", IP))
+        self.assertEqual(self.app.state.step, "domain")
+
+    def test_domain_validation_error_400(self):
+        self.start()
+        self.login()
+        with mock.patch.dict(os.environ, {"FAKE_VALIDATE_OUT": '{"ok":false,"field":"hostname","error":"nom invalide"}'}):
+            st, b, _ = self.req("POST", "/domain", {"domain": "a.fr", "hostname": "x"})
+        self.assertEqual((st, b["field"]), (400, "hostname"))
+
+    def test_account_short_password_400(self):
+        self.start()
+        self.login()
+        self.req("POST", "/domain", {"domain": "a.fr", "hostname": "mail.a.fr"})
+        st, _, _ = self.req("POST", "/account", {"name": "M", "email": "moi@a.fr", "password": "court"})
+        self.assertEqual(st, 400)
+        st, _, _ = self.req("POST", "/account", {"name": "M", "email": "moi@a.fr", "password": None})
+        self.assertEqual(st, 204)
+        self.assertGreaterEqual(len(self.app.state.answers["password"]), 20)
+
+    def test_checks_disk_409(self):
+        self.start()
+        self.to_checks()
+        with mock.patch.dict(os.environ, {"FAKE_CHECK_OUT": '{"ip":"1.2.3.4","a":"1.2.3.4","ptr":"","port25":"closed",'
+                                                            '"disk_free_kb":1000}'}):
+            st, b, _ = self.req("POST", "/checks")
+        self.assertEqual((st, b["diskOk"], b["port25"]), (409, False, "closed"))
+        self.assertEqual(self.req("POST", "/install")[0], 409)
+
+    def test_cannot_install_before_checks(self):
+        self.start()
+        self.login()
+        self.assertEqual(self.req("POST", "/install")[0], 409)
+        self.to_checks()
+        self.assertEqual(self.req("POST", "/install")[0], 409)  # /checks pas encore passé
+
+    # --- installation ---
+
+    def test_switching_served_before_cut(self):
+        self.start()
+        self.to_checks()
+        self.req("POST", "/checks")
+        self.assertEqual(self.req("POST", "/install")[0], 202)
+        self.wait(lambda: self.app.state.switching, "bascule annoncée")
+        time.sleep(0.2)
+        self.assertNotIn("docker rm", self.calls())
+        self.assertFalse(os.path.exists(self.p(".setup", "active")))
+        self.assertTrue(self.req("GET", "/state")[1]["switching"])
+        self.wait_install()
+        c = self.calls()
+        self.assertIn("docker rm -f stalmail-setup-caddy", c)
+        self.assertLess(c.index("wizard build"), c.index("docker rm"))
+        self.assertLess(c.index("docker rm"), c.index("\ninstall\n"))
+        self.assertTrue(os.path.exists(self.p(".setup", "active")))
+
+    def test_switch_proceeds_after_timeout(self):
+        self.start()
+        self.to_checks()
+        self.req("POST", "/checks")
+        self.req("POST", "/install")
+        self.wait(lambda: self.app.state.switching, "bascule annoncée")
+        self.clock.t += 11
+        self.wait(lambda: "docker rm" in self.calls(), "coupure après 10 s")
+        self.wait(lambda: not self.app.state.running, "fin de l'installation")  # avant le nettoyage du dossier
+
+    def test_concurrent_install_one_wins(self):
+        self.start()
+        self.to_checks()
+        self.req("POST", "/checks")
+        res, go = [], threading.Barrier(2)
+
+        def post():
+            go.wait()
+            res.append(self.req("POST", "/install")[0])
+        ts = [threading.Thread(target=post) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(sorted(res), [202, 409])
+        self.wait_install()
+
+    def test_install_log_redacted(self):
+        self.write_env()
+        self.start()
+        out = "\n".join(["Démarrage", f"mot de passe : {PW}", "Mot de passe (affiché une seule fois) : zzz",
+                         f"admin {ADMIN_SECRET}", f"relais {RELAY_PW}", "Fin"])
+        with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": out}):
+            self.to_dns()
+        log = "\n".join(self.req("GET", "/state")[1]["log"])
+        self.assertIn("Démarrage", log)
+        self.assertIn("Fin", log)
+        with open(self.p(".setup", "state.json")) as f:
+            disk = f.read()
+        for text in (log, disk):
+            for secret in (PW, ADMIN_SECRET, RELAY_PW, "Mot de passe", "zzz"):
+                self.assertNotIn(secret, text)
+
+    def test_secrets_not_in_argv(self):
+        self.start()
+        self.to_checks()
+        st, b, _ = self.req("POST", "/relay", {"host": "smtp.relais.fr", "port": "587", "user": "u", "pass": RELAY_PW})
+        self.assertEqual(st, 204, b)
+        self.req("POST", "/checks")
+        self.req("POST", "/install")
+        self.wait_install()
+        c = self.calls()
+        self.assertIn("install", c)
+        self.assertNotIn(PW, c)
+        self.assertNotIn(RELAY_PW, c)
+        with open(os.path.join(self.fake, "env.install")) as f:
+            env = f.read()
+        self.assertIn(f"ADMIN_EMAIL_PASSWORD={PW}", env)
+        self.assertIn(f"RELAY_PASS={RELAY_PW}", env)
+        self.assertIn("STALMAIL_ASSUME_YES=1", env)
+        self.assertIn("STALMAIL_WIZARD=1", env)
+        with open(self.p(".setup", "state.json")) as f:
+            self.assertNotIn(RELAY_PW, f.read())
+
+    def test_code_not_in_child_env(self):
+        with mock.patch.dict(os.environ, {"STALMAIL_SETUP_CODE": CODE}):
+            self.assertEqual(server.take_code(), CODE)
+            self.assertNotIn("STALMAIL_SETUP_CODE", os.environ)
+            os.environ["STALMAIL_SETUP_CODE"] = CODE  # même s'il revenait : jamais transmis
+            self.start()
+            self.to_checks()
+        with open(os.path.join(self.fake, "env.validate")) as f:
+            env = f.read()
+        self.assertNotIn("STALMAIL_SETUP_CODE", env)
+        self.assertNotIn("ABCDE", env)
+
+    def test_install_password_refused_returns_to_account(self):
+        self.start()
+        with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": "Erreur : mot de passe refusé par le serveur (faible). "
+                                                              "Relancez ./install.sh", "FAKE_INSTALL_RC": "1"}):
+            self.to_checks()
+            self.req("POST", "/checks")
+            self.req("POST", "/install")
+            st = self.wait_install()
+        self.assertEqual(st["step"], "account")
+        self.assertIn("mot de passe refusé", st["error"])
+        self.assertNotIn("password", self.app.state.answers)
+
+    def test_install_failure_keeps_step(self):
+        self.start()
+        with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": "étape\nErreur : Stalwart ne répond pas", "FAKE_INSTALL_RC": "1"}):
+            self.to_checks()
+            self.req("POST", "/checks")
+            self.req("POST", "/install")
+            st = self.wait_install()
+        self.assertEqual((st["step"], st["error"]), ("install", "Stalwart ne répond pas"))
+        self.assertEqual(self.req("POST", "/install")[0], 202)  # réessai, sans nouvelle bascule
+        st = self.wait_install()
+        self.assertEqual(self.calls().count("wizard build"), 1)
+
+    def test_validate_failure_returns_to_screen(self):
+        self.start()
+        self.to_checks()
+        self.req("POST", "/checks")
+        with mock.patch.dict(os.environ, {"FAKE_VALIDATE_OUT": '{"ok":false,"field":"domain","error":"domaine refusé"}'}):
+            self.req("POST", "/install")
+            st = self.wait_install()
+        self.assertEqual((st["step"], st["error"]), ("domain", "domaine refusé"))
+        self.assertNotIn("wizard build", self.calls())
+
+    def test_state_after_relogin_during_install(self):
+        self.start()
+        with mock.patch.dict(os.environ, {"FAKE_BUILD_OUT": "construction en cours"}):
+            self.to_checks()
+            self.req("POST", "/checks")
+            self.req("POST", "/install")
+            self.wait(lambda: self.app.state.switching, "bascule annoncée")
+        self.token = None
+        self.login()
+        st = self.req("GET", "/state")[1]
+        self.assertEqual((st["step"], st["running"]), ("install", True))
+        self.assertIn("construction en cours", st["log"])
+        self.wait_install()
+
+    def test_routes_locked_after_dns(self):
+        self.start()
+        self.to_dns()
+        for path in ("/relay", "/install", "/domain", "/account", "/checks", "/finish"):
+            self.assertEqual(self.req("POST", path, {})[0], 409, path)
+        self.assertEqual(self.req("GET", "/summary")[0], 409)
+        self.assertEqual(self.req("GET", "/dns")[0], 200)
+
+    def test_dns_cache_and_refresh_services(self):
+        self.start()
+        self.to_dns()
+        dns = '{"records":[{"name":"mta-sts.a.fr","type":"CNAME","value":"mail.a.fr.","ok":true}],"readable":true}'
+        with mock.patch.dict(os.environ, {"FAKE_DNS_OUT": dns}):
+            self.assertEqual(self.req("GET", "/dns")[0], 200)
+            self.req("GET", "/dns")
+            self.assertEqual(self.calls().count("wizard dns"), 1)
+            self.assertNotIn("wizard services", self.calls())
+            st, b, _ = self.req("POST", "/dns/refresh")
+            self.assertEqual((st, b["records"][0]["ok"]), (200, True))
+            self.req("POST", "/dns/refresh")
+        self.assertEqual(self.calls().count("wizard services"), 1)
+
+    def test_summary_at_done(self):
+        self.write_env()
+        self.start()
+        self.to_dns()
+        self.assertEqual(self.req("POST", "/done")[0], 204)
+        st, b, _ = self.req("GET", "/summary")
+        self.assertEqual(st, 200)
+        self.assertEqual((b["webmail"], b["email"], b["password"]), ("https://mail.a.fr/", "moi@a.fr", PW))
+        self.assertEqual(b["checks"]["port25"], "ok")
+        self.assertEqual(b["dnsMissing"], [])
+
+    # --- arrêt ---
+
+    def test_finish_cleans_up(self):
+        self.start()
+        self.to_dns()
+        self.req("POST", "/done")
+        with mock.patch.dict(os.environ, {"FAKE_DETACH_WAIT": "1"}):
+            st, _, _ = self.req("POST", "/finish")
+            self.assertEqual(st, 204)
+            open(os.path.join(self.fake, "go"), "w").close()
+            self.th.join(5)
+        self.assertFalse(self.th.is_alive())
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "detach-timeout")))
+        self.assertIn("wizard detach", self.calls())
+        self.assertFalse(os.path.exists(self.p(".setup", "state.json")))
+        self.assertTrue(os.path.exists(self.p(".setup", "done")))
+
+    def test_idle_shutdown_keeps_state(self):
+        self.start()
+        self.login()
+        self.req("POST", "/domain", {"domain": "a.fr", "hostname": "mail.a.fr"})
+        self.clock.t += 7199
+        self.assertFalse(self.app.idle_check())
+        self.clock.t += 1
+        self.assertTrue(self.app.idle_check())
+        self.th.join(5)
+        self.assertFalse(self.th.is_alive())
+        self.assertTrue(os.path.exists(self.p(".setup", "state.json")))
+        self.assertFalse(os.path.exists(self.p(".setup", "done")))
+        c = self.calls()
+        self.assertIn("docker rm -f stalmail-setup-caddy", c)
+        self.assertIn("docker volume rm -f stalmail-setup-caddy-data", c)
+        self.assertNotIn("detach", c)
+
+    def test_polling_does_not_extend_life(self):
+        self.start()
+        self.login()
+        for _ in range(11):
+            self.clock.t += 600
+            self.assertEqual(self.req("GET", "/state")[0], 200)
+            self.assertFalse(self.app.idle_check())
+        self.clock.t += 600
+        self.assertTrue(self.app.idle_check())
+
+    def test_post_extends_life_but_not_past_24h(self):
+        self.start()
+        self.login()
+        for _ in range(47):
+            self.clock.t += 1800
+            self.req("POST", "/domain", {"domain": "a.fr", "hostname": "mail.a.fr"})
+            self.assertFalse(self.app.idle_check())
+        self.clock.t += 1800
+        self.assertTrue(self.app.idle_check())
+
+    def test_auto_stop_after_dns_full_cleanup(self):
+        self.start()
+        self.to_dns()
+        self.clock.t += 3600
+        self.req("POST", "/dns/refresh")
+        self.clock.t += 3600
+        self.assertTrue(self.app.idle_check())
+        self.th.join(5)
+        self.assertFalse(self.th.is_alive())
+        self.assertIn("wizard detach", self.calls())
+        self.assertFalse(os.path.exists(self.p(".setup", "state.json")))
+        self.assertTrue(os.path.exists(self.p(".setup", "done")))
+
+    # --- reprise ---
+
+    def test_restart_resets_running(self):
+        os.makedirs(self.p(".setup"))
+        wizard.State(step="install", running=True, switching=True,
+                     answers={"hostname": "mail.a.fr", "password": "x" * 12}).save(self.p(".setup", "state.json"))
+        self.start()
+        s = self.app.state
+        self.assertEqual((s.step, s.running, s.switching), ("install", False, False))
+        self.assertIn("relancez", s.error)
+        self.assertNotIn("password", s.answers)
+
+    def test_corrupt_state_set_aside(self):
+        os.makedirs(self.p(".setup"))
+        with open(self.p(".setup", "state.json"), "w") as f:
+            f.write('{"step": "nimporte"')
+        self.start()
+        self.assertEqual(self.app.state.step, "welcome")
+        self.assertTrue(os.path.exists(self.p(".setup", "state.json.bad")))
 
 
 if __name__ == "__main__":
