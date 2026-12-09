@@ -446,14 +446,17 @@ ensure() {
 }
 
 provision_acme() {
-  local domain_id=$1 pid mode resp
+  local domain_id=$1 pid mode resp desc
   resp=$(jq -cn '[["x:AcmeProvider/get", {ids: null}, "g"]]' | stalwart_api) || die "interrogation impossible : AcmeProvider"
   pid=$(jq -r --arg d "$ACME_DIRECTORY" '[.methodResponses[0][1].list[] | select(.directory == $d) | .id][0] // empty' <<<"$resp")
   if [[ -z $pid ]]; then
-    pid=$(jq -cn --arg d "$ACME_DIRECTORY" --arg c "mailto:$ADMIN_EMAIL" \
-      '[["x:AcmeProvider/set", {create: {a: {directory: $d, challengeType: "Http01", contact: {($c): true}}}}, "s"]]' \
-      | stalwart_api | jq -r '.methodResponses[0][1].created.a.id // empty')
-    [[ -n $pid ]] || die "création impossible : AcmeProvider"
+    # Stalwart 1.2.4 : contact = adresse nue (« mailto: » refusé) et description obligatoire.
+    resp=$(jq -cn --arg d "$ACME_DIRECTORY" --arg c "$ADMIN_EMAIL" --arg n "Let's Encrypt" '[["x:AcmeProvider/set",
+        {create: {a: {description: $n, directory: $d, challengeType: "Http01", contact: {($c): true}}}}, "s"]]' \
+      | stalwart_api) || die "création impossible : AcmeProvider"
+    pid=$(jq -r '.methodResponses[0][1].created.a.id // empty' <<<"$resp")
+    desc=$(jq -r '.methodResponses[0][1].notCreated.a.description // empty' <<<"$resp")
+    [[ -n $pid ]] || die "création impossible : AcmeProvider${desc:+ ($desc)}"
     info "  AcmeProvider : créé" >&2
   else
     info "  AcmeProvider : existe" >&2

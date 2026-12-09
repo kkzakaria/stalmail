@@ -11,6 +11,9 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - Installation en une ligne (`curl … | sudo bash`) sur un serveur Ubuntu 22.04, 24.04, 26.04 ou Debian 12, 13 vierge : Docker installé, dernière version signée vérifiée, puis assistant d'installation dans le navigateur, sur l'IP du serveur (certificat Let's Encrypt pour l'IP) et protégé par un code affiché dans le terminal. Domaine, premier compte, vérifications (port 25, reverse DNS, espace disque), relais SMTP, installation, enregistrements DNS vérifiés en direct, récapitulatif ; l'assistant s'arrête ensuite et `/setup/` disparaît.
 - `./install.sh setup-web` : (re)lance l'assistant avec un nouveau code ; il reprend à l'écran où il était. Option `--hostname` de la ligne d'installation si le certificat pour l'IP est impossible.
 
+### Corrigé
+- Installation neuve avec certificat Let's Encrypt : elle échouait sur « création impossible : AcmeProvider » depuis Stalwart 1.2.4 (stalmail 1.3.0).
+
 ### Migration
 - Rien à faire pour une installation existante : `./install.sh`, `upgrade`, `status` et `dns` ne changent pas, et `setup-web` répond « déjà installé ».
 

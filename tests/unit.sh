@@ -508,6 +508,32 @@ t "relais : notUpdated → die, jamais relay" bash -c '
   ( provision_relay ) >/dev/null 2>&1; rc=$?
   [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
 
+# AcmeProvider (Stalwart 1.2.4) : contact = adresse nue, description présente ; raison du refus affichée
+# shellcheck disable=SC2016
+t "provision_acme : contact sans mailto:, description présente" bash -c '
+  source ./install.sh; set +e
+  ADMIN_EMAIL=moi@a.fr ACME_DIRECTORY=https://acme.test/dir MAIL_HOSTNAME=mail.a.fr
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *AcmeProvider/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[]},\"g\"]]}" ;;
+      *AcmeProvider/set*) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"created\":{\"a\":{\"id\":\"p1\"}}},\"s\"]]}" ;;
+      *Domain/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"certificateManagement\":{\"@type\":\"Automatic\"}}]},\"g\"]]}" ;;
+    esac; }
+  provision_acme d1 2>/dev/null
+  jq -e ".[0][1].create.a | .contact == {\"moi@a.fr\": true} and .description == \"Let'"'"'s Encrypt\"" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "provision_acme : notCreated → raison de Stalwart dans le message" bash -c '
+  source ./install.sh; set +e
+  ADMIN_EMAIL=moi@a.fr ACME_DIRECTORY=https://acme.test/dir
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *AcmeProvider/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[]},\"g\"]]}" ;;
+      *AcmeProvider/set*) echo "{\"methodResponses\":[[\"s\",{\"notCreated\":{\"a\":{\"type\":\"invalidPatch\",\"description\":\"Invalid email address\"}}},\"s\"]]}" ;;
+    esac; }
+  out=$( (provision_acme d1) 2>&1 ); rc=$?
+  [[ $rc != 0 && $out == *"création impossible : AcmeProvider (Invalid email address)"* ]]'
+
 # Noms d'API de Stalwart 1.0 (serverHostname → invalidProperties ; tlsImplicit et address → invalidPatch)
 # shellcheck disable=SC2016
 t "bootstrap 1.0 : defaultHostname et journaux sans couleurs" bash -c '
