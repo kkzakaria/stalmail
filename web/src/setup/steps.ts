@@ -115,8 +115,9 @@ function kind(r: DnsRecord, domain: string): { rank: number; essential: boolean;
 function fields(r: DnsRecord, domain: string): DnsField[] {
   const t = r.type.toUpperCase();
   const name = field('Nom', relName(r.name, domain));
+  const { priority, server } = splitMx(r.value);
+  if (t === 'MX' && !priority) return [field('Type', t, false), name, field('Valeur', r.value.trim())];
   if (t === 'MX') {
-    const { priority, server } = splitMx(r.value);
     return [field('Type', t, false), name, field('Serveur', server), field('Priorité', priority, false)];
   }
   const label = t === 'A' || t === 'AAAA' ? 'Adresse IP' : t === 'CNAME' ? 'Cible' : 'Contenu';
@@ -139,10 +140,18 @@ export function dnsRows(records: DnsRecord[], domain: string): DnsRow[] {
 // Fichier de zone (RFC 1035, format BIND) à importer chez le fournisseur : ces enregistrements seulement,
 // sans SOA ni NS (refusés ou en conflit chez OVH, GoDaddy…). Cibles en nom complet avec point final (Cloudflare).
 const fqdn = (s: string) => `${noDot(s)}.`;
+// Chaînes de 255 octets au plus (UTF-8). Hors ASCII imprimable (contrôles, accents) : \DDD octet par octet,
+// le fichier reste en ASCII et les chaînes recollées redonnent les octets exacts ; " et \ échappés.
 const txt = (v: string) => {
+  const bytes = new TextEncoder().encode(v);
   const parts: string[] = [];
-  for (let i = 0; i < v.length; i += 255) parts.push(v.slice(i, i + 255)); // ≤ 255 caractères par chaîne
-  return (parts.length ? parts : ['']).map((p) => `"${p.replace(/[\\"]/g, '\\$&')}"`).join(' ');
+  for (let i = 0; i < bytes.length || i === 0; i += 255) {
+    let s = '';
+    for (const b of bytes.subarray(i, i + 255))
+      s += b < 0x20 || b > 0x7e ? `\\${String(b).padStart(3, '0')}` : b === 0x22 || b === 0x5c ? `\\${String.fromCharCode(b)}` : String.fromCharCode(b);
+    parts.push(`"${s}"`);
+  }
+  return parts.join(' ');
 };
 export function zoneFile(domain: string, records: DnsRecord[]): string {
   const d = noDot(domain);
@@ -152,8 +161,9 @@ export function zoneFile(domain: string, records: DnsRecord[]): string {
     let rdata = r.value.trim();
     if (t === 'TXT') rdata = txt(r.value);
     else if (t === 'MX') {
+      // Sans priorité lisible : valeur brute, comme à l'écran.
       const { priority, server } = splitMx(rdata);
-      rdata = `${priority || 10} ${fqdn(server)}`;
+      if (priority) rdata = `${priority} ${fqdn(server)}`;
     } else if (t === 'CNAME') rdata = fqdn(rdata);
     // Commentaire lu par Cloudflare (« DNS uniquement », nuage gris), ignoré ailleurs.
     const cf = t === 'A' || t === 'AAAA' || t === 'CNAME' ? ' ; cf-proxied:false' : '';

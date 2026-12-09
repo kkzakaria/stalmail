@@ -142,3 +142,26 @@ describe('zoneFile', () => {
     expect(lines[7]).toBe('_x.locagesst.com. 3600 IN TXT "a\\"b\\\\c"');
   });
 });
+
+describe('zoneFile : octets, contrôles, MX', () => {
+  const line = (r: DnsRecord) => zoneFile('x.fr', [r]).trimEnd().split('\n')[3];
+  const chunks = (l: string) => l.split(' IN TXT ')[1].match(/"(?:[^"\\]|\\.)*"/g)!;
+  const bytesOf = (c: string) => c.slice(1, -1).replace(/\\\d{3}|\\./g, '_').length;
+  it('coupe à 255 octets, accents en \\DDD, octets exacts une fois recollés', () => {
+    const l = line({ name: 'x.fr', type: 'TXT', value: 'é'.repeat(200), ok: false }); // 400 octets
+    const c = chunks(l);
+    expect(c.map(bytesOf)).toEqual([255, 145]);
+    const back = c.flatMap((s) => s.slice(1, -1).match(/\\\d{3}|\\.|./g)!.map((t) => (t.length === 4 ? Number(t.slice(1)) : t.at(-1)!.charCodeAt(0))));
+    expect(new TextDecoder().decode(new Uint8Array(back))).toBe('é'.repeat(200));
+    expect(l).not.toMatch(/[^\x20-\x7e]/);
+    expect(l).toContain('\\195\\169');
+  });
+  it('caractères de contrôle en \\DDD', () => {
+    expect(line({ name: 'x.fr', type: 'TXT', value: 'a\tb\u007f', ok: false })).toBe('x.fr. 3600 IN TXT "a\\009b\\127"');
+  });
+  it('MX sans priorité : valeur brute, à l’écran comme dans le fichier', () => {
+    const r = { name: 'x.fr', type: 'MX', value: 'mail.x.fr.', ok: false };
+    expect(line(r)).toBe('x.fr. 3600 IN MX mail.x.fr.');
+    expect(dnsRows([r], 'x.fr')[0].fields.map((f) => [f.label, f.value])).toEqual([['Type', 'MX'], ['Nom', '@'], ['Valeur', 'mail.x.fr.']]);
+  });
+});

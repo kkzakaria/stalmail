@@ -118,7 +118,7 @@ export function CopyButton({ text, name }: { text: string; name: string }) {
   );
 }
 
-const THE: Record<string, string> = { Nom: 'le nom', Serveur: 'le serveur', Cible: 'la cible', Contenu: 'le contenu', 'Adresse IP': 'l’adresse IP' };
+const THE: Record<string, string> = { Nom: 'le nom', Serveur: 'le serveur', Cible: 'la cible', Contenu: 'le contenu', Valeur: 'la valeur', 'Adresse IP': 'l’adresse IP' };
 
 // Un enregistrement DNS, champ par champ (écran DNS et nom du serveur manquant).
 export function RecordFields({ fields, record }: { fields: DnsField[]; record: string }) {

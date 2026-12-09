@@ -4,10 +4,12 @@ import { dnsRows, zoneFile, type DnsRecord, type DnsRow } from '../steps';
 import { Alert, Frame, RecordFields, useAction, type ScreenProps } from '../ui';
 
 // Un enregistrement : à faire → ouvert, champ par champ ; fait → grisé, replié (dépliable).
+// L'état ouvert n'est fixé qu'au premier affichage : « Vérifier à nouveau » ne replie pas une ligne devenue faite.
 function Row({ r, n, at }: { r: DnsRow; n?: number; at?: boolean }) {
+  const [open] = useState(!r.ok);
   return (
     <li>
-      <details className={r.ok ? 'rec-row ok' : 'rec-row'} open={!r.ok}>
+      <details className={r.ok ? 'rec-row ok' : 'rec-row'} open={open}>
         <summary>
           <span className="rec-ic" aria-hidden="true">
             {r.ok ? '✓' : ''}
@@ -52,7 +54,9 @@ export function Dns({ state, refresh, onError }: ScreenProps) {
     const a = document.createElement('a');
     a.href = url;
     a.download = `${domain}.zone.txt`;
+    document.body.append(a);
     a.click();
+    a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   const rows = recs ? dnsRows(recs, domain) : [];
