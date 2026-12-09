@@ -378,13 +378,15 @@ class App:
                     os.unlink(self.state_path)
                 except FileNotFoundError:
                     pass
-            self._teardown()
+            self._teardown(full)
         finally:
             if self.httpd:
                 self.httpd.shutdown()
 
-    def _teardown(self):
-        # Quelle que soit la phase : le Caddy temporaire (80/443) et la clé du certificat de l'IP disparaissent.
+    def _teardown(self, full):
+        # Quelle que soit la phase : le Caddy temporaire (80/443) disparaît. Le certificat de l'IP (volume) ne part
+        # qu'à la fin pour de bon : une relance le réutilise au lieu d'en redemander un (Let's Encrypt limite les
+        # certificats d'une même IP à quelques-uns par semaine).
         self._docker("rm", "-f", SETUP_CADDY)
         if os.path.exists(self.active):  # phase « nom » : stalmail-web relaie /setup/, detach le retire
             try:
@@ -393,7 +395,8 @@ class App:
                     print("Attention : wizard detach a échoué", file=sys.stderr)
             except (OSError, subprocess.TimeoutExpired) as e:
                 print(f"Attention : wizard detach : {type(e).__name__}", file=sys.stderr)
-        self._docker("volume", "rm", "-f", SETUP_VOLUME)
+        if full:
+            self._docker("volume", "rm", "-f", SETUP_VOLUME)
 
     # ---------- routes ----------
 

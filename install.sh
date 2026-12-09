@@ -2134,10 +2134,10 @@ wizard_build() {
   compose build stalmail-web
 }
 
-# Fin de l'assistant : retire la surcharge (plus de /setup/) et la clé du certificat de l'IP.
+# Arrêt de l'assistant en phase « nom » : retire la surcharge (plus de /setup/). Le certificat de l'IP est l'affaire
+# de setup/server.py (gardé pour une relance, retiré à la fin).
 wizard_detach() {
   rm -f "$STALMAIL_DIR/.setup/active"
-  docker volume rm -f stalmail-setup-caddy-data >/dev/null 2>&1 || true
   compose up -d --no-deps --wait stalmail-web
 }
 
@@ -2208,10 +2208,10 @@ setup_server_start() {
   die "l'assistant n'a pas démarré en 10 s : voir $log"
 }
 
-# Plus rien de l'assistant ne tourne : Caddy temporaire, clé du certificat, serveur.
+# Plus rien de l'assistant ne tourne : Caddy temporaire, serveur. Le certificat de l'IP (volume) reste pour la
+# relance : Let's Encrypt n'en délivre que quelques-uns par semaine pour une même IP.
 setup_teardown() {
   docker rm -f "$SETUP_CADDY" >/dev/null 2>&1 || true
-  docker volume rm -f "$SETUP_VOLUME" >/dev/null 2>&1 || true
   setup_stop_server
 }
 
@@ -2232,6 +2232,7 @@ setup_cert_fail() {
   local logs
   logs=$(docker logs "$SETUP_CADDY" 2>&1 | grep -iE 'acme|challenge|error' | tail -n 8 | cut -c 1-400) || true
   setup_teardown
+  docker volume rm -f "$SETUP_VOLUME" >/dev/null 2>&1 || true # rien d'utile dedans ; la relance part de zéro
   warn "pas de certificat HTTPS pour $1 après 90 s (ports 80 et 443 fermés par un pare-feu ? Let's Encrypt injoignable ?)"
   [[ -z $logs ]] || printf 'Dernières erreurs de Caddy :\n%s\n' "$logs" >&2
   printf "Solution de secours : créez l'enregistrement A d'un nom vers %s, puis lancez :\n  %s\n" "$2" "$SETUP_FALLBACK" >&2

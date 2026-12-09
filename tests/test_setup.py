@@ -736,8 +736,21 @@ class ServerTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.p(".setup", "done")))
         c = self.calls()
         self.assertIn("docker rm -f stalmail-setup-caddy", c)
-        self.assertIn("docker volume rm -f stalmail-setup-caddy-data", c)
+        self.assertNotIn("docker volume rm", c)  # certificat de l'IP gardé pour la reprise
         self.assertNotIn("detach", c)
+
+    def test_sigterm_at_dns_keeps_ip_certificate(self):
+        # Relance de setup-web à l'écran 6 : reprise possible, sans redemander de certificat à Let's Encrypt.
+        self.start()
+        self.to_dns()
+        server.on_sigterm(self.app)
+        self.th.join(10)
+        self.assertFalse(self.th.is_alive())
+        c = self.calls()
+        self.assertIn("wizard detach", c)
+        self.assertNotIn("docker volume rm", c)
+        self.assertTrue(os.path.exists(self.p(".setup", "state.json")))
+        self.assertFalse(os.path.exists(self.p(".setup", "done")))
 
     def test_polling_does_not_extend_life(self):
         self.start()

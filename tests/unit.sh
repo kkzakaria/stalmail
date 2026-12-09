@@ -1698,10 +1698,10 @@ t "setup-web : Caddy précédent retiré avant le serveur (même s'il ne démarr
   touch nosock; (cmd_setup_web >/dev/null 2>&1)
   r=$(grep -n "^docker rm -f stalmail-setup-caddy" args | head -n 1 | cut -d: -f1); l=$(grep -n "^setsid" args | cut -d: -f1)
   [[ -n $r && -n $l ]] && ((r < l))'
-t "setup-web : SIGHUP pendant l attente du certificat → tout arrêté, pas de code" bash -c "$sw"'
+t "setup-web : SIGHUP pendant l attente du certificat → tout arrêté sauf le certificat, pas de code" bash -c "$sw"'
   out=$(echo "$BASHPID" > hup; cmd_setup_web 2>&1); rc=$?
   ((rc == 130)) && grep -q "^docker rm -f stalmail-setup-caddy" <(sed -n "/^docker run/,\$p" args) \
-  && grep -q "^docker volume rm -f stalmail-setup-caddy-data" args && grep -q "^kill 4242" kills && [[ $out != *ABCDE-FGHJK* ]]'
+  && ! grep -q "^docker volume rm" args && grep -q "^kill 4242" kills && [[ $out != *ABCDE-FGHJK* ]]'
 t "setup-web phase name : échec de compose up → stalmail-web relancé sans la surcharge" bash -c "$sw"'
   mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env; touch web_running up_fail
   out=$( (cmd_setup_web) 2>&1); rc=$?
