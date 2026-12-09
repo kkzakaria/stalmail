@@ -4,13 +4,34 @@ Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, I
 
 ## Installation en une ligne
 
-Sur un serveur Ubuntu 22.04, 24.04, 26.04 ou Debian 12, 13 vierge, avec une IP publique et les ports 80 et 443 ouverts :
+Sur un serveur Ubuntu 22.04, 24.04, 26.04 ou Debian 12, 13 vierge, avec une IP publique :
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kkzakaria/stalmail/main/setup.sh | sudo bash
 ```
 
-La ligne installe Docker et les outils nécessaires, clone stalmail dans `/opt/stalmail`, se place sur la dernière version dont elle vérifie la signature, puis affiche l'adresse (`https://<IP>`) et le code de l'assistant d'installation à ouvrir dans votre navigateur.
+La ligne installe Docker et les outils nécessaires, clone stalmail dans `/opt/stalmail`, se place sur la dernière version dont elle vérifie la signature, puis affiche :
+
+```
+  Assistant d'installation : https://203.0.113.5/setup/
+  Code d'accès             : K7M2P-QX9RT
+```
+
+Ouvrez cette adresse dans votre navigateur (le certificat est un vrai certificat Let's Encrypt pour l'IP, sans alerte) et saisissez le code. Gardez-le pour vous : il donne la main sur le serveur jusqu'à la fin de l'installation. L'assistant demande le domaine et le nom du serveur (son enregistrement A doit déjà pointer vers l'IP), le premier compte (mot de passe généré ou choisi), vérifie le port 25 sortant (et propose un relais SMTP s'il est bloqué), installe, puis bascule sur `https://<nom du serveur>/setup/` (même code) pour les enregistrements DNS à créer, vérifiés en direct. Il se termine sur le récapitulatif (adresse du webmail, mot de passe du compte) et s'arrête : `/setup/` n'existe plus ensuite.
+
+- **Code perdu, page fermée, connexion coupée** : relancez `cd /opt/stalmail && sudo ./install.sh setup-web` ; un nouveau code est affiché et l'assistant reprend à l'écran où il était. Seule exception : pendant l'installation elle-même, attendez qu'elle se termine.
+- **Inactivité** : l'assistant s'arrête seul après 2 h sans action (au plus 24 h après son lancement). Avant la fin de l'installation, relancez-le de la même façon ; une fois stalmail installé (écran des DNS), il se termine pour de bon et `./install.sh status` prend le relais.
+- **Pas de certificat pour l'IP** après 90 s (ports 80/443 filtrés par un pare-feu de l'hébergeur, Let's Encrypt injoignable) : tout est arrêté et la ligne de secours est affichée. Créez d'abord l'enregistrement A du nom du serveur, puis :
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/kkzakaria/stalmail/main/setup.sh | sudo bash -s -- --hostname mail.votre-domaine.fr
+  ```
+
+Prérequis propres à cette voie (en plus de ceux ci-dessous) :
+
+- ports **entrants** 80 et 443 (certificat et assistant), et 25 pour recevoir le courrier ;
+- accès **sortant** à `github.com` et `raw.githubusercontent.com` (dépôt et versions), `download.docker.com` (Docker), `acme-v02.api.letsencrypt.org` (certificats), au registre Docker Hub (`registry-1.docker.io`, images de base et de Stalwart) et à `registry.npmjs.org` (construction du webmail sur le serveur) ;
+- 2 Go d'espace disque libre au moins.
 
 `setup.sh` est lu sur la branche `main` sans signature (la confiance repose sur GitHub et HTTPS). Voie vérifiable : clonez le dépôt, vérifiez la signature de l'étiquette contre `release-signers` (obtenu par un autre canal que ce dépôt pour une vraie garantie) **et** le nom inscrit dans l'étiquette signée (une ancienne version signée republiée sous un autre nom passerait sinon), puis lancez le script de cette étiquette (`T` : dernière version, voir `git tag -l`) :
 
