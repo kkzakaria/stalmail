@@ -56,6 +56,16 @@ export function Frame(props: { step?: Step; title: string; intro?: ReactNode; ac
   );
 }
 
+// Attente : anneau qui tourne (fixe si mouvements réduits) et une ligne d'état.
+export function Waiting({ children }: { children: ReactNode }) {
+  return (
+    <p className="wait" role="status">
+      <span className="spin" aria-hidden="true" />
+      <span>{children}</span>
+    </p>
+  );
+}
+
 export function Alert({ children }: { children: ReactNode }) {
   return children ? (
     <p className="alert" role="alert">

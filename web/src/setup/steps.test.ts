@@ -165,3 +165,15 @@ describe('zoneFile : octets, contrôles, MX', () => {
     expect(dnsRows([r], 'x.fr')[0].fields.map((f) => [f.label, f.value])).toEqual([['Type', 'MX'], ['Nom', '@'], ['Valeur', 'mail.x.fr.']]);
   });
 });
+
+import { RESUME_HASH, resumeUrl, switchStatus } from './steps';
+describe('bascule', () => {
+  it('resumeUrl porte le fragment', () => {
+    expect(resumeUrl('mail.x.fr')).toBe('https://mail.x.fr/setup/#suite');
+    expect(RESUME_HASH).toBe('#suite');
+  });
+  it('switchStatus', () => {
+    expect(switchStatus(false, 3)).toBe('Préparation de la nouvelle adresse…');
+    expect(switchStatus(true, 2)).toBe('Nouvelle adresse prête. Redirection dans 2…');
+  });
+});

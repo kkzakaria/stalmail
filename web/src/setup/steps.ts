@@ -171,3 +171,13 @@ export function zoneFile(domain: string, records: DnsRecord[]): string {
   }
   return `${lines.join('\n')}\n`;
 }
+
+// ---------- Bascule vers le nom du serveur ----------
+// Le fragment ne part jamais au serveur : il ne change que le texte de l'écran du code, pas le comportement.
+export const RESUME_HASH = '#suite';
+export const resumeUrl = (host: string): string => `https://${host}/setup/${RESUME_HASH}`;
+export const SWITCH_COUNTDOWN = 3;
+// Le message « relancez la ligne » n'apparaît qu'après 2 minutes d'attente.
+export const SWITCH_SLOW_MS = 2 * 60 * 1000;
+export const switchStatus = (ready: boolean, left: number): string =>
+  ready ? `Nouvelle adresse prête. Redirection dans ${left}…` : 'Préparation de la nouvelle adresse…';

@@ -1,5 +1,5 @@
 // Maquette de /setup/api pour regarder l'assistant sans serveur : `npx vite --config vite.setup.config.ts`,
-// puis /setup/?mock=<écran> (welcome, domain, domain409, account, checks, install, install-error, dns, done).
+// puis /setup/setup.html?mock=<écran> (welcome — avec #suite : reprise après bascule —, domain409, account, checks, install, install-error, switching, dns, done).
 // Branchée seulement par le serveur de dev (apply: 'serve') : rien de ceci n'entre dans dist-setup.
 import type { Plugin } from 'vite';
 
@@ -23,14 +23,14 @@ const RECORDS = [
 const LOG = Array.from({ length: 40 }, (_, i) => `[${String(i).padStart(2, '0')}] ${['Téléchargement des images', 'Création des volumes', 'Démarrage de Stalwart', 'Configuration du domaine', 'Génération des clés DKIM'][i % 5]}… ok`);
 
 function state(mock: string) {
-  const step = mock.replace(/-error|409$/, '');
+  const step = mock === 'switching' ? 'install' : mock.replace(/-error|409$/, '');
   return {
     step: step || 'welcome',
     answers: { domain: D, hostname: H, name: 'Marie', email: `marie@${D}` },
     log: step === 'install' ? LOG : [],
     error: mock === 'install-error' ? 'compose up: stalmail-web exited with code 1' : null,
     running: mock === 'install',
-    switching: false,
+    switching: mock === 'switching',
     ip: '203.0.113.7',
     hostname: H,
   };

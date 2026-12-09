@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, call } from '../api';
-import { pollGaveUp } from '../steps';
-import { Alert, Frame, useAction, type ScreenProps, type State } from '../ui';
+import { SWITCH_COUNTDOWN, SWITCH_SLOW_MS, pollGaveUp, resumeUrl, switchStatus } from '../steps';
+import { Alert, Frame, Waiting, useAction, type ScreenProps, type State } from '../ui';
 
 // Sonde par image : connect-src 'self' interdit fetch ; img-src https: permet de savoir si le nom répond déjà.
 const probe = (host: string) =>
@@ -43,13 +43,28 @@ export function Install({ state, refresh, onError }: ScreenProps) {
     return () => clearInterval(t);
   }, [switching]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Bascule : sonde toutes les 3 s ; dès que le nouveau nom répond, compte à rebours puis redirection.
+  const [ready, setReady] = useState(false);
+  const [left, setLeft] = useState(SWITCH_COUNTDOWN);
+  const [slow, setSlow] = useState(false);
+  const target = resumeUrl(host);
   useEffect(() => {
-    if (!switching) return;
+    if (!switching || ready) return;
     const t = setInterval(async () => {
-      if (await probe(host)) location.assign(`https://${host}/setup/`);
+      if (await probe(host)) setReady(true);
     }, 3000);
-    return () => clearInterval(t);
-  }, [switching, host]);
+    const s = setTimeout(() => setSlow(true), SWITCH_SLOW_MS);
+    return () => {
+      clearInterval(t);
+      clearTimeout(s);
+    };
+  }, [switching, ready, host]);
+  useEffect(() => {
+    if (!ready) return;
+    if (left <= 0) return location.assign(target);
+    const t = setTimeout(() => setLeft(left - 1), 1000);
+    return () => clearTimeout(t);
+  }, [ready, left, target]);
 
   useEffect(() => {
     const el = logEnd.current;
@@ -64,11 +79,22 @@ export function Install({ state, refresh, onError }: ScreenProps) {
   const failed = !!live.error && !live.running;
   if (switching) {
     return (
-      <Frame step="install" title="Presque fini : changement d’adresse">
-        <p aria-live="polite">
-          Passage sur <strong>https://{host}/setup/</strong>. Si rien ne change dans 5 minutes, relancez la ligne dans le terminal.
-        </p>
-        <p className="muted">Sur la nouvelle adresse, il faudra saisir de nouveau le code d’accès.</p>
+      <Frame
+        step="install"
+        title="Presque fini : changement d’adresse"
+        intro={
+          <>
+            L’assistant passe sur <strong>https://{host}/setup/</strong>. Sur la nouvelle adresse, il faudra saisir de nouveau le code d’accès.
+          </>
+        }
+      >
+        <Waiting>{switchStatus(ready, Math.max(left, 1))}</Waiting>
+        {ready && (
+          <p>
+            <a href={target}>Y aller maintenant</a>
+          </p>
+        )}
+        {slow && !ready && <p className="muted">Toujours rien ? Si rien ne change d’ici 5 minutes, relancez la ligne dans le terminal.</p>}
       </Frame>
     );
   }

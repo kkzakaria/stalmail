@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ApiError, call } from '../api';
-import { codeInput } from '../steps';
+import { RESUME_HASH, codeInput } from '../steps';
 import { Alert, Field, Frame, message } from '../ui';
 
 export function Code({ onLogged }: { onLogged: () => void }) {
@@ -8,6 +8,8 @@ export function Code({ onLogged }: { onLogged: () => void }) {
   const [wait, setWait] = useState(0);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  // Arrivée après la bascule (fragment #suite) : seul le texte change, pour ne pas faire croire à un nouveau départ.
+  const [resume] = useState(() => location.hash === RESUME_HASH);
 
   useEffect(() => {
     if (wait <= 0) return;
@@ -21,6 +23,7 @@ export function Code({ onLogged }: { onLogged: () => void }) {
     setErr('');
     try {
       await call('POST', '/login', { code });
+      if (resume) history.replaceState(null, '', location.pathname + location.search);
       onLogged();
     } catch (e) {
       if (e instanceof ApiError && e.status === 429) setWait(e.retryAfter ?? 30);
@@ -32,9 +35,13 @@ export function Code({ onLogged }: { onLogged: () => void }) {
 
   return (
     <Frame
-      step="welcome"
-      title="Bienvenue"
-      intro="Pour commencer, saisissez le code affiché dans le terminal de votre serveur."
+      step={resume ? 'install' : 'welcome'}
+      title={resume ? 'Nouvelle adresse' : 'Bienvenue'}
+      intro={
+        resume
+          ? 'Votre serveur a changé d’adresse. Saisissez de nouveau le code d’accès affiché dans le terminal pour reprendre là où vous en étiez.'
+          : 'Pour commencer, saisissez le code affiché dans le terminal de votre serveur.'
+      }
       actions={
         <button type="submit" form="f-code" className="btn-primary" disabled={busy || wait > 0 || code.length < 11}>
           Continuer

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ApiError, call } from '../api';
 import { ptrOk } from '../steps';
-import { Alert, Frame, useAction, type ScreenProps } from '../ui';
+import { Alert, Frame, Waiting, useAction, type ScreenProps } from '../ui';
 
 interface Summary {
   webmail: string;
@@ -45,6 +45,8 @@ export function Done({ state, onError }: ScreenProps) {
       }
     >
       <Alert>{err}</Alert>
+      {!s && !err && <Waiting>Finalisation…</Waiting>}
+      {s && busy && <Waiting>Fermeture de l’assistant…</Waiting>}
       {s && (
         <>
           <p>
