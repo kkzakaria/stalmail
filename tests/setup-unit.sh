@@ -40,6 +40,8 @@ t "docker_repo_line debian" eq "$(docker_repo_line debian bookworm amd64)" \
 # compose_ok
 t "compose 2.17.0 suffit" compose_ok 2.17.0
 t "compose v2.29.1 suffit" compose_ok v2.29.1
+t "compose v2.17.0 suffit" compose_ok v2.17.0
+t "version_lt : même version, préfixes différents" fails version_lt v1.4.0 1.4.0
 t "compose 2.16.9 trop ancien" fails compose_ok 2.16.9
 t "compose absent" fails compose_ok ""
 
@@ -68,6 +70,15 @@ t "trousseau avec une clé de plus refusé" fails docker_key_ok "$TMP/k"
 printf '%s\n' 'pub:-:255:22:AAAA:1::::::scESC::::::23::0:' 'fpr:::::::::0000000000000000000000000000000000000000:' >"$TMP/gpg-out"
 t "autre clé refusée" fails docker_key_ok "$TMP/k"
 unset -f gpg
+
+# Docker de la distribution : arrêt avant toute modification (docker-ce le retirerait).
+dpkg-query() { printf '%s\n' "$FAKE_DPKG"; }
+FAKE_DPKG=$'installed docker.io\nnot-installed docker-doc\ninstalled containerd'
+t "paquets Docker de la distribution listés" eq "$(distro_docker_pkgs)" $'docker.io\ncontainerd'
+t "conflit : arrêt avec la liste" eq "$( (check_docker_conflicts) 2>&1 | grep -o '(docker.io containerd)')" "(docker.io containerd)"
+FAKE_DPKG='not-installed docker.io'
+t "sans paquet de la distribution : on continue" eq "$( (check_docker_conflicts) 2>&1; echo "rc=$?")" "rc=0"
+unset -f dpkg-query
 
 # ---------- fetch_verified sur des dépôts locaux ----------
 ssh-keygen -q -t ed25519 -N "" -f "$TMP/key" -C test
@@ -151,6 +162,27 @@ t "sous-dossier d'un clone refusé" fails fv "$TMP/c10/sous"
 # Clone modifié localement : la modification serait exécutée sans être vérifiée.
 fv "$TMP/c11"; echo piège >>"$TMP/c11/README"
 t "modification locale refusée" fails fv "$TMP/c11"
+
+# Installation existante (.env ou .setup/) : ni fetch ni checkout, même si une version plus récente existe.
+for marker in .env .setup; do
+  rm -rf "$TMP/c12"
+  fv "$TMP/c12"
+  if [[ $marker == .env ]]; then : >"$TMP/c12/.env"; else mkdir "$TMP/c12/.setup"; fi
+  before=$(head_of "$TMP/c12")
+  newer=v1.4.9$([[ $marker == .env ]] && echo 0 || echo 1)
+  echo "$newer" >"$TMP/origin/README"; git -C "$TMP/origin" commit -qam "$newer"
+  sign "$TMP/origin" "$TMP/key" "$newer"
+  t "existante ($marker) : laissée telle quelle" prepare_tree "$TMP/origin" "$TMP/c12" >"$TMP/out"
+  t "existante ($marker) : HEAD inchangé" eq "$(head_of "$TMP/c12")" "$before"
+  t "existante ($marker) : aucun fetch" eq "$(git -C "$TMP/c12" tag -l "$newer")" ""
+done
+rm -rf "$TMP/c12/.setup"; : >"$TMP/c12/.env"
+t "terminée : conseil upgrade" eq "$(prepare_tree "$TMP/origin" "$TMP/c12" | tail -n 1)" "Pour mettre à jour : cd $TMP/c12 && ./install.sh upgrade latest"
+mkdir -p "$TMP/c12/.setup"; : >"$TMP/c12/.setup/state.json"
+t "assistant en cours : pas de conseil upgrade" eq "$(prepare_tree "$TMP/origin" "$TMP/c12" | grep -c upgrade)" 0
+rm -rf "$TMP/c13"
+t "sans installation : version vérifiée extraite" prepare_tree "$TMP/origin" "$TMP/c13" >"$TMP/out"
+t "sans installation : dernière version" eq "$(head_of "$TMP/c13")" "$(git -C "$TMP/origin" rev-parse 'v1.4.91^{commit}')"
 
 echo "$PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

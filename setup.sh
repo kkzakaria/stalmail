@@ -24,7 +24,7 @@ info() { printf '%s\n' "$*"; }
 
 # Mêmes règles qu'install.sh (version_lt, latest_version) : ce script tourne avant que le dépôt existe.
 # version_lt A B : B est antérieure à A.
-version_lt() { [[ $1 != "$2" && $(printf '%s\n' "${1#v}" "${2#v}" | sort -V | head -n 1) == "${2#v}" ]]; }
+version_lt() { [[ ${1#v} != "${2#v}" && $(printf '%s\n' "${1#v}" "${2#v}" | sort -V | head -n 1) == "${2#v}" ]]; }
 
 os_supported() {
   case "$1 $2" in
@@ -51,6 +51,40 @@ docker_key_ok() {
   [[ $(gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '$1 == "pub" { p = 1; next } $1 == "fpr" && p { print $10 } { p = 0 }') == "$DOCKER_KEY_FPR" ]]
 }
 
+# Paquets Docker de la distribution : docker-ce les remplace (conflit apt), ce qui arrêterait les conteneurs en marche.
+# Liste de la documentation officielle de Docker ; affiche ceux qui sont installés.
+DISTRO_DOCKER_PKGS=(docker.io docker-compose docker-compose-v2 docker-doc podman-docker containerd runc)
+distro_docker_pkgs() {
+  dpkg-query -W -f='${db:Status-Status} ${Package}\n' "${DISTRO_DOCKER_PKGS[@]}" 2>/dev/null | awk '$1 == "installed" { print $2 }'
+}
+
+docker_ready() { compose_ok "$(docker compose version --short 2>/dev/null)"; }
+
+# Avant toute modification : Docker à installer, mais des paquets de la distribution seraient retirés.
+check_docker_conflicts() {
+  local pkgs
+  pkgs=$(distro_docker_pkgs | tr '\n' ' ')
+  [[ -z $pkgs ]] || die "Docker Compose 2.17 ou plus est absent, et des paquets Docker de la distribution sont installés (${pkgs% }) : les remplacer par Docker officiel arrêterait vos conteneurs. Rien n'a été modifié. Arrêtez vos conteneurs et retirez ces paquets (apt-get remove ${pkgs% }), ou installez vous-même Docker Compose 2.17 ou plus, puis relancez."
+}
+
+# Installation déjà commencée ou terminée dans $1 : setup.sh n'y touche pas (ni fetch ni checkout).
+# Une mise à jour passe par ./install.sh upgrade (sauvegarde, migrations, chaîne de confiance) ;
+# un relancement pendant l'assistant ne doit pas changer l'arbre sous install.sh en plein travail.
+existing_install() { [[ -e $1/.env || -e $1/.setup ]]; }
+
+# Même règle que cmd_setup_web d'install.sh.
+install_finished() { [[ -e $1/.setup/done || (-e $1/.env && ! -e $1/.setup/state.json) ]]; }
+
+# Arbre de travail prêt dans $2 : installation existante laissée telle quelle, sinon dernière version vérifiée du dépôt $1.
+prepare_tree() {
+  if existing_install "$2"; then
+    info "stalmail est déjà présent dans $2 : sa version n'est pas modifiée ici."
+    if install_finished "$2"; then info "Pour mettre à jour : cd $2 && ./install.sh upgrade latest"; fi
+    return 0
+  fi
+  fetch_verified "$1" "$2"
+}
+
 require_root() { ((EUID == 0)) || die "lancez la ligne en root : $SETUP_LINE"; }
 
 check_os() {
@@ -70,10 +104,9 @@ install_base() {
   apt_install ca-certificates curl gnupg jq git openssl python3 openssh-client
 }
 
-# Docker et Compose depuis le dépôt apt officiel de Docker (Debian 12 n'a pas de Compose ≥ 2.17), seulement si nécessaire.
+# Docker et Compose depuis le dépôt apt officiel de Docker (Debian 12 n'a pas de Compose ≥ 2.17) (main ne l'appelle que si docker_ready échoue).
 install_docker() {
   local id codename key
-  if compose_ok "$(docker compose version --short 2>/dev/null)"; then return 0; fi
   info "Installation de Docker et Docker Compose (dépôt officiel de Docker)…"
   # shellcheck disable=SC1091
   id=$(. /etc/os-release && printf '%s' "$ID") codename=$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")
@@ -87,7 +120,7 @@ install_docker() {
   DEBIAN_FRONTEND=noninteractive apt-get update -q </dev/null
   # buildx : « compose build » l'exige, docker build l'emploie (paquets de la documentation officielle).
   apt_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  compose_ok "$(docker compose version --short 2>/dev/null)" || die "Docker Compose 2.17 ou plus introuvable après installation"
+  docker_ready || die "Docker Compose 2.17 ou plus introuvable après installation"
 }
 
 # Clone (ou met à jour) le dépôt $1 dans $2 et extrait la dernière version, seulement si sa signature est valide.
@@ -134,9 +167,10 @@ main() {
   umask 022
   require_root
   check_os
+  if ! docker_ready; then check_docker_conflicts; fi
   install_base
-  install_docker
-  fetch_verified "${STALMAIL_SETUP_REPO:-$REPO_URL}" /opt/stalmail
+  if ! docker_ready; then install_docker; fi
+  prepare_tree "${STALMAIL_SETUP_REPO:-$REPO_URL}" /opt/stalmail
   cd /opt/stalmail
   STALMAIL_SETUP_HOSTNAME=$hostname exec bash ./install.sh setup-web
 }

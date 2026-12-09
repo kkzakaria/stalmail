@@ -12,12 +12,14 @@ curl -fsSL https://raw.githubusercontent.com/kkzakaria/stalmail/main/setup.sh | 
 
 La ligne installe Docker et les outils nécessaires, clone stalmail dans `/opt/stalmail`, se place sur la dernière version dont elle vérifie la signature, puis affiche l'adresse (`https://<IP>`) et le code de l'assistant d'installation à ouvrir dans votre navigateur.
 
-`setup.sh` est lu sur la branche `main` sans signature (la confiance repose sur GitHub et HTTPS). Voie vérifiable : clonez le dépôt, vérifiez l'étiquette contre `release-signers` (obtenu par un autre canal que ce dépôt pour une vraie garantie), puis lancez le script de cette étiquette :
+`setup.sh` est lu sur la branche `main` sans signature (la confiance repose sur GitHub et HTTPS). Voie vérifiable : clonez le dépôt, vérifiez la signature de l'étiquette contre `release-signers` (obtenu par un autre canal que ce dépôt pour une vraie garantie) **et** le nom inscrit dans l'étiquette signée (une ancienne version signée republiée sous un autre nom passerait sinon), puis lancez le script de cette étiquette (`T` : dernière version, voir `git tag -l`) :
 
 ```bash
 git clone https://github.com/kkzakaria/stalmail.git && cd stalmail
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=release-signers verify-tag vX.Y.Z && git checkout vX.Y.Z
-sudo bash setup.sh
+T=vX.Y.Z
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=release-signers verify-tag "refs/tags/$T" \
+  && [ "$(git for-each-ref --format='%(tag)' "refs/tags/$T")" = "$T" ] \
+  && git checkout -q "refs/tags/$T" && sudo bash setup.sh
 ```
 
 ## Prérequis
