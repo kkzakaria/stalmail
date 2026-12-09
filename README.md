@@ -2,6 +2,24 @@
 
 Un serveur mail complet en une commande : [Stalwart](https://stalw.art) (SMTP, IMAP, JMAP, administration) et le webmail stalmail-web (courrier, contacts, agenda), derrière Caddy (HTTPS automatique).
 
+## Installation en une ligne
+
+Sur un serveur Ubuntu 22.04, 24.04, 26.04 ou Debian 12, 13 vierge, avec une IP publique et les ports 80 et 443 ouverts :
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kkzakaria/stalmail/main/setup.sh | sudo bash
+```
+
+La ligne installe Docker et les outils nécessaires, clone stalmail dans `/opt/stalmail`, se place sur la dernière version dont elle vérifie la signature, puis affiche l'adresse (`https://<IP>`) et le code de l'assistant d'installation à ouvrir dans votre navigateur.
+
+`setup.sh` est lu sur la branche `main` sans signature (la confiance repose sur GitHub et HTTPS). Voie vérifiable : clonez le dépôt, vérifiez l'étiquette contre `release-signers` (obtenu par un autre canal que ce dépôt pour une vraie garantie), puis lancez le script de cette étiquette :
+
+```bash
+git clone https://github.com/kkzakaria/stalmail.git && cd stalmail
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=release-signers verify-tag vX.Y.Z && git checkout vX.Y.Z
+sudo bash setup.sh
+```
+
 ## Prérequis
 
 - Un serveur Linux avec une IP publique fixe, Docker et Docker Compose 2.17 ou plus récent, `curl`, `jq`, `openssl`.
