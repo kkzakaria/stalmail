@@ -1549,6 +1549,10 @@ t "wizard dns : autorité illisible" bash -c "$wdns"'
   dns_authority() { return 1; }
   out=$(cmd_wizard dns)
   [[ $(jq -c "[.readable, ([.records[].ok]|any), (.records|length)]" <<<"$out") == "[false,false,4]" ]]'
+t "wizard dns : zone lue avec l admin de .env (API_AUTH)" bash -c "$wdns"'
+  load_env() { STALWART_ADMIN=admin:s3cret; }; dns_authority() { return 1; }
+  dns_zone_lines() { [[ ${API_AUTH:-} == admin:s3cret ]] && echo "a.fr. MX 10 mail.a.fr."; }
+  out=$(cmd_wizard dns) && [[ $(jq ".records | length" <<<"$out") == 2 ]]'
 
 # compose : surcharge seulement si l'assistant tourne (.setup/active et server.pid vivant)
 cws='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT

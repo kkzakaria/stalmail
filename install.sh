@@ -2145,7 +2145,7 @@ cmd_wizard() {
   case ${1:-} in
     validate) wizard_validate ;;
     check) wizard_check ;;
-    dns) load_env; wizard_dns ;;
+    dns) load_env; API_AUTH=${STALWART_ADMIN:-} wizard_dns ;; # zone lue par l'API de Stalwart
     build) wizard_build ;;
     services) load_env; services_sync ;;
     detach) load_env; wizard_detach ;;
