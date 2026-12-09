@@ -55,7 +55,8 @@ docker_key_ok() {
 # Liste de la documentation officielle de Docker ; affiche ceux qui sont installés.
 DISTRO_DOCKER_PKGS=(docker.io docker-compose docker-compose-v2 docker-doc podman-docker containerd runc)
 distro_docker_pkgs() {
-  dpkg-query -W -f='${db:Status-Status} ${Package}\n' "${DISTRO_DOCKER_PKGS[@]}" 2>/dev/null | awk '$1 == "installed" { print $2 }'
+  # Paquet inconnu (serveur vierge) : dpkg-query sort en 1 ; absent : rien d'installé par apt. Aucun des deux n'est un conflit.
+  { dpkg-query -W -f='${db:Status-Status} ${Package}\n' "${DISTRO_DOCKER_PKGS[@]}" 2>/dev/null || true; } | awk '$1 == "installed" { print $2 }'
 }
 
 docker_ready() { compose_ok "$(docker compose version --short 2>/dev/null)"; }

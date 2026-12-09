@@ -78,7 +78,14 @@ t "paquets Docker de la distribution listés" eq "$(distro_docker_pkgs)" $'docke
 t "conflit : arrêt avec la liste" eq "$( (check_docker_conflicts) 2>&1 | grep -o '(docker.io containerd)')" "(docker.io containerd)"
 FAKE_DPKG='not-installed docker.io'
 t "sans paquet de la distribution : on continue" eq "$( (check_docker_conflicts) 2>&1; echo "rc=$?")" "rc=0"
+# Serveur vierge : dpkg-query ne connaît aucun des paquets (sortie 1, rien sur stdout) ; sous set -euo pipefail comme main.
+dpkg-query() { echo "dpkg-query: no packages found matching docker.io" >&2; return 1; }
+t "serveur vierge : pas de conflit, le script continue" eq "$( (set -euo pipefail; check_docker_conflicts; echo suite) 2>&1)" suite
+dpkg-query() { printf 'installed docker.io\n'; echo "dpkg-query: no packages found matching docker-doc" >&2; return 1; }
+t "paquet connu parmi des inconnus : conflit vu" eq "$( (set -euo pipefail; distro_docker_pkgs) 2>&1)" docker.io
 unset -f dpkg-query
+mkdir "$TMP/bin"; for c in awk tr; do ln -s "$(command -v "$c")" "$TMP/bin/$c"; done # PATH sans dpkg-query
+t "dpkg-query absent : pas de conflit" eq "$( (set -euo pipefail; export PATH="$TMP/bin"; check_docker_conflicts; echo suite) 2>&1)" suite
 
 # ---------- fetch_verified sur des dépôts locaux ----------
 ssh-keygen -q -t ed25519 -N "" -f "$TMP/key" -C test
