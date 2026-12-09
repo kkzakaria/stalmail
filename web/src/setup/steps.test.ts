@@ -51,5 +51,8 @@ describe('compte', () => {
     expect(passwordError('abcdefghijkl', 'abcdefghijkm')).toBe('Les deux mots de passe ne sont pas identiques.');
     expect(passwordError('abcdefghijkl', '')).toBe('');
     expect(passwordError('abcdefghijkl', 'abcdefghijkl')).toBe('');
+    expect(passwordError("abcdef'ghijkl", '')).toMatch(/apostrophe/);
+    expect(passwordError('a'.repeat(129), '')).toMatch(/128/);
+    expect(passwordError('a'.repeat(128), 'a'.repeat(128))).toBe('');
   });
 });

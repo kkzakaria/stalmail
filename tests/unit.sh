@@ -1541,8 +1541,15 @@ t "wizard validate email hors domaine : message sans nom de variable" eq "$(wv A
 for e in .z@a.fr z.@a.fr admin@a.fr; do
   t "wizard validate email refusé : $e" eq "$(wv ADMIN_EMAIL="$e" | jq -r .field)" email
 done
-t "wizard validate : aucun message ne cite une variable" bash -c '! for e in z@b.fr z@a.fr. "z x@a.fr" admin@a.fr; do
-  MAIL_DOMAIN=a.fr MAIL_HOSTNAME=mail.a.fr ADMIN_EMAIL="$e" bash ./install.sh wizard validate; done | grep -q ADMIN_'
+# Mot de passe valide (wv) : c'est bien le message de l'adresse qui est vérifié.
+email_msgs_plain() {
+  local e out
+  for e in z@b.fr z@a.fr. "z x@a.fr" admin@a.fr .z@a.fr; do
+    out=$(wv ADMIN_EMAIL="$e")
+    [[ $(jq -r .field <<<"$out") == email && $(jq -r .error <<<"$out") != *ADMIN_* ]] || { echo "    $e : $out"; return 1; }
+  done
+}
+t "wizard validate : messages d'adresse sans nom de variable" email_msgs_plain
 t "wizard validate email local pointé accepté" eq "$(wv ADMIN_EMAIL=a.b+c@a.fr | jq -r .ok)" true
 t "wizard check JSON" bash -c '
   source ./install.sh; set +e

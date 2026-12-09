@@ -14,7 +14,7 @@ export function Account({ state, refresh, onError }: ScreenProps) {
   const { busy, err, run } = useAction(onError);
   const localErr = localPartError(local.trim());
   const pwErr = passwordError(password, confirm);
-  const ready = name.trim() && local.trim() && !localErr && password.length >= 12 && confirm === password;
+  const ready = name.trim() && local.trim() && !localErr && !pwErr && password.length >= 12 && confirm === password;
 
   const go = (ev: React.FormEvent) => {
     ev.preventDefault();

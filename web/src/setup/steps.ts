@@ -39,8 +39,11 @@ export const localPartError = (local: string): string =>
     ? ''
     : 'Avant le @, seuls les lettres sans accent, les chiffres et . _ % + - sont permis (pas de point au début ni à la fin).';
 
-// Mot de passe et confirmation : message en clair dès que la confirmation est commencée, '' sinon.
+// Mot de passe et confirmation, mêmes règles que le serveur : message en clair, '' si tout va bien.
+// Longueur : signalée dès que la confirmation est commencée ; apostrophe et excès : aussitôt.
 export function passwordError(pw: string, confirm: string): string {
+  if (pw.includes("'")) return 'L’apostrophe droite (\') n’est pas autorisée dans le mot de passe.';
+  if (pw.length > 128) return 'Le mot de passe doit faire 128 caractères au plus.';
   if (!confirm) return '';
   if (pw.length < 12) return 'Le mot de passe doit faire 12 caractères au moins.';
   if (confirm && pw !== confirm) return 'Les deux mots de passe ne sont pas identiques.';

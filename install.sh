@@ -746,7 +746,7 @@ print_summary() {
   info "Administration Stalwart : https://$MAIL_HOSTNAME:$ADMIN_PORT/admin"
   if [[ ${USER_CREATED:-0} == 1 ]]; then
     info "Premier utilisateur : $ADMIN_EMAIL"
-    # L'assistant web affiche le mot de passe lui-même : pas dans son journal.
+    # Assistant web : la personne a choisi ce mot de passe ; il n'est jamais affiché (ni dans son journal).
     [[ ${STALMAIL_WIZARD:-0} == 1 ]] || info "Mot de passe (affiché une seule fois, conservé dans .env) : $ADMIN_EMAIL_PASSWORD"
   fi
 }

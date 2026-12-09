@@ -115,7 +115,7 @@ Le mécanisme exact (bloc conditionnel du `Caddyfile`, fichier drapeau, etc.) es
 ## 7. Contraintes
 
 - Ne jamais toucher au fonctionnement actuel de `./install.sh` en terminal, ni à `upgrade` ; les tests existants (`unit.sh`, `e2e-install.sh`, `e2e-migrate.sh`, `e2e-web.sh`) restent verts.
-- Secrets : `.env` en 0600 ; aucun secret dans les journaux, les URL ni les réponses de l'API, sauf le mot de passe du premier compte, affiché une fois à l'écran 7.
+- Secrets : `.env` en 0600 ; aucun secret dans les journaux, les URL ni les réponses de l'API, sans exception : le mot de passe du premier compte, choisi par la personne, n'est jamais renvoyé ni affiché par l'assistant.
 - Python : bibliothèque standard seulement (rien à installer avec `pip`).
 - Textes en français, ton des messages de `install.sh`.
 - Le DNS automatique (`./install.sh dns`) n'est pas dans l'assistant de cette version.
