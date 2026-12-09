@@ -1,0 +1,82 @@
+import { useEffect, useRef, useState } from 'react';
+import { call } from '../api';
+import { Alert, Frame, useAction, type ScreenProps, type State } from '../ui';
+
+// Sonde par image : connect-src 'self' interdit fetch ; img-src https: permet de savoir si le nom répond déjà.
+const probe = (host: string) =>
+  new Promise<boolean>((ok) => {
+    const img = new Image();
+    img.onload = () => ok(true);
+    img.onerror = () => ok(false);
+    img.src = `https://${host}/setup/probe.svg?${Date.now()}`;
+  });
+
+export function Install({ state, refresh, onError }: ScreenProps) {
+  const [live, setLive] = useState<State>(state);
+  const [switching, setSwitching] = useState(state.switching);
+  const logEnd = useRef<HTMLPreElement>(null);
+  const { busy, err, run } = useAction(onError);
+  const host = state.hostname;
+
+  // Interrogation toutes les 2 s, seulement ici. Une coupure après `switching` est attendue (le Caddy temporaire s'arrête).
+  useEffect(() => {
+    const t = setInterval(async () => {
+      try {
+        const s = await call<State>('GET', '/state');
+        setLive(s);
+        if (s.switching) setSwitching(true);
+        if (s.step !== 'install') await refresh();
+      } catch (e) {
+        if (switching) return;
+        onError(e);
+      }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [switching]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!switching) return;
+    const t = setInterval(async () => {
+      if (await probe(host)) location.assign(`https://${host}/setup/`);
+    }, 3000);
+    return () => clearInterval(t);
+  }, [switching, host]);
+
+  useEffect(() => {
+    const el = logEnd.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [live.log.length]);
+
+  const retry = () => run(async () => {
+    await call('POST', '/install');
+    setLive({ ...live, error: null, running: true });
+  });
+
+  if (switching) {
+    return (
+      <Frame step="install" title="Presque fini : changement d’adresse">
+        <p aria-live="polite">
+          Passage sur <strong>https://{host}/setup/</strong>. Si rien ne change dans 5 minutes, relancez la ligne dans le terminal.
+        </p>
+        <p className="muted">Sur la nouvelle adresse, il faudra saisir de nouveau le code d’accès.</p>
+      </Frame>
+    );
+  }
+  return (
+    <Frame step="install" title="Installation en cours">
+      <p>Cela prend quelques minutes. Gardez cette page ouverte.</p>
+      <pre className="log" ref={logEnd} tabIndex={0} aria-label="Journal de l’installation" role="log">
+        {live.log.join('\n')}
+      </pre>
+      {live.error && !live.running && (
+        <>
+          <Alert>L’installation s’est arrêtée : {live.error}</Alert>
+          <Alert>{err}</Alert>
+          <button type="button" onClick={retry} disabled={busy}>
+            Réessayer
+          </button>
+        </>
+      )}
+    </Frame>
+  );
+}
