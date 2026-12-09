@@ -26,18 +26,26 @@ export function Account({ state, refresh, onError }: ScreenProps) {
   };
 
   return (
-    <Frame step="account" title="Votre première adresse">
-      <form onSubmit={go}>
-        <p>Cette adresse sera celle de l’administrateur, vous.</p>
+    <Frame
+      step="account"
+      title="Votre première adresse"
+      intro="Cette adresse sera celle de l’administrateur, vous."
+      actions={
+        <button type="submit" form="f-account" className="btn-primary" disabled={busy || !ready}>
+          Continuer
+        </button>
+      }
+    >
+      <form id="f-account" onSubmit={go}>
         <Alert>{state.error}</Alert>
         <Field label="Votre nom" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" autoFocus required />
         <label className="field">
-          <span>Adresse mail</span>
+          <span className="lbl">Adresse mail</span>
           <span className="suffixed">
             <input value={local} onChange={(e) => setLocal(e.target.value)} placeholder="vous" autoComplete="off" required />
             <span className="suffix">@{domain}</span>
           </span>
-          {localErr && <small className="alert">{localErr}</small>}
+          {localErr && <small className="alert" role="alert">{localErr}</small>}
         </label>
         <Field
           label="Mot de passe"
@@ -61,9 +69,6 @@ export function Account({ state, refresh, onError }: ScreenProps) {
         </label>
         <Alert>{pwErr}</Alert>
         <Alert>{err}</Alert>
-        <button type="submit" disabled={busy || !ready}>
-          Continuer
-        </button>
       </form>
     </Frame>
   );

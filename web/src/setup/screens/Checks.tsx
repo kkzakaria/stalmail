@@ -53,8 +53,21 @@ export function Checks({ state, refresh, onError }: ScreenProps) {
     });
 
   return (
-    <Frame step="checks" title="Vérification du serveur">
-      <p>Nous regardons si votre serveur est prêt à envoyer et recevoir du courrier.</p>
+    <Frame
+      step="checks"
+      title="Vérification du serveur"
+      intro="Nous regardons si votre serveur est prêt à envoyer et recevoir du courrier."
+      actions={
+        <>
+          <button type="button" className="btn-ghost" onClick={verify} disabled={check.busy}>
+            Vérifier à nouveau
+          </button>
+          <button type="button" className="btn-primary" onClick={install} disabled={!canGo || act.busy}>
+            Installer
+          </button>
+        </>
+      }
+    >
       <Alert>{state.error}</Alert>
       {!res && !check.err && <p aria-live="polite">Vérification en cours…</p>}
       <Alert>{check.err}</Alert>
@@ -76,7 +89,7 @@ export function Checks({ state, refresh, onError }: ScreenProps) {
           <p>
             Beaucoup d’hébergeurs bloquent cette porte au départ. Deux solutions : demandez à votre hébergeur d’ouvrir le port 25 sortant (puis revérifiez ; chez Hetzner : <a href={HELP} target="_blank" rel="noreferrer">comment faire débloquer le port 25</a>), ou faites passer vos mails sortants par un service de relais.
           </p>
-          <button type="button" className="ghost" onClick={() => setRelayFormOpen(!relayFormOpen)} aria-expanded={relayFormOpen}>
+          <button type="button" className="btn-secondary" onClick={() => setRelayFormOpen(!relayFormOpen)} aria-expanded={relayFormOpen}>
             Utiliser un relais
           </button>
           {relayFormOpen && (
@@ -85,7 +98,7 @@ export function Checks({ state, refresh, onError }: ScreenProps) {
               <Field label="Port" value={relay.port} onChange={(e) => setRelay({ ...relay, port: e.target.value })} inputMode="numeric" required />
               <Field label="Identifiant" value={relay.user} onChange={(e) => setRelay({ ...relay, user: e.target.value })} autoComplete="off" />
               <Field label="Mot de passe" type="password" value={relay.pass} onChange={(e) => setRelay({ ...relay, pass: e.target.value })} autoComplete="off" />
-              <button type="submit" disabled={act.busy || !relay.host}>
+              <button type="submit" className="btn-primary" disabled={act.busy || !relay.host}>
                 Enregistrer le relais
               </button>
               {relayOk && <p className="okline">Relais enregistré.</p>}
@@ -98,14 +111,6 @@ export function Checks({ state, refresh, onError }: ScreenProps) {
         </div>
       )}
       <Alert>{act.err}</Alert>
-      <div className="row">
-        <button type="button" className="ghost" onClick={verify} disabled={check.busy}>
-          Vérifier à nouveau
-        </button>
-        <button type="button" onClick={install} disabled={!canGo || act.busy}>
-          Installer
-        </button>
-      </div>
     </Frame>
   );
 }

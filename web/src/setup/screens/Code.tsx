@@ -31,9 +31,17 @@ export function Code({ onLogged }: { onLogged: () => void }) {
   };
 
   return (
-    <Frame step="welcome" title="Bienvenue">
-      <form onSubmit={submit}>
-        <p>Pour commencer, saisissez le code affiché dans le terminal de votre serveur.</p>
+    <Frame
+      step="welcome"
+      title="Bienvenue"
+      intro="Pour commencer, saisissez le code affiché dans le terminal de votre serveur."
+      actions={
+        <button type="submit" form="f-code" className="btn-primary" disabled={busy || wait > 0 || code.length < 11}>
+          Continuer
+        </button>
+      }
+    >
+      <form id="f-code" onSubmit={submit}>
         <Field
           label="Code d’accès"
           value={code}
@@ -48,9 +56,6 @@ export function Code({ onLogged }: { onLogged: () => void }) {
         />
         <Alert>{err}</Alert>
         {wait > 0 && <Alert>Trop d’essais. Patientez {wait} s avant de réessayer.</Alert>}
-        <button type="submit" disabled={busy || wait > 0 || code.length < 11}>
-          Continuer
-        </button>
       </form>
     </Frame>
   );

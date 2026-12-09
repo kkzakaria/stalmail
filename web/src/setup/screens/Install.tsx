@@ -61,6 +61,7 @@ export function Install({ state, refresh, onError }: ScreenProps) {
     setLive({ ...live, error: null, running: true });
   });
 
+  const failed = !!live.error && !live.running;
   if (switching) {
     return (
       <Frame step="install" title="Presque fini : changement d’adresse">
@@ -72,22 +73,29 @@ export function Install({ state, refresh, onError }: ScreenProps) {
     );
   }
   return (
-    <Frame step="install" title="Installation en cours">
-      <p>Cela prend quelques minutes. Gardez cette page ouverte.</p>
+    <Frame
+      step="install"
+      title="Installation en cours"
+      intro="Cela prend quelques minutes. Gardez cette page ouverte."
+      actions={
+        failed && (
+          <button type="button" className="btn-primary" onClick={retry} disabled={busy}>
+            Réessayer
+          </button>
+        )
+      }
+    >
       {lost && <p className="muted" role="status">Connexion perdue, nouvelle tentative…</p>}
       <pre className="log" ref={logEnd} tabIndex={0} aria-label="Journal de l’installation" role="log">
         {live.log.join('\n')}
       </pre>
-      {live.error && !live.running && (
+      {failed && (
         <>
           <Alert>L’installation s’est arrêtée.</Alert>
           <p className="muted">
             Détail technique : <code>{live.error}</code>
           </p>
           <Alert>{err}</Alert>
-          <button type="button" onClick={retry} disabled={busy}>
-            Réessayer
-          </button>
         </>
       )}
     </Frame>

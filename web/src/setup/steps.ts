@@ -49,3 +49,115 @@ export function passwordError(pw: string, confirm: string): string {
   if (confirm && pw !== confirm) return 'Les deux mots de passe ne sont pas identiques.';
   return '';
 }
+
+// ---------- Écran DNS : enregistrements présentés champ par champ ----------
+export interface DnsRecord {
+  name: string;
+  type: string;
+  value: string;
+  ok: boolean;
+}
+export interface DnsField {
+  label: string;
+  value: string;
+  /** Valeur affichée (abrégée si longue) ; `value` reste ce que copie le bouton. */
+  shown: string;
+  copy: boolean;
+}
+export interface DnsRow extends DnsRecord {
+  essential: boolean;
+  label: string;
+  fields: DnsField[];
+}
+
+const noDot = (s: string) => s.trim().replace(/\.+$/, '');
+
+// Nom relatif au domaine : le domaine lui-même → « @ », « mail.exemple.fr » → « mail », sinon le nom complet.
+export function relName(name: string, domain: string): string {
+  const n = noDot(name);
+  const d = noDot(domain).toLowerCase();
+  if (!d) return n;
+  if (n.toLowerCase() === d) return '@';
+  return n.toLowerCase().endsWith(`.${d}`) ? n.slice(0, -d.length - 1) : n;
+}
+
+// « 10 mail.exemple.fr. » → priorité 10, serveur mail.exemple.fr.
+export function splitMx(value: string): { priority: string; server: string } {
+  const m = /^\s*(\d+)\s+(\S+)/.exec(value);
+  return m ? { priority: m[1], server: noDot(m[2]) } : { priority: '', server: noDot(value) };
+}
+
+// Valeur longue (clé DKIM) abrégée à l'écran ; le bouton Copier copie toujours la valeur entière.
+export const ABBREV_AT = 60;
+export const abbrev = (value: string, max = ABBREV_AT): string => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
+
+const field = (label: string, value: string, copy = true): DnsField => ({ label, value, shown: copy ? abbrev(value) : value, copy });
+
+// Rôle de l'enregistrement, d'après son type et le début de son nom. Rang : ordre d'affichage.
+function kind(r: DnsRecord, domain: string): { rank: number; essential: boolean; label: string } {
+  const n = noDot(r.name).toLowerCase();
+  const apex = n === noDot(domain).toLowerCase();
+  const t = r.type.toUpperCase();
+  const spf = t === 'TXT' && /^v=spf1/i.test(r.value);
+  if (t === 'A' || t === 'AAAA') return { rank: 0, essential: true, label: 'Le nom de votre serveur' };
+  if (t === 'MX') return { rank: 1, essential: true, label: 'Recevoir votre courrier' };
+  if (spf && apex) return { rank: 2, essential: true, label: 'Prouver que vos mails viennent bien de vous (SPF)' };
+  if (t === 'TXT' && n.includes('._domainkey.')) return { rank: 3, essential: true, label: 'Signature de vos mails (DKIM)' };
+  if (t === 'TXT' && n.startsWith('_dmarc.')) return { rank: 4, essential: true, label: 'Politique anti-usurpation (DMARC)' };
+  if (spf) return { rank: 5, essential: true, label: 'Prouver que les mails du serveur viennent bien de lui (SPF du nom du serveur)' };
+  if (t === 'CNAME' && /^(autoconfig|autodiscover)\./.test(n)) return { rank: 10, essential: false, label: 'Configuration automatique des logiciels de mail' };
+  if (t === 'CNAME' && n.startsWith('mta-sts.')) return { rank: 11, essential: false, label: 'Sécurité du transport (MTA-STS)' };
+  if (t === 'TXT' && n.startsWith('_mta-sts.')) return { rank: 12, essential: false, label: 'Sécurité du transport (MTA-STS)' };
+  if (t === 'TXT' && n.startsWith('_smtp._tls.')) return { rank: 13, essential: false, label: 'Rapports sur la sécurité du transport (TLS-RPT)' };
+  return { rank: 20, essential: false, label: `Autre enregistrement (${t})` };
+}
+
+function fields(r: DnsRecord, domain: string): DnsField[] {
+  const t = r.type.toUpperCase();
+  const name = field('Nom', relName(r.name, domain));
+  if (t === 'MX') {
+    const { priority, server } = splitMx(r.value);
+    return [field('Type', t, false), name, field('Serveur', server), field('Priorité', priority, false)];
+  }
+  const label = t === 'A' || t === 'AAAA' ? 'Adresse IP' : t === 'CNAME' ? 'Cible' : 'Contenu';
+  return [field('Type', t, false), name, field(label, t === 'CNAME' ? noDot(r.value) : r.value)];
+}
+
+// Indispensables (à faire d'abord, faits à la fin du groupe), puis recommandés ; DKIM numérotés « 1 sur N ».
+export function dnsRows(records: DnsRecord[], domain: string): DnsRow[] {
+  const dkim = records.filter((r) => kind(r, domain).rank === 3);
+  const rows = records.map((r, i) => {
+    const k = kind(r, domain);
+    const label = k.rank === 3 && dkim.length > 1 ? `Signature de vos mails (DKIM, ${dkim.indexOf(r) + 1} sur ${dkim.length})` : k.label;
+    return { row: { ...r, essential: k.essential, label, fields: fields(r, domain) }, rank: k.rank, i };
+  });
+  const group = (row: DnsRow) => (row.essential ? (row.ok ? 1 : 0) : 2);
+  rows.sort((a, b) => group(a.row) - group(b.row) || a.rank - b.rank || a.i - b.i);
+  return rows.map((x) => x.row);
+}
+
+// Fichier de zone (RFC 1035, format BIND) à importer chez le fournisseur : ces enregistrements seulement,
+// sans SOA ni NS (refusés ou en conflit chez OVH, GoDaddy…). Cibles en nom complet avec point final (Cloudflare).
+const fqdn = (s: string) => `${noDot(s)}.`;
+const txt = (v: string) => {
+  const parts: string[] = [];
+  for (let i = 0; i < v.length; i += 255) parts.push(v.slice(i, i + 255)); // ≤ 255 caractères par chaîne
+  return (parts.length ? parts : ['']).map((p) => `"${p.replace(/[\\"]/g, '\\$&')}"`).join(' ');
+};
+export function zoneFile(domain: string, records: DnsRecord[]): string {
+  const d = noDot(domain);
+  const lines = [`; stalmail — enregistrements pour ${d}`, `$ORIGIN ${d}.`, '$TTL 3600'];
+  for (const r of records) {
+    const t = r.type.toUpperCase();
+    let rdata = r.value.trim();
+    if (t === 'TXT') rdata = txt(r.value);
+    else if (t === 'MX') {
+      const { priority, server } = splitMx(rdata);
+      rdata = `${priority || 10} ${fqdn(server)}`;
+    } else if (t === 'CNAME') rdata = fqdn(rdata);
+    // Commentaire lu par Cloudflare (« DNS uniquement », nuage gris), ignoré ailleurs.
+    const cf = t === 'A' || t === 'AAAA' || t === 'CNAME' ? ' ; cf-proxied:false' : '';
+    lines.push(`${fqdn(r.name)} 3600 IN ${t} ${rdata}${cf}`);
+  }
+  return `${lines.join('\n')}\n`;
+}

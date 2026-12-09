@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ApiError, call } from '../api';
-import { suggestHostname } from '../steps';
-import { Alert, CopyButton, Field, Frame, useAction, type ScreenProps } from '../ui';
+import { dnsRows, suggestHostname } from '../steps';
+import { Alert, Field, Frame, RecordFields, useAction, type ScreenProps } from '../ui';
 
 export function Domain({ state, refresh, onError }: ScreenProps) {
   const [domain, setDomain] = useState(state.answers.domain ?? '');
@@ -23,13 +23,20 @@ export function Domain({ state, refresh, onError }: ScreenProps) {
       }
     });
   };
-  const record = `${hostname.trim()} A ${missing?.ip}`;
 
   return (
-    <Frame step="domain" title="Votre nom de domaine">
+    <Frame
+      step="domain"
+      title="Votre nom de domaine"
+      intro="Quel est le nom de domaine de vos adresses mail ? Par exemple : exemple.fr pour des adresses en @exemple.fr."
+      actions={
+        <button type="submit" form="f-domain" className="btn-primary" disabled={busy || !domain.trim() || !hostname.trim()}>
+          {missing ? 'Vérifier à nouveau' : 'Continuer'}
+        </button>
+      }
+    >
       <Alert>{state.error}</Alert>
-      <form onSubmit={go}>
-        <p>Quel est le nom de domaine de vos adresses mail ? Par exemple : exemple.fr pour des adresses en @exemple.fr.</p>
+      <form id="f-domain" onSubmit={go}>
         <Field label="Nom de domaine" value={domain} onChange={(e) => {
             setDomain(e.target.value);
             if (!edited) setHostname(suggestHostname(e.target.value));
@@ -49,17 +56,15 @@ export function Domain({ state, refresh, onError }: ScreenProps) {
           <div className="box" role="alert">
             <p>
               Ce nom ne mène pas encore à votre serveur. Chez votre fournisseur de domaine, créez cet enregistrement, puis cliquez sur
-              « Vérifier à nouveau » (cela peut prendre quelques minutes) :
+              « Vérifier à nouveau » (cela peut prendre quelques minutes) :
             </p>
-            <p className="record">
-              <code>{record}</code> <CopyButton text={record} />
-            </p>
+            <RecordFields
+              record="Le nom de votre serveur"
+              fields={dnsRows([{ name: hostname.trim(), type: 'A', value: missing.ip, ok: false }], domain.trim())[0].fields}
+            />
           </div>
         )}
         <Alert>{err}</Alert>
-        <button type="submit" disabled={busy || !domain.trim() || !hostname.trim()}>
-          {missing ? 'Vérifier à nouveau' : 'Continuer'}
-        </button>
       </form>
     </Frame>
   );

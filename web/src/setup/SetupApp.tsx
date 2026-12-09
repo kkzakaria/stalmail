@@ -7,7 +7,7 @@ import { Dns } from './screens/Dns';
 import { Domain } from './screens/Domain';
 import { Done } from './screens/Done';
 import { Install } from './screens/Install';
-import { message, type State } from './ui';
+import { Alert, Frame, message, type State } from './ui';
 
 export function SetupApp() {
   const [state, setState] = useState<State | null>(null);
@@ -32,9 +32,21 @@ export function SetupApp() {
     void refresh();
   }, [refresh]);
 
-  if (fatal) return <main className="card"><p role="alert">{fatal}</p><button onClick={() => location.reload()}>Recharger la page</button></main>;
+  if (fatal)
+    return (
+      <Frame
+        title="Un problème est survenu"
+        actions={
+          <button type="button" className="btn-primary" onClick={() => location.reload()}>
+            Recharger la page
+          </button>
+        }
+      >
+        <Alert>{fatal}</Alert>
+      </Frame>
+    );
   if (needCode || (state && state.step === 'welcome')) return <Code onLogged={refresh} />;
-  if (!state) return <main className="card"><p>Chargement…</p></main>;
+  if (!state) return <Frame title="Chargement…" />;
   const p = { state, refresh, onError };
   switch (state.step) {
     case 'domain':

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from './api';
-import { progress, type Step } from './steps';
+import { STEPS, progress, type DnsField, type Step } from './steps';
 
 export interface State {
   step: Step;
@@ -22,17 +22,36 @@ export interface ScreenProps {
 
 export const message = (e: unknown) => (e instanceof ApiError ? e.error : 'Le serveur ne répond pas. Réessayez dans un instant.');
 
-// Un titre, une barre de progression ; le focus va sur le titre à chaque écran (lecteurs d'écran, clavier).
-export function Frame({ step, title, children }: { step: Step; title: string; children: ReactNode }) {
+// Carte centrée : en-tête fixe (avancement, titre, intro), corps qui défile seul, pied fixe (boutons).
+// Le focus va sur le titre à chaque écran (lecteurs d'écran, clavier).
+export function Frame(props: { step?: Step; title: string; intro?: ReactNode; actions?: ReactNode; children?: ReactNode }) {
+  const { step, title, intro, actions, children } = props;
   const h = useRef<HTMLHeadingElement>(null);
   useEffect(() => h.current?.focus(), [title]);
+  const n = step ? STEPS.indexOf(step) : -1;
   return (
-    <main className="card">
-      <progress value={progress(step)} max={100} aria-label="Avancement de l’installation" />
-      <h1 ref={h} tabIndex={-1}>
-        {title}
-      </h1>
-      {children}
+    <main className="card" aria-labelledby="setup-title">
+      <header className="card-head">
+        {step && (
+          <div className="steps" role="progressbar" aria-label="Avancement de l’installation" aria-valuenow={progress(step)} aria-valuemin={0} aria-valuemax={100} aria-valuetext={`Étape ${n + 1} sur ${STEPS.length}`}>
+            {STEPS.map((s, i) => (
+              <span key={s} className={i <= n ? 'on' : ''} />
+            ))}
+            <small aria-hidden="true">
+              Étape {n + 1} sur {STEPS.length}
+            </small>
+          </div>
+        )}
+        <h1 ref={h} id="setup-title" tabIndex={-1}>
+          {title}
+        </h1>
+        {intro && <p className="intro">{intro}</p>}
+      </header>
+      {/* Un champ qui prend le focus (clavier, clavier virtuel) reste visible dans le corps. */}
+      <div className="card-body scroll" onFocus={(e) => e.target !== e.currentTarget && e.target.scrollIntoView({ block: 'nearest' })}>
+        {children}
+      </div>
+      {actions && <footer className="card-foot">{actions}</footer>}
     </main>
   );
 }
@@ -49,24 +68,75 @@ export function Field(props: { label: string; hint?: string } & React.InputHTMLA
   const { label, hint, ...input } = props;
   return (
     <label className="field">
-      <span>{label}</span>
+      <span className="lbl">{label}</span>
       <input {...input} />
       {hint && <small>{hint}</small>}
     </label>
   );
 }
 
-export function CopyButton({ text, label = 'Copier' }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  const copy = () =>
-    navigator.clipboard?.writeText(text).then(() => {
-      setDone(true);
-      setTimeout(() => setDone(false), 2000);
-    });
+// Presse-papiers refusé (page en http, permission) : ancienne méthode, sinon message.
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const t = document.createElement('textarea');
+    t.value = text;
+    t.setAttribute('readonly', '');
+    t.style.position = 'fixed';
+    t.style.opacity = '0';
+    document.body.append(t);
+    t.select();
+    const ok = document.execCommand('copy');
+    t.remove();
+    return ok;
+  }
+}
+
+/** `name` : nom accessible, par exemple « Copier le nom de “Recevoir votre courrier” ». */
+export function CopyButton({ text, name }: { text: string; name: string }) {
+  const [state, setState] = useState<'' | 'ok' | 'ko'>('');
+  const copy = async () => {
+    setState((await copyText(text)) ? 'ok' : 'ko');
+    setTimeout(() => setState(''), 2500);
+  };
   return (
-    <button type="button" className="ghost" onClick={copy} aria-live="polite">
-      {done ? 'Copié' : label}
-    </button>
+    <span className="copy">
+      <button type="button" className="btn-copy" onClick={copy} aria-label={name} title={name}>
+        {state === 'ok' ? 'Copié' : 'Copier'}
+      </button>
+      <span className="sr" aria-live="polite">
+        {state === 'ok' ? 'Copié' : ''}
+      </span>
+      {state === 'ko' && (
+        <small className="copy-ko" role="status">
+          Copie impossible : sélectionnez le texte et copiez-le à la main.
+        </small>
+      )}
+    </span>
+  );
+}
+
+const THE: Record<string, string> = { Nom: 'le nom', Serveur: 'le serveur', Cible: 'la cible', Contenu: 'le contenu', 'Adresse IP': 'l’adresse IP' };
+
+// Un enregistrement DNS, champ par champ (écran DNS et nom du serveur manquant).
+export function RecordFields({ fields, record }: { fields: DnsField[]; record: string }) {
+  return (
+    <dl className="rec">
+      {fields.map((f) => (
+        <div key={f.label} className="rec-f">
+          <dt>{f.label}</dt>
+          <dd>
+            <span className="rec-v">
+              <code title={f.shown !== f.value ? f.value : undefined}>{f.shown}</code>
+              {f.shown !== f.value && <small className="muted">Abrégé, texte long : utilisez le bouton Copier.</small>}
+            </span>
+            {f.copy && <CopyButton text={f.value} name={`Copier ${THE[f.label] ?? f.label} de « ${record} »`} />}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

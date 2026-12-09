@@ -31,13 +31,19 @@ export function Done({ state, onError }: ScreenProps) {
 
   if (closed) {
     return (
-      <Frame step="done" title="C’est terminé">
-        <p>L’assistant est fermé. Vous pouvez fermer cet onglet et le terminal.</p>
-      </Frame>
+      <Frame step="done" title="C’est terminé" intro="L’assistant est fermé. Vous pouvez fermer cet onglet et le terminal." />
     );
   }
   return (
-    <Frame step="done" title="Votre messagerie est prête">
+    <Frame
+      step="done"
+      title="Votre messagerie est prête"
+      actions={
+        <button type="button" className="btn-primary" onClick={finish} disabled={busy || !s}>
+          Fermer l’assistant
+        </button>
+      }
+    >
       <Alert>{err}</Alert>
       {s && (
         <>
@@ -60,9 +66,6 @@ export function Done({ state, onError }: ScreenProps) {
           )}
         </>
       )}
-      <button type="button" onClick={finish} disabled={busy || !s}>
-        Fermer l’assistant
-      </button>
     </Frame>
   );
 }
