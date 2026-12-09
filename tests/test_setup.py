@@ -269,7 +269,8 @@ class ServerTest(unittest.TestCase):
         os.makedirs(bindir)
         docker = os.path.join(bindir, "docker")
         with open(docker, "w") as f:
-            f.write('#!/bin/sh\necho "docker $*" >>"$FAKE_DIR/calls"\n')
+            f.write('#!/bin/sh\necho "docker $*" >>"$FAKE_DIR/calls"\n'
+                    '[ "$1" != rm ] || exit "${FAKE_DOCKER_RM_RC:-0}"\n')
         os.chmod(docker, 0o755)
         env = mock.patch.dict(os.environ, {"FAKE_DIR": self.fake, "PATH": bindir + ":" + os.environ["PATH"]})
         env.start()
@@ -757,9 +758,107 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(self.app.idle_check())
         self.th.join(5)
         self.assertFalse(self.th.is_alive())
-        self.assertIn("wizard detach", self.calls())
+        c = self.calls()
+        self.assertIn("wizard detach", c)
+        # phase « nom » aussi : Caddy temporaire et volume retirés
+        self.assertEqual(c.count("docker rm -f stalmail-setup-caddy"), 2)
+        self.assertIn("docker volume rm -f stalmail-setup-caddy-data", c)
         self.assertFalse(os.path.exists(self.p(".setup", "state.json")))
         self.assertTrue(os.path.exists(self.p(".setup", "done")))
+
+    # --- relecture : bascule et lecture bornée ---
+
+    def test_domain_frozen_after_switch(self):
+        self.start()
+        with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": "Erreur : mot de passe refusé par le serveur (faible)",
+                                          "FAKE_INSTALL_RC": "1"}):
+            self.to_checks()
+            self.req("POST", "/checks")
+            self.req("POST", "/install")
+            self.assertEqual(self.wait_install()["step"], "account")
+        st, b, _ = self.req("POST", "/domain", {"domain": "b.fr", "hostname": "mail.b.fr"})
+        self.assertEqual(st, 409)
+        self.assertIn("ne peut plus changer", b["error"])
+        self.assertEqual(self.app.state.answers["hostname"], "mail.a.fr")
+        self.token = None
+        self.login(host="mail.a.fr")
+
+    def test_caddy_rm_failure_stops_install(self):
+        self.start()
+        self.to_checks()
+        self.req("POST", "/checks")
+        with mock.patch.dict(os.environ, {"FAKE_DOCKER_RM_RC": "1"}):
+            self.req("POST", "/install")
+            st = self.wait_install()
+        self.assertEqual(st["step"], "install")
+        self.assertIn("Caddy temporaire", st["error"])
+        self.assertNotIn("\ninstall\n", self.calls())
+        self.assertEqual(self.req("POST", "/install")[0], 202)  # réessai : bascule faite, rm refait
+        self.assertEqual(self.wait_install()["step"], "dns")
+        c = self.calls()
+        self.assertEqual(c.count("docker rm -f stalmail-setup-caddy"), 2)
+        self.assertEqual(c.count("wizard build"), 1)
+
+    def test_preflight_before_switching(self):
+        self.start()
+        self.to_checks()
+        self.req("POST", "/checks")
+        seen, save = [], self.app._save
+
+        def spy():
+            seen.append(self.app.state.switching)
+            save()
+        with mock.patch.object(self.app, "_save", spy), mock.patch.object(server, "port_busy", lambda p: True):
+            self.req("POST", "/install")
+            st = self.wait_install()
+        self.assertIn("déjà utilisé", st["error"])
+        self.assertNotIn(True, seen)
+        self.assertNotIn("docker rm", self.calls())
+
+    def test_body_not_read_without_session(self):
+        self.start()
+        head = ("POST /setup/api/domain HTTP/1.1\r\nHost: 1.2.3.4\r\nOrigin: https://1.2.3.4\r\n"
+                "Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n")
+        self.assertEqual(self.raw(head.encode()), 401)  # sans corps envoyé : réponse immédiate
+
+    def test_slow_sender_cut_by_deadline(self):
+        with mock.patch.object(server, "READ_DEADLINE", 0.5):
+            self.start()
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(3)
+            s.connect(self.sock)
+            s.sendall(b"POST /setup/api/login HTTP/1.1\r\n")
+            t0 = time.monotonic()
+            try:
+                for _ in range(10):  # un octet toutes les 0,1 s : jamais 10 s de silence
+                    s.sendall(b"X")
+                    time.sleep(0.1)
+            except OSError:
+                pass
+            self.assertEqual(s.recv(100), b"")  # coupé par le serveur, pas par le délai du test
+            self.assertLess(time.monotonic() - t0, 2)
+            s.close()
+
+    def test_connection_cap(self):
+        with mock.patch.object(server, "MAX_CONN", 2):
+            self.start()
+        held = []
+        for _ in range(2):
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(3)
+            s.connect(self.sock)
+            s.sendall(b"GET /setup/api/state HTTP/1.1\r\n")
+            held.append(s)
+        time.sleep(0.1)
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(3)
+        s.connect(self.sock)
+        self.assertEqual(s.recv(100), b"")  # refusée sans fil
+        s.close()
+        for s in held:
+            s.close()
+        time.sleep(0.1)
+        self.assertEqual(self.req("GET", "/state")[0], 401)  # places rendues
 
     # --- reprise ---
 

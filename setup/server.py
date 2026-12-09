@@ -4,6 +4,7 @@ qui pilote install.sh. Exposé à Internet et lancé en root : chaque requête p
 session et étape avant le moindre effet ; aucun secret en argument, en journal ni sur disque."""
 import argparse
 import errno
+import io
 import json
 import os
 import secrets
@@ -26,6 +27,8 @@ from wizard import MAX_LOG, SECRET_KEYS, STEPS, Gate, State, advance, redact  # 
 COOKIE = "__Host-stalmail-setup"
 PREFIX = "/setup/api"
 MAX_BODY = 16 * 1024
+READ_DEADLINE = 15       # secondes pour en-têtes + corps, quel que soit le débit
+MAX_CONN = 32            # connexions traitées en même temps
 IDLE = 2 * 3600          # sans POST authentifié, et aussi après l'arrivée à `dns`
 LIFETIME = 24 * 3600
 DNS_CACHE = 15
@@ -186,12 +189,15 @@ class App:
             return subprocess.run([self.install_sh, *args], env=env, cwd=self.root, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, errors="replace", timeout=timeout)
 
-    def _docker(self, *args):
+    def _docker(self, *args) -> bool:
         try:
-            subprocess.run(["docker", *args], env=self._env({}), stdin=subprocess.DEVNULL,
-                           capture_output=True, timeout=120)
+            if subprocess.run(["docker", *args], env=self._env({}), stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=120).returncode == 0:
+                return True
+            print(f"Attention : docker {' '.join(args[:2])} a échoué", file=sys.stderr)
         except (OSError, subprocess.TimeoutExpired) as e:
             print(f"Attention : docker {args[0]} : {type(e).__name__}", file=sys.stderr)
+        return False
 
     def _stream(self, args, env):
         """build et install : sortie lue ligne à ligne (progression en direct). Retourne (code, dernière erreur)."""
@@ -277,8 +283,14 @@ class App:
             rc, err = self._stream(["wizard", "build"], self._env())
             if rc:
                 return self._fail_from(err, rc)
+            err = self._preflight()  # avant `switching` : la page ne part pas vers un nom qui ne sera pas servi
+            if err:
+                return self._fail(err)
             if not self._switch():
                 return
+        # À chaque essai (idempotent) : un Caddy temporaire resté là garderait 80/443.
+        if not self._docker("rm", "-f", SETUP_CADDY):
+            return self._fail(f"impossible d'arrêter le Caddy temporaire ({SETUP_CADDY}) : réessayez")
         rc, err = self._stream(["install"], self._env(STALMAIL_ASSUME_YES="1"))
         if rc:
             return self._fail_from(err, rc)
@@ -310,7 +322,6 @@ class App:
             self._fail(err or "assistant arrêté")
             return False
         touch(self.active)
-        self._docker("rm", "-f", SETUP_CADDY)
         with self.state_lock:
             self.state.switching = False
             self._save()
@@ -373,6 +384,8 @@ class App:
                 self.httpd.shutdown()
 
     def _teardown(self):
+        # Quelle que soit la phase : le Caddy temporaire (80/443) et la clé du certificat de l'IP disparaissent.
+        self._docker("rm", "-f", SETUP_CADDY)
         if os.path.exists(self.active):  # phase « nom » : stalmail-web relaie /setup/, detach le retire
             try:
                 r = self._run(["wizard", "detach"], self._env(), timeout=600)
@@ -380,9 +393,7 @@ class App:
                     print("Attention : wizard detach a échoué", file=sys.stderr)
             except (OSError, subprocess.TimeoutExpired) as e:
                 print(f"Attention : wizard detach : {type(e).__name__}", file=sys.stderr)
-        else:  # phase « ip » : le Caddy temporaire et la clé du certificat de l'IP
-            self._docker("rm", "-f", SETUP_CADDY)
-            self._docker("volume", "rm", "-f", SETUP_VOLUME)
+        self._docker("volume", "rm", "-f", SETUP_VOLUME)
 
     # ---------- routes ----------
 
@@ -416,6 +427,8 @@ class App:
         return 200, v
 
     def r_domain(self, body, client):
+        if os.path.exists(self.active):  # après la bascule, stalmail-web ne sert que ce nom : le changer enfermerait dehors
+            raise Refused(409, "le nom du serveur ne peut plus changer : l'installation l'utilise déjà")
         d = {"domain": text(body, "domain"), "hostname": text(body, "hostname")}
         self._validate(d, ("domain", "hostname"))
         chk = self._wizard_json("check", self._env(d))
@@ -546,7 +559,12 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = default_request_version = "HTTP/1.0"  # erreurs de syntaxe comprises
     server_version = "stalmail-setup"
     sys_version = ""
-    timeout = 10  # délai de lecture : une requête lente ne garde pas un fil
+    timeout = 10
+
+    def setup(self):
+        super().setup()
+        # Délai total (en-têtes + corps) : le délai par recv seul laisserait un octet toutes les 9 s tenir un fil.
+        self.rfile = io.BufferedReader(Deadline(self.connection, time.monotonic() + READ_DEADLINE))
 
     def address_string(self):
         return "caddy"  # seul client du socket ; l'adresse réelle est dans X-Forwarded-For
@@ -566,6 +584,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _reply(self, code, body=None, headers=()):
         data = b"" if body is None else json.dumps(body).encode()
+        self.connection.settimeout(self.timeout)  # le délai de lecture restant ne vaut pas pour l'écriture
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -627,8 +646,7 @@ class Handler(BaseHTTPRequestHandler):
         if not route:
             raise Refused(404, "introuvable")
         name, steps = route
-        body = self._body() if self.command == "POST" else {}
-        if name != "login":
+        if name != "login":  # session avant le corps : sans code, on ne lit rien de plus que les en-têtes
             cookie = ""
             for part in h.get("Cookie", "").split(";"):
                 k, _, v = part.strip().partition("=")
@@ -639,8 +657,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(401, "session absente ou expirée : saisissez le code")
             with app.state_lock:
                 app.require(steps)
-            if self.command == "POST":
-                app.gate.touch()  # l'interrogation de /state ne prolonge rien
+        body = self._body() if self.command == "POST" else {}
+        if self.command == "POST" and name != "login":
+            app.gate.touch()  # l'interrogation de /state ne prolonge rien
         client = h.get("X-Forwarded-For", "").split(",")[0].strip()  # posé par Caddy, qui écrase celui du client
         return app.call(name, body, client)
 
@@ -655,7 +674,12 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(400, "Content-Length invalide")
         if int(n) > MAX_BODY:
             raise Refused(413, "requête trop grande")
-        raw = self.rfile.read(int(n))
+        try:
+            raw = self.rfile.read(int(n))
+        except TimeoutError:
+            raise Refused(408, "délai de lecture dépassé") from None
+        if len(raw) != int(n):
+            raise Refused(400, "corps incomplet")
         try:
             body = json.loads(raw.decode("utf-8")) if raw else {}
         except ValueError:
@@ -665,8 +689,46 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
 
+class Deadline(io.RawIOBase):
+    """Lecture du socket bornée par une échéance absolue."""
+
+    def __init__(self, sock, end):
+        super().__init__()
+        self.sock, self.end = sock, end
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        left = self.end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("délai de lecture dépassé")
+        self.sock.settimeout(left)
+        return self.sock.recv_into(b)
+
+
 class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.slots = threading.BoundedSemaphore(MAX_CONN)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):  # au-delà : fermé sans réponse, pas de fil de plus
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 def make_server(path, app: App) -> Server:
