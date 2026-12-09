@@ -33,6 +33,19 @@ jobs:
       - name: Installation de bout en bout
         run: bash tests/e2e-install.sh
 
+  # Assistant d'installation web : runner propre (Caddy temporaire sur 80/443, mêmes ports que l'installation).
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Dépendances
+        run: sudo apt-get update -q && sudo apt-get install -yq jq
+      - name: Tests unitaires de l'assistant
+        run: python3 -m unittest discover -s tests -p 'test_*.py' && bash tests/setup-unit.sh
+      - name: Assistant de bout en bout
+        run: bash tests/e2e-setup.sh
+
   # Migration vers Stalwart 1.0 puis 1.2 depuis la vraie 0.4.2 : runner propre (mêmes ports locaux que l'installation de bout en bout).
   migrate:
     runs-on: ubuntu-latest
