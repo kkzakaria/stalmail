@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import secrets
+import threading
 import time
 from typing import Iterable
 from dataclasses import asdict, dataclass, field
@@ -29,6 +30,7 @@ def client_group(ip: str) -> str:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return "unknown"
+    a = getattr(a, "ipv4_mapped", None) or a  # ::ffff:1.2.3.4 compte comme 1.2.3.4
     bits = 24 if a.version == 4 else 64
     return str(ipaddress.ip_network(f"{a}/{bits}", strict=False))
 
@@ -40,33 +42,42 @@ def _norm(s: str) -> str:
 class Gate:
     def __init__(self, code, clock=time.monotonic):
         self._code = _norm(code)
+        if len(self._code) < 10:  # un code vide ouvrirait la porte
+            raise ValueError("code d'accès trop court")
         self._clock = clock
+        self._lock = threading.Lock()  # serveur multi-threadé : login est un test-puis-écriture
         self._groups = {}  # groupe -> [échecs consécutifs, fin de blocage]
         self._token = None
         self._seen = clock()
 
-    def retry_after(self, client: str) -> int:
+    def _retry(self, client: str) -> int:
         g = self._groups.get(client_group(client))
         return max(0, int(-(-(g[1] - self._clock()) // 1))) if g else 0
 
+    def retry_after(self, client: str) -> int:
+        with self._lock:
+            return self._retry(client)
+
     def login(self, attempt: str, client: str):
         key = client_group(client)
-        if self.retry_after(client) > 0:
+        with self._lock:
+            if self._retry(client) > 0:
+                return None
+            # errors="replace" : une saisie avec surrogate isolé est un échec, pas une 500
+            ok = len(attempt) <= MAX_ATTEMPT and hmac.compare_digest(
+                _norm(attempt).encode("utf-8", "replace"), self._code.encode())
+            if ok:
+                self._groups.pop(key, None)
+                self._token = secrets.token_urlsafe(32)  # révoque le précédent
+                self._seen = self._clock()
+                return self._token
+            g = self._groups.pop(key, [0, 0.0])  # pop+réinsertion : le plus récent en fin
+            g[0] += 1
+            if g[0] >= 5:
+                g[1] = self._clock() + min(30 * 2 ** min(g[0] - 5, 10), 3600)
+            self._groups[key] = g
+            self._evict()
             return None
-        ok = len(attempt) <= MAX_ATTEMPT and hmac.compare_digest(
-            _norm(attempt).encode(), self._code.encode())
-        if ok:
-            self._groups.pop(key, None)
-            self._token = secrets.token_urlsafe(32)  # révoque le précédent
-            self._seen = self._clock()
-            return self._token
-        g = self._groups.pop(key, [0, 0.0])  # pop+réinsertion : le plus récent en fin
-        g[0] += 1
-        if g[0] >= 5:
-            g[1] = self._clock() + min(30 * 2 ** min(g[0] - 5, 10), 3600)
-        self._groups[key] = g
-        self._evict()
-        return None
 
     def _evict(self):
         now = self._clock()
@@ -78,14 +89,22 @@ class Gate:
             del self._groups[victim]
 
     def check(self, token) -> bool:
-        ok = bool(token) and self._token is not None and hmac.compare_digest(
-            str(token).encode(), self._token.encode())
-        if ok:
+        """Pure : ne compte pas comme activité (les GET de /state ne prolongent rien)."""
+        with self._lock:
+            return bool(token) and self._token is not None and hmac.compare_digest(
+                str(token).encode("utf-8", "replace"), self._token.encode())
+
+    def touch(self) -> None:
+        with self._lock:
             self._seen = self._clock()
-        return ok
+
+    def revoke(self) -> None:
+        with self._lock:
+            self._token = None
 
     def last_seen(self) -> float:
-        return self._seen
+        with self._lock:
+            return self._seen
 
 
 @dataclass

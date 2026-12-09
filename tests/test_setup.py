@@ -87,11 +87,53 @@ class GateTest(unittest.TestCase):
         self.assertFalse(self.g.check(""))
         self.assertFalse(self.g.check("garbage"))
 
-    def test_last_seen_updates_on_check(self):
+    def test_check_is_pure_touch_records_activity(self):
         t = self.g.login(CODE, "1.2.3.4")
+        seen = self.g.last_seen()
         self.clock.t += 5
-        self.g.check(t)
+        self.assertTrue(self.g.check(t))
+        self.assertEqual(self.g.last_seen(), seen)
+        self.g.touch()
         self.assertEqual(self.g.last_seen(), self.clock.t)
+
+    def test_revoke(self):
+        t = self.g.login(CODE, "1.2.3.4")
+        self.g.revoke()
+        self.assertFalse(self.g.check(t))
+
+    def test_empty_code_refused(self):
+        for c in ("", "-", "ABC"):
+            with self.assertRaises(ValueError):
+                wizard.Gate(c)
+
+    def test_ipv4_mapped_groups_with_ipv4(self):
+        self.assertEqual(wizard.client_group("::ffff:1.2.3.4"), wizard.client_group("1.2.3.9"))
+        fail(self.g, 5, "::ffff:1.2.3.4")
+        self.assertIsNotNone(self.g.login(CODE, "::ffff:5.6.7.8"))
+        self.assertGreater(self.g.retry_after("1.2.3.4"), 0)
+
+    def test_lone_surrogate_is_counted_failure(self):
+        self.assertIsNone(self.g.login("\ud800", "1.2.3.4"))
+        self.assertEqual(self.g._groups[wizard.client_group("1.2.3.4")][0], 1)
+        self.assertFalse(self.g.check("\ud800"))
+
+    def test_concurrent_failures_stop_at_five(self):
+        import threading
+        errs = []
+
+        def run():
+            try:
+                for _ in range(50):
+                    self.g.login("WRONG", "1.2.3.4")
+            except Exception as e:  # noqa: BLE001
+                errs.append(e)
+        ts = [threading.Thread(target=run) for _ in range(16)]
+        for x in ts:
+            x.start()
+        for x in ts:
+            x.join()
+        self.assertEqual(errs, [])
+        self.assertEqual(self.g._groups[wizard.client_group("1.2.3.4")][0], 5)
 
     def test_lockout_memory_bounded(self):
         for i in range(wizard.MAX_GROUPS + 500):
