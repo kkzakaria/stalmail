@@ -638,6 +638,14 @@ class ServerTest(unittest.TestCase):
         self.assertIn("avant", log)
         self.assertNotIn(server.STABLE_MARK, "\n".join(log))
 
+    def test_stop_removes_ready(self):
+        self.start()
+        with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": server.STABLE_MARK}):
+            self.to_dns()
+        self.assertTrue(os.path.exists(self.p(".setup", "run", "ready.svg")))
+        self.app.stop(False)
+        self.assertFalse(os.path.exists(self.p(".setup", "run", "ready.svg")))
+
     def test_install_failure_still_signals_ready(self):
         self.start()
         with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": "Erreur : Stalwart ne répond pas", "FAKE_INSTALL_RC": "1"}):

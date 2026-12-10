@@ -1,17 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, call } from '../api';
 import { SWITCH_COUNTDOWN, SWITCH_SLOW_MS, nextProbe, pollGaveUp, resumeUrl, switchView } from '../steps';
-import { Alert, Frame, Waiting, useCountdown, useAction, type ScreenProps, type State } from '../ui';
+import { Alert, Frame, Waiting, probeImage, useCountdown, useAction, type ScreenProps, type State } from '../ui';
 
 // Sonde par image : connect-src 'self' interdit fetch ; img-src https: permet de savoir si le nom répond déjà.
 // probe.svg : le nom répond en HTTPS (certificat valide) ; ready.svg : stalmail-web ne sera plus recréé.
-const probe = (host: string, file: string) =>
-  new Promise<boolean>((ok) => {
-    const img = new Image();
-    img.onload = () => ok(true);
-    img.onerror = () => ok(false);
-    img.src = `https://${host}/setup/${file}?${Date.now()}`;
-  });
+const probe = (host: string, file: string) => probeImage(`https://${host}/setup/${file}`);
 
 export function Install({ state, refresh, onError }: ScreenProps) {
   const [live, setLive] = useState<State>(state);

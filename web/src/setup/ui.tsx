@@ -58,6 +58,15 @@ export function Frame(props: { step?: Step; title: string; intro?: ReactNode; ac
   );
 }
 
+// Une image se charge-t-elle ? (connect-src 'self' interdit fetch vers un autre nom ; img-src le permet.) Anti-cache.
+export const probeImage = (url: string) =>
+  new Promise<boolean>((ok) => {
+    const img = new Image();
+    img.onload = () => ok(true);
+    img.onerror = () => ok(false);
+    img.src = `${url}?${Date.now()}`;
+  });
+
 // Compte à rebours d'une seconde par pas, puis `done` ; inactif tant que `on` est faux.
 export function useCountdown(on: boolean, from: number, done: () => void): number {
   const [left, setLeft] = useState(from);

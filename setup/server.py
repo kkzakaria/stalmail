@@ -402,6 +402,10 @@ class App:
                     os.killpg(p.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
+            try:  # signal de bascule : sans objet hors assistant
+                os.unlink(self.ready)
+            except FileNotFoundError:
+                pass
             if full:
                 touch(os.path.join(self.setup, "done"))
                 try:

@@ -1796,10 +1796,16 @@ t "tls_cause : défi refusé" eq "$(tc "$LUNA")" "le nom ne mène pas encore à 
 t "tls_cause : dernier échec retenu" eq "$(tc "$L429"$'\n'"$LCAA")" "un enregistrement CAA interdit Let's Encrypt"
 t "tls_cause : aucun échec → rien" eq "$(tc "$LOK")" ""
 # shellcheck disable=SC2016
-wcc() { L=$1 bash -c 'source ./install.sh; set +e; curl() { return 60; }; compose() { [[ $1 == logs ]] && printf "%s\n" "$L"; }
+wcc() { L=$1 RC=${2:-60} bash -c 'source ./install.sh; set +e; curl() { return "$RC"; }
+  compose() { [[ $1 == logs ]] && printf "%s\n" "$L"; }
   MAIL_HOSTNAME=mail.ex.fr WEBMAIL_PORT=443 TLS_MODE=auto web_cert_check; echo "rc=$?"' 2>&1; }
 t "web_cert_check : certificat refusé → cause affichée" has "$(wcc "$L429")" "Attention : le certificat HTTPS de mail.ex.fr n'est pas (encore) valide : Let's Encrypt a déjà délivré"
 t "web_cert_check : certificat refusé → code 1" has "$(wcc "$L429")" "rc=1"
+t "web_cert_check : poignée de main refusée (curl 35) → cause lue" has "$(wcc "$LCAA" 35)" "un enregistrement CAA interdit"
+# shellcheck disable=SC2016
+t "web_cert_check : journal des 15 dernières minutes seulement" has "$(bash -c 'source ./install.sh; set +e; curl() { return 60; }
+  compose() { echo "compose $*" >&3; }; MAIL_HOSTNAME=m WEBMAIL_PORT=443 web_cert_check' 3>&1 2>/dev/null)" "compose logs --no-color --no-log-prefix --since 15m stalmail-web"
+t "web_cert_check : connexion refusée (curl 7) → pas d'accusation de Let's Encrypt" bash -c 'o=$1; [[ $o == *"ne répond pas en HTTPS"*"code 7"* && $o != *"Let'"'"'s Encrypt"* ]]' _ "$(wcc "$L429" 7)"
 # shellcheck disable=SC2016
 t "web_cert_check : certificat valide → silence" eq "$(bash -c 'source ./install.sh; set +e; curl() { return 0; }; MAIL_HOSTNAME=mail.ex.fr web_cert_check; echo "rc=$?"' 2>&1)" "rc=0"
 # shellcheck disable=SC2016

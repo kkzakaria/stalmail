@@ -203,3 +203,10 @@ export function switchView(o: { tls: boolean; ready: boolean; slow: boolean; lef
       : '',
   };
 }
+
+// ---------- Fin : stalmail-web recréé sans l'assistant (wizard detach) ----------
+// Signal : l'icône du webmail répond et /setup/probe.svg ne répond plus (404 hors assistant, Caddyfile setup-off).
+// Avant detach, probe.svg répond ; pendant la recréation, rien ne répond. Sondes à partir de 5 s après /finish,
+// deux signaux espacés de 3 s (nextProbe) avant la redirection.
+export const FINISH_PROBE_DELAY_MS = 5000;
+export const webAfterDetach = (iconOk: boolean, setupProbeOk: boolean): boolean => iconOk && !setupProbeOk;

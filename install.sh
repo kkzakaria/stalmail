@@ -843,14 +843,21 @@ tls_cause() {
   esac
 }
 
-# Le webmail présente-t-il un certificat valide pour son nom ? Sinon : avertissement, avec la cause lue dans Caddy.
+# Le webmail présente-t-il un certificat valide pour son nom ? Sinon : avertissement. La cause n'est lue dans Caddy
+# (15 dernières minutes) que pour un échec TLS (curl 35 : poignée de main refusée, pas de certificat ; 60 : certificat
+# non vérifiable) ; une connexion refusée ou un délai dépassé n'ont rien à voir avec Let's Encrypt.
 web_cert_check() {
-  local cause
+  local cause rc=0
   [[ ${TLS_MODE:-auto} != internal ]] || return 0
   curl -fsS --max-time 10 -o /dev/null --resolve "$MAIL_HOSTNAME:${WEBMAIL_PORT:-443}:127.0.0.1" \
-    "https://$MAIL_HOSTNAME:${WEBMAIL_PORT:-443}/" 2>/dev/null && return 0
-  cause=$(compose logs --no-color --no-log-prefix --tail 500 stalmail-web 2>/dev/null | tls_cause)
-  warn "le certificat HTTPS de $MAIL_HOSTNAME n'est pas (encore) valide${cause:+ : $cause}"
+    "https://$MAIL_HOSTNAME:${WEBMAIL_PORT:-443}/" 2>/dev/null || rc=$?
+  case $rc in
+    0) return 0 ;;
+    35 | 60)
+      cause=$(compose logs --no-color --no-log-prefix --since 15m stalmail-web 2>/dev/null | tls_cause)
+      warn "le certificat HTTPS de $MAIL_HOSTNAME n'est pas (encore) valide${cause:+ : $cause}" ;;
+    *) warn "le webmail ne répond pas en HTTPS sur ce serveur (curl : code $rc) : voir docker compose logs stalmail-web" ;;
+  esac
   return 1
 }
 
@@ -2240,6 +2247,7 @@ setup_server_start() {
   setup_stop_server
   mkdir -m 700 "$run" 2>/dev/null || chmod 700 "$run"
   rm -f "$run/setup.sock" # socket périmé d'un arrêt brutal : sinon on le prendrait pour celui du nouveau serveur
+  rm -f "$run/ready.svg"  # signal de bascule d'une session précédente : la page partirait trop tôt
   : >>"$log"
   chmod 600 "$log"
   STALMAIL_SETUP_CODE=$code setsid python3 "$STALMAIL_DIR/setup/server.py" --dir "$STALMAIL_DIR" --socket "$run/setup.sock" \

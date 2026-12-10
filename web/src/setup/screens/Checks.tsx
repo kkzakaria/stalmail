@@ -60,7 +60,7 @@ export function Checks({ state, refresh, onError, onBack }: ScreenProps) {
       actions={
         <>
           {onBack && (
-            <button type="button" className="btn-ghost back" onClick={onBack} disabled={act.busy}>
+            <button type="button" className="btn-ghost back" onClick={onBack} disabled={act.busy || check.busy}>
               Retour
             </button>
           )}

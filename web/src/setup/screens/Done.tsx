@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import { ApiError, call } from '../api';
-import { ptrOk } from '../steps';
-import { Alert, Frame, Waiting, useAction, useCountdown, type ScreenProps } from '../ui';
+import { useEffect, useRef, useState } from 'react';
+import { call } from '../api';
+import { FINISH_PROBE_DELAY_MS, nextProbe, ptrOk, webAfterDetach } from '../steps';
+import { Alert, Frame, Waiting, probeImage, useAction, useCountdown, type ScreenProps } from '../ui';
 
 interface Summary {
   webmail: string;
@@ -15,24 +15,39 @@ interface Summary {
 export function Done({ state, onError }: ScreenProps) {
   const [s, setS] = useState<Summary | null>(null);
   const [closed, setClosed] = useState(false);
+  const [restarted, setRestarted] = useState(false);
+  const lastOk = useRef<number | null>(null);
   const { busy, err, run } = useAction(onError);
+  const load = () => run(async () => setS(await call<Summary>('GET', '/summary')));
   useEffect(() => {
-    void run(async () => setS(await call<Summary>('GET', '/summary')));
+    void load();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Une coupure n'est pas un succès : l'assistant ne s'est peut-être pas arrêté. Erreur affichée, bouton réessayable.
   const finish = () =>
     run(async () => {
-      try {
-        await call('POST', '/finish');
-      } catch (e) {
-        // Le serveur s'arrête juste après sa réponse : une coupure est un succès.
-        if (e instanceof ApiError) throw e;
-      }
+      await call('POST', '/finish');
       setClosed(true);
     });
 
-  // L'API s'arrête après /finish : l'adresse du webmail vient du résumé lu avant.
-  const left = useCountdown(closed && !!s, 3, () => s && location.assign(s.webmail));
+  // Après /finish, stalmail-web est recréé sans l'assistant (wizard detach) : on attend qu'il serve le webmail.
+  useEffect(() => {
+    if (!closed || !s || restarted) return;
+    let t: ReturnType<typeof setInterval> | undefined;
+    const start = setTimeout(() => {
+      t = setInterval(async () => {
+        const [icon, setup] = await Promise.all([probeImage(`${s.webmail}icons/icon.svg`), probeImage(`${s.webmail}setup/probe.svg`)]);
+        const n = nextProbe(lastOk.current, webAfterDetach(icon, setup), Date.now());
+        lastOk.current = n.lastOk;
+        if (n.ready) setRestarted(true);
+      }, 3000);
+    }, FINISH_PROBE_DELAY_MS);
+    return () => {
+      clearTimeout(start);
+      clearInterval(t);
+    };
+  }, [closed, s, restarted]);
+  const left = useCountdown(restarted, 3, () => s && location.assign(s.webmail));
   if (closed && s) {
     return (
       <Frame
@@ -51,7 +66,7 @@ export function Done({ state, onError }: ScreenProps) {
           </>
         }
       >
-        <Waiting>Redirection vers votre messagerie dans {left}…</Waiting>
+        <Waiting>{restarted ? `Redirection vers votre messagerie dans ${left}…` : 'Redémarrage du service de messagerie…'}</Waiting>
       </Frame>
     );
   }
@@ -60,9 +75,17 @@ export function Done({ state, onError }: ScreenProps) {
       step="done"
       title="Votre messagerie est prête"
       actions={
-        <button type="button" className="btn-primary" onClick={finish} disabled={busy || !s}>
-          Fermer l’assistant
-        </button>
+        s ? (
+          <button type="button" className="btn-primary" onClick={finish} disabled={busy}>
+            {err ? 'Réessayer' : 'Fermer l’assistant'}
+          </button>
+        ) : (
+          err && (
+            <button type="button" className="btn-primary" onClick={load} disabled={busy}>
+              Réessayer
+            </button>
+          )
+        )
       }
     >
       <Alert>{err}</Alert>

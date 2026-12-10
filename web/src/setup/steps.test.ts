@@ -189,3 +189,12 @@ describe('bascule', () => {
     expect(switchView({ ...base, tls: true, ready: true, slow: true, left: 2 })).toEqual({ status: 'Nouvelle adresse prête. Redirection dans 2…', hint: '' });
   });
 });
+
+import { webAfterDetach } from './steps';
+describe('fin', () => {
+  it('webAfterDetach : webmail servi sans l’assistant seulement', () => {
+    expect(webAfterDetach(true, false)).toBe(true); // après detach
+    expect(webAfterDetach(true, true)).toBe(false); // assistant encore servi
+    expect(webAfterDetach(false, false)).toBe(false); // recréation en cours
+  });
+});
