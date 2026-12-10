@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
-# Usage : ./install.sh [install|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]
+# Usage : ./install.sh [install|setup-web|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
@@ -34,6 +34,14 @@ validate_admin_email() {
   if [[ ${email%@*} == admin ]]; then
     echo "la partie locale « admin » est réservée à l'administrateur Stalwart"; return 1
   fi
+}
+
+# Nom d'hôte DNS : « localhost » ou au moins 2 labels LDH ; message sur stdout et code 1 sinon.
+validate_hostname() {
+  local h=${1,,} label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  [[ $h == localhost ]] && return 0
+  # Une seule regex : pas de découpage (donc pas de globbing), ni point final ni label vide.
+  if ((${#h} > 253)) || [[ ! $h =~ ^($label\.)+$label$ ]]; then echo "nom d'hôte invalide : $1"; return 1; fi
 }
 
 webmail_origin() {
@@ -202,7 +210,28 @@ ENV_KEYS=(STALMAIL_VERSION MAIL_HOSTNAME MAIL_DOMAIN ADMIN_EMAIL ADMIN_EMAIL_PAS
   STALWART_ADMIN STALWART_RECOVERY_ADMIN MTA_STS AUTOCONFIG)
 BOOTSTRAP_RESPONSE=.bootstrap-response.json
 
-compose() { env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" -p "$PROJECT" --env-file "$ENV_FILE" "$@"; }
+# L'assistant web tourne-t-il encore ? server.pid désigne un python dont un argument se termine par /setup/server.py
+# (comparaison par argument : « vim setup/server.py » ou un pid recyclé ne passent pas pour l'assistant).
+setup_alive() {
+  local pid a
+  local -a argv=()
+  pid=$(cat "$STALMAIL_DIR/.setup/server.pid" 2>/dev/null) || return 1
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  mapfile -d '' -t argv 2>/dev/null <"${STALMAIL_PROC:-/proc}/$pid/cmdline" || return 1
+  ((${#argv[@]} > 1)) && [[ ${argv[0]##*/} == python* ]] || return 1
+  for a in "${argv[@]:1}"; do [[ $a == */setup/server.py ]] && return 0; done
+  return 1
+}
+
+# .setup/active : l'assistant est en cours, la surcharge ouvre /setup/ dans stalmail-web. S'il est mort sans nettoyer,
+# la marque est supprimée : sinon la surcharge resterait active et /setup/ ouvert à vie.
+compose() {
+  local -a files=()
+  if [[ -e $STALMAIL_DIR/.setup/active ]]; then
+    if setup_alive; then files=(-f "$STALMAIL_DIR/docker-compose.yml" -f "$STALMAIL_DIR/compose.setup.yml"); else rm -f "$STALMAIL_DIR/.setup/active"; fi
+  fi
+  env -u STALWART_RECOVERY_ADMIN docker compose --project-directory "$STALMAIL_DIR" "${files[@]}" -p "$PROJECT" --env-file "$ENV_FILE" "$@"
+}
 
 load_env() {
   local k
@@ -370,7 +399,8 @@ bootstrap_finalize() {
   if [[ -n $old && $(auth_status "$old") != 401 ]]; then die "l'administrateur de secours est toujours actif"; fi
   rm -f "$BOOTSTRAP_RESPONSE"
   info "Administrateur Stalwart : ${admin%%:*}"
-  info "Mot de passe (affiché une seule fois, conservé dans .env) : ${admin#*:}"
+  # Assistant web : son journal (state.json) ne doit contenir aucun secret.
+  [[ ${STALMAIL_WIZARD:-0} == 1 ]] || info "Mot de passe (affiché une seule fois, conservé dans .env) : ${admin#*:}"
 }
 
 bootstrap_stalwart() {
@@ -416,14 +446,17 @@ ensure() {
 }
 
 provision_acme() {
-  local domain_id=$1 pid mode resp
+  local domain_id=$1 pid mode resp desc
   resp=$(jq -cn '[["x:AcmeProvider/get", {ids: null}, "g"]]' | stalwart_api) || die "interrogation impossible : AcmeProvider"
   pid=$(jq -r --arg d "$ACME_DIRECTORY" '[.methodResponses[0][1].list[] | select(.directory == $d) | .id][0] // empty' <<<"$resp")
   if [[ -z $pid ]]; then
-    pid=$(jq -cn --arg d "$ACME_DIRECTORY" --arg c "mailto:$ADMIN_EMAIL" \
-      '[["x:AcmeProvider/set", {create: {a: {directory: $d, challengeType: "Http01", contact: {($c): true}}}}, "s"]]' \
-      | stalwart_api | jq -r '.methodResponses[0][1].created.a.id // empty')
-    [[ -n $pid ]] || die "création impossible : AcmeProvider"
+    # Stalwart 1.2.4 : contact = adresse nue (« mailto: » refusé) et description obligatoire.
+    resp=$(jq -cn --arg d "$ACME_DIRECTORY" --arg c "$ADMIN_EMAIL" --arg n "Let's Encrypt" '[["x:AcmeProvider/set",
+        {create: {a: {description: $n, directory: $d, challengeType: "Http01", contact: {($c): true}}}}, "s"]]' \
+      | stalwart_api) || die "création impossible : AcmeProvider"
+    pid=$(jq -r '.methodResponses[0][1].created.a.id // empty' <<<"$resp")
+    desc=$(jq -r '.methodResponses[0][1].notCreated.a.description // empty' <<<"$resp")
+    [[ -n $pid ]] || die "création impossible : AcmeProvider${desc:+ ($desc)}"
     info "  AcmeProvider : créé" >&2
   else
     info "  AcmeProvider : existe" >&2
@@ -689,14 +722,19 @@ provision_relay() {
   info "  Relais SMTP : $RELAY_HOST:$RELAY_PORT" >&2
 }
 
+# Lignes de la zone de MAIL_DOMAIN que l'utilisateur publie (filtrées ; MTA-STS et autoconfiguration retirés hors port 443).
+dns_zone_lines() {
+  jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
+    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone \
+    | if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then cat; else grep -vE '^(_?mta-sts|autoconfig|autodiscover)\.'; fi
+}
+
 print_dns() {
   local ip=127.0.0.1
   [[ $MAIL_HOSTNAME == localhost ]] || ip=${PUBLIC_IP:-$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)}
   info ""
   info "Enregistrements DNS à créer chez votre fournisseur de domaine :"
-  jq -cn '[["x:Domain/get", {ids: null, properties: ["name", "dnsZoneFile"]}, "g"]]' | stalwart_api \
-    | jq -r --arg d "$MAIL_DOMAIN" '.methodResponses[0][1].list[] | select(.name == $d) | .dnsZoneFile' | filter_dns_zone \
-    | if [[ ${WEBMAIL_PORT:-443} == 443 ]]; then cat; else grep -vE '^(_?mta-sts|autoconfig|autodiscover)\.'; fi
+  dns_zone_lines
   printf '%-42s A    %s\n' "$MAIL_HOSTNAME." "${ip:-<IP publique du serveur>}"
   [[ ${WEBMAIL_PORT:-443} != 443 ]] || info "MTA-STS et autoconfiguration (mta-sts, autoconfig, autodiscover) s'activent une fois ces noms publiés : relancez alors ./install.sh."
   info "Ou laissez Stalwart les publier chez votre fournisseur (sauf A et MX) : voir « DNS automatique » dans le README, puis ./install.sh dns."
@@ -708,7 +746,8 @@ print_summary() {
   info "Administration Stalwart : https://$MAIL_HOSTNAME:$ADMIN_PORT/admin"
   if [[ ${USER_CREATED:-0} == 1 ]]; then
     info "Premier utilisateur : $ADMIN_EMAIL"
-    info "Mot de passe (affiché une seule fois, conservé dans .env) : $ADMIN_EMAIL_PASSWORD"
+    # Assistant web : la personne a choisi ce mot de passe ; il n'est jamais affiché (ni dans son journal).
+    [[ ${STALMAIL_WIZARD:-0} == 1 ]] || info "Mot de passe (affiché une seule fois, conservé dans .env) : $ADMIN_EMAIL_PASSWORD"
   fi
 }
 
@@ -791,6 +830,37 @@ cert_expiry() {
   info "Certificat $1 : ${end:-indisponible}"
 }
 
+# Journal de Caddy (stalmail-web) sur stdin → cause en clair du dernier échec d'obtention de certificat (rien si aucun).
+tls_cause() {
+  local l
+  l=$(grep -E '"logger":"tls[.a-z_]*"' | grep -E '"level":"error"' | tail -n 1) || true
+  case $l in
+    "") ;;
+    *rateLimited*) echo "Let's Encrypt a déjà délivré trop de certificats pour ce nom cette semaine ; réessayez dans quelques jours ou utilisez un autre nom" ;;
+    *acme:error:caa* | *CAA*) echo "un enregistrement CAA interdit Let's Encrypt" ;;
+    *acme:error:dns* | *acme:error:unauthorized* | *acme:error:connection* | *NXDOMAIN*) echo "le nom ne mène pas encore à ce serveur" ;;
+    *) echo "Let's Encrypt refuse pour l'instant (voir docker compose logs stalmail-web)" ;;
+  esac
+}
+
+# Le webmail présente-t-il un certificat valide pour son nom ? Sinon : avertissement. La cause n'est lue dans Caddy
+# (15 dernières minutes) que pour un échec TLS (curl 35 : poignée de main refusée, pas de certificat ; 60 : certificat
+# non vérifiable) ; une connexion refusée ou un délai dépassé n'ont rien à voir avec Let's Encrypt.
+web_cert_check() {
+  local cause rc=0
+  [[ ${TLS_MODE:-auto} != internal ]] || return 0
+  curl -fsS --max-time 10 -o /dev/null --resolve "$MAIL_HOSTNAME:${WEBMAIL_PORT:-443}:127.0.0.1" \
+    "https://$MAIL_HOSTNAME:${WEBMAIL_PORT:-443}/" 2>/dev/null || rc=$?
+  case $rc in
+    0) return 0 ;;
+    35 | 60)
+      cause=$(compose logs --no-color --no-log-prefix --since 15m stalmail-web 2>/dev/null | tls_cause)
+      warn "le certificat HTTPS de $MAIL_HOSTNAME n'est pas (encore) valide${cause:+ : $cause}" ;;
+    *) warn "le webmail ne répond pas en HTTPS sur ce serveur (curl : code $rc) : voir docker compose logs stalmail-web" ;;
+  esac
+  return 1
+}
+
 cmd_status() {
   local old
   load_env
@@ -798,6 +868,7 @@ cmd_status() {
   info ""
   df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
   cert_expiry "du webmail" "$WEBMAIL_PORT"
+  web_cert_check || true
   cert_expiry "de Stalwart (admin, IMAP, SMTP)" "$ADMIN_PORT"
   API_AUTH=${STALWART_ADMIN:-}
   info ""
@@ -1963,15 +2034,355 @@ cmd_install() {
   check_ports_disk
   info "Construction et démarrage des conteneurs…"
   compose up -d --build --wait >/dev/null
+  # Juste après le démarrage (lecture DNS seulement) : seule recréation possible de stalmail-web pendant l'installation.
+  services_sync
+  # Assistant web : stalmail-web ne sera plus recréé, la page peut basculer sur le nom (setup/server.py, ready.svg).
+  [[ ${STALMAIL_WIZARD:-0} != 1 ]] || echo "::stalmail-web-stable"
   wait_http "$API_URL/.well-known/jmap" || die "Stalwart ne répond pas sur $API_URL"
   bootstrap_stalwart
   load_env
   provision
-  services_sync
   cron_cleanup
   print_dns
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
   print_summary
+}
+
+# ---------- Sous-commandes internes de l'assistant web ----------
+
+local_ipv4() { ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1; }
+
+# IP à publier : l'adresse locale si publique, sinon celle vue de l'extérieur (NAT, CGNAT).
+pick_public_ip() {
+  local l=$1
+  if [[ ! $l =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || $l =~ ^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; then
+    printf '%s\n' "$2"
+  else
+    printf '%s\n' "$l"
+  fi
+}
+
+# Premier défaut trouvé : message sur stdout et code 1. Ne meurt jamais (la sortie doit rester du JSON).
+wizard_validate_field() {
+  local f=$1 mine
+  case $f in
+    domain) mine=$MAIL_DOMAIN ;; hostname) mine=$MAIL_HOSTNAME ;; email) mine=$ADMIN_EMAIL ;; name) mine=$ADMIN_NAME ;;
+    relay) mine=$RELAY_HOST$RELAY_PORT$RELAY_USER$RELAY_PASS ;; password) mine=$ADMIN_EMAIL_PASSWORD ;;
+  esac
+  [[ $mine != *[[:cntrl:]]* ]] || { echo "caractère de contrôle interdit"; return 1; }
+  case $f in
+    domain) validate_hostname "$MAIL_DOMAIN" ;;
+    hostname) validate_hostname "$MAIL_HOSTNAME" ;;
+    email)
+      # Messages pour l'assistant, sans nom de variable. Partie locale restreinte : env_set et le shell
+      # n'aiment ni apostrophe, ni $, ni guillemets.
+      local lp=${ADMIN_EMAIL%@*} dom=${ADMIN_EMAIL#*@}
+      [[ ${dom,,} == "${MAIL_DOMAIN,,}" ]] || { echo "l'adresse doit se terminer par @$MAIL_DOMAIN"; return 1; }
+      [[ $lp =~ ^[A-Za-z0-9._%+-]+$ && $lp != .* && $lp != *. ]] || {
+        echo "avant le @, seuls les lettres sans accent, les chiffres et . _ % + - sont permis (pas de point au début ni à la fin)"
+        return 1
+      }
+      [[ ${lp,,} != admin ]] || { echo "« admin » est réservé : choisissez un autre début d'adresse"; return 1; }
+      validate_admin_email "$ADMIN_EMAIL" "$MAIL_DOMAIN" >/dev/null || { echo "adresse invalide : $ADMIN_EMAIL"; return 1; } ;;
+    name) ((${#ADMIN_NAME} <= 100)) || { echo "nom affiché trop long (100 caractères au plus)"; return 1; } ;;
+    relay) wizard_validate_relay ;;
+    password)
+      # Assistant : mot de passe toujours choisi par la personne (la ligne de commande, elle, en génère un).
+      [[ -n $ADMIN_EMAIL_PASSWORD ]] || { echo "choisissez un mot de passe (12 caractères au moins)"; return 1; }
+      [[ $ADMIN_EMAIL_PASSWORD != *"'"* ]] || { echo "l'apostrophe n'est pas autorisée"; return 1; }
+      ((${#ADMIN_EMAIL_PASSWORD} >= 12 && ${#ADMIN_EMAIL_PASSWORD} <= 128)) || { echo "le mot de passe doit faire de 12 à 128 caractères"; return 1; } ;;
+  esac
+}
+
+wizard_validate_relay() {
+  local v
+  [[ -n $RELAY_HOST ]] || return 0
+  for v in "$RELAY_HOST" "$RELAY_PORT" "$RELAY_USER" "$RELAY_PASS"; do
+    ((${#v} <= 255)) || { echo "valeur du relais trop longue (255 caractères au plus)"; return 1; }
+  done
+  validate_hostname "$RELAY_HOST" || return 1
+  [[ -z $RELAY_PORT ]] || { [[ $RELAY_PORT =~ ^[0-9]{1,5}$ ]] && ((10#$RELAY_PORT >= 1 && 10#$RELAY_PORT <= 65535)); } \
+    || { echo "port du relais invalide : « $RELAY_PORT » (nombre de 1 à 65535 attendu)"; return 1; }
+  [[ $RELAY_USER$RELAY_PASS != *"'"* ]] || { echo "l'apostrophe n'est pas autorisée dans l'identifiant ni le mot de passe du relais"; return 1; }
+}
+
+wizard_validate() {
+  local MAIL_DOMAIN=${MAIL_DOMAIN:-} MAIL_HOSTNAME=${MAIL_HOSTNAME:-} ADMIN_EMAIL=${ADMIN_EMAIL:-} ADMIN_NAME=${ADMIN_NAME:-}
+  local RELAY_HOST=${RELAY_HOST:-} RELAY_PORT=${RELAY_PORT:-} RELAY_USER=${RELAY_USER:-} RELAY_PASS=${RELAY_PASS:-}
+  local ADMIN_EMAIL_PASSWORD=${ADMIN_EMAIL_PASSWORD:-} f err
+  for f in domain hostname email name relay password; do
+    if ! err=$(wizard_validate_field "$f"); then
+      jq -nc --arg f "$f" --arg e "$err" '{ok: false, field: $f, error: $e}'
+      return 0
+    fi
+  done
+  echo '{"ok":true}'
+}
+
+wizard_check() {
+  local host=${MAIL_HOSTNAME:?MAIL_HOSTNAME requis} ip local_ip
+  if [[ -n ${PUBLIC_IP:-} ]]; then
+    ip=$PUBLIC_IP
+  else
+    local_ip=$(local_ipv4)
+    if [[ -n $local_ip ]] && [[ $(pick_public_ip "$local_ip" x) == "$local_ip" ]]; then ip=$local_ip; else ip=$(public_ip); fi
+  fi
+  jq -nc --arg ip "$ip" --arg a "$(resolve_a "$host")" --arg ptr "$(resolve_ptr "${ip:-0.0.0.0}")" \
+    --arg p25 "$(probe_port25)" --argjson d "$(df --output=avail . | tail -n 1 | tr -d ' ')" \
+    '{ip: $ip, a: $a, ptr: $ptr, port25: $p25, disk_free_kb: $d}'
+}
+
+# dns_record_ok TYPE ATTENDU : valeurs DNS lues sur stdin (une par ligne) ; 0 si l'enregistrement attendu y figure.
+dns_record_ok() {
+  local type=$1 exp=$2 v
+  local -a vals
+  mapfile -t vals
+  case $type in
+    TXT) for v in "${vals[@]}"; do [[ ${v//\" \"/} == "$exp" ]] && return 0; done ;;
+    MX) exp=${exp##* } exp=${exp%.}
+      for v in "${vals[@]}"; do v=${v##* } v=${v%.}; [[ ${v,,} == "${exp,,}" ]] && return 0; done ;;
+    CNAME) exp=${exp%.}
+      points_here "${PUBLIC_IP:-}" "${MAIL_HOSTNAME:-}" <<<"$(printf '%s\n' "${vals[@]}")" && return 0
+      for v in "${vals[@]}"; do v=${v%.}; [[ ${v,,} == "${exp,,}" ]] && return 0; done ;;
+    A) for v in "${vals[@]}"; do [[ $v == "$exp" ]] && return 0; done ;;
+  esac
+  return 1
+}
+
+# Zone attendue + ligne A du nom d'hôte, comparées au DNS qui fait autorité : un JSON {records, readable}.
+wizard_dns() {
+  local zone ip auth line name type val readable=1 vals ok recs='[]'
+  zone=$(dns_zone_lines) || die "zone DNS illisible"
+  ip=${PUBLIC_IP:-$(public_ip)}
+  zone+=$'\n'$(printf '%s. A %s' "$MAIL_HOSTNAME" "$ip")
+  alpine_ready && auth=$(dns_authority) || readable=0
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    read -r name type val <<<"$line"
+    [[ $type != TXT ]] || val=${val#\"} val=${val%\"}
+    ok=false
+    if ((readable)); then
+      if vals=$(dns_lookup "$auth" "$type" "${name%.}"); then
+        [[ $type == CNAME ]] && vals+=$'\n'$(dns_lookup "$auth" A "${name%.}" || true)
+        if dns_record_ok "$type" "$val" <<<"$vals"; then ok=true; fi
+      else
+        readable=0
+      fi
+    fi
+    recs=$(jq -c --arg n "${name%.}" --arg t "$type" --arg v "$val" --argjson o "$ok" '. + [{name: $n, type: $t, value: $v, ok: $o}]' <<<"$recs")
+  done <<<"$zone"
+  # Lecture impossible en cours de route : aucun « ok » ne doit survivre.
+  jq -c --argjson r "$readable" '{records: (if $r == 1 then . else map(.ok = false) end), readable: ($r == 1)}' <<<"$recs"
+}
+
+# Construction de l'image du webmail avec les réponses de l'assistant (environnement, comme « install »).
+wizard_build() {
+  configure_env
+  load_env
+  compose build stalmail-web
+}
+
+# Arrêt de l'assistant en phase « nom » : retire la surcharge (plus de /setup/). Le certificat de l'IP est l'affaire
+# de setup/server.py (gardé pour une relance, retiré à la fin).
+wizard_detach() {
+  rm -f "$STALMAIL_DIR/.setup/active"
+  compose up -d --no-deps --wait stalmail-web
+}
+
+cmd_wizard() {
+  case ${1:-} in
+    validate) wizard_validate ;;
+    check) wizard_check ;;
+    dns) load_env; API_AUTH=${STALWART_ADMIN:-} wizard_dns ;; # zone lue par l'API de Stalwart
+    build) wizard_build ;;
+    services) load_env; services_sync ;;
+    detach) load_env; wizard_detach ;;
+    *) die "usage : $0 wizard <validate|check|dns|build|services|detach>" ;;
+  esac
+}
+
+# ---------- Assistant web : lancement (./install.sh setup-web) ----------
+
+# Mêmes noms que setup/server.py, qui les retire à la bascule et à l'arrêt.
+SETUP_CADDY=stalmail-setup-caddy
+SETUP_VOLUME=stalmail-setup-caddy-data
+SETUP_FALLBACK='curl -fsSL https://raw.githubusercontent.com/kkzakaria/stalmail/main/setup.sh | sudo bash -s -- --hostname mail.votre-domaine.fr'
+
+# IP de l'assistant : PUBLIC_IP, sinon l'adresse locale si publique, sinon celle vue d'Internet. Message sur stdout et
+# code 1 si elle est introuvable, ou si l'adresse locale est publique mais pas celle vue d'Internet (on ne devine pas).
+setup_public_ip() {
+  local ip l ext
+  if [[ -n ${PUBLIC_IP:-} ]]; then
+    ip=$PUBLIC_IP
+  else
+    l=$(local_ipv4) ext=$(public_ip)
+    if [[ -n $l && -n $ext && $ext != "$l" && $(pick_public_ip "$l" x) == "$l" ]]; then
+      echo "l'adresse de ce serveur ($l) n'est pas celle vue d'Internet ($ext) : relancez avec PUBLIC_IP=<adresse publique> ./install.sh setup-web"
+      return 1
+    fi
+    ip=$(pick_public_ip "$l" "$ext")
+  fi
+  # Substituée dans le Caddyfile ({$SETUP_SITE}) et dans l'adresse affichée : une IPv4, rien d'autre.
+  [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "IP publique introuvable ou invalide (« $ip ») : relancez avec PUBLIC_IP=<adresse publique> ./install.sh setup-web"; return 1; }
+  printf '%s\n' "$ip"
+}
+
+# Arrête l'assistant de server.pid, seulement si c'est bien lui (un pid recyclé peut désigner n'importe quel processus).
+setup_stop_server() {
+  local i
+  setup_alive || return 0
+  kill "$(cat "$STALMAIL_DIR/.setup/server.pid")" 2>/dev/null || true
+  # Jusqu'à 2 min : en phase « nom », son arrêt rend stalmail-web sans l'assistant (wizard detach).
+  for ((i = 0; i < 600; i++)); do setup_alive || return 0; sleep 0.2; done
+  die "l'assistant précédent (pid $(cat "$STALMAIL_DIR/.setup/server.pid")) ne s'arrête pas : arrêtez-le, puis relancez"
+}
+
+# Lance setup/server.py hors de la session (setsid : il survit à la fermeture du terminal SSH). Le code d'accès est
+# rangé dans la variable « code » de l'appelant et ne passe au serveur que par son environnement : jamais en argument
+# (visible de tous dans /proc), jamais dans un fichier.
+setup_server_start() {
+  local ip=$1 site=$2 i run=$STALMAIL_DIR/.setup/run log=$STALMAIL_DIR/.setup/server.log
+  code=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from wizard import new_code; print(new_code())' "$STALMAIL_DIR/setup") || code=
+  [[ -n $code ]] || die "impossible de générer le code d'accès"
+  setup_stop_server
+  mkdir -m 700 "$run" 2>/dev/null || chmod 700 "$run"
+  rm -f "$run/setup.sock" # socket périmé d'un arrêt brutal : sinon on le prendrait pour celui du nouveau serveur
+  rm -f "$run/ready.svg"  # signal de bascule d'une session précédente : la page partirait trop tôt
+  : >>"$log"
+  chmod 600 "$log"
+  STALMAIL_SETUP_CODE=$code setsid python3 "$STALMAIL_DIR/setup/server.py" --dir "$STALMAIL_DIR" --socket "$run/setup.sock" \
+    --public-ip "$ip" --site "$site" </dev/null >>"$log" 2>&1 9>&- &
+  for ((i = 0; i < 50; i++)); do [[ -S $run/setup.sock ]] && return 0; sleep 0.2; done
+  setup_stop_server
+  die "l'assistant n'a pas démarré en 10 s : voir $log"
+}
+
+# Plus rien de l'assistant ne tourne : Caddy temporaire, serveur. Le certificat de l'IP (volume) reste pour la
+# relance : Let's Encrypt n'en délivre que quelques-uns par semaine pour une même IP.
+setup_teardown() {
+  docker rm -f "$SETUP_CADDY" >/dev/null 2>&1 || true
+  setup_stop_server
+}
+
+# Attend que le Caddy temporaire serve /setup/ avec un certificat valide (CA du système), 90 s au plus.
+setup_cert_wait() {
+  local url=$2 i end=$((SECONDS + 90))
+  local -a k=()
+  [[ $1 != internal ]] || k=(-k) # tests seulement : certificat de la CA interne de Caddy
+  for ((i = 0; i < 30 && SECONDS < end; i++)); do
+    curl -fsS --max-time 5 -o /dev/null "${k[@]}" "$url" 2>/dev/null && return 0
+    sleep 3
+  done
+  return 1
+}
+
+# Échec du certificat : journal ACME (lu avant de supprimer le conteneur ; Caddy n'y écrit aucun secret), tout arrêté.
+setup_cert_fail() {
+  local logs
+  logs=$(docker logs "$SETUP_CADDY" 2>&1 | grep -iE 'acme|challenge|error' | tail -n 8 | cut -c 1-400) || true
+  setup_teardown
+  docker volume rm -f "$SETUP_VOLUME" >/dev/null 2>&1 || true # rien d'utile dedans ; la relance part de zéro
+  warn "pas de certificat HTTPS pour $1 après 90 s (ports 80 et 443 fermés par un pare-feu ? Let's Encrypt injoignable ?)"
+  [[ -z $logs ]] || printf 'Dernières erreurs de Caddy :\n%s\n' "$logs" >&2
+  printf "Solution de secours : créez l'enregistrement A d'un nom vers %s, puis lancez :\n  %s\n" "$2" "$SETUP_FALLBACK" >&2
+  exit 1
+}
+
+# Phase « ip » : Caddy temporaire, image construite depuis l'arbre vérifié (jamais tirée de ghcr par étiquette),
+# certificat pour l'IP (ou le nom de secours). Range l'adresse dans « url » de l'appelant.
+setup_web_ip() {
+  local ip=$1 site=$1 tls=${SETUP_TLS:-ip} image=${STALMAIL_SETUP_IMAGE:-} err
+  if [[ -n ${STALMAIL_SETUP_HOSTNAME:-} ]]; then
+    site=${STALMAIL_SETUP_HOSTNAME,,} tls=${SETUP_TLS:-name}
+    err=$(validate_hostname "$site") || die "$err"
+    [[ $(resolve_a "$site") == "$ip" ]] \
+      || die "$site ne désigne pas ce serveur : créez chez votre fournisseur DNS l'enregistrement « $site. A $ip », attendez qu'il soit visible, puis relancez"
+  fi
+  case $tls in ip | name | internal) ;; *) die "SETUP_TLS invalide : « $tls » (ip, name ou internal)" ;; esac
+  info "IP publique retenue : $ip"
+  if [[ -z $image ]]; then
+    image=stalmail-web:$(cat "$STALMAIL_DIR/VERSION")
+    info "Construction de l'image depuis cette version vérifiée (quelques minutes ; elle resservira à l'installation)…"
+    docker build -t "$image" "$STALMAIL_DIR" || die "construction de l'image impossible"
+  fi
+  # Avant le serveur : si celui-ci ne démarre pas, aucun Caddy d'une session précédente ne reste sur 80/443.
+  docker rm -f "$SETUP_CADDY" >/dev/null 2>&1 || true
+  # Ctrl-C ou session SSH coupée avant l'affichage du code : rien ne doit rester ouvert avec un code que personne n'a vu.
+  trap 'setup_teardown; exit 130' INT TERM HUP
+  setup_server_start "$ip" "$site"
+  # Ports publiés plutôt que --network host, en IPv4 seulement (comme docker-compose.yml : en IPv6, docker-proxy
+  # présenterait tous les clients sous l'adresse de la passerelle, et le verrou par client les mêlerait). Seul le
+  # dossier du socket est monté, en lecture seule.
+  if ! SETUP_SITE=$site SETUP_TLS=$tls docker run -d --name "$SETUP_CADDY" -p 0.0.0.0:80:80 -p 0.0.0.0:443:443 --restart no \
+    -v "$STALMAIL_DIR/.setup/run:/run/stalmail-setup:ro" -v "$STALMAIL_DIR/setup/Caddyfile:/etc/caddy/Caddyfile:ro" \
+    -v "$SETUP_VOLUME:/data" -e SETUP_SITE -e SETUP_TLS "$image" >/dev/null; then
+    setup_teardown
+    die "le Caddy temporaire ne démarre pas (ports 80 et 443 déjà utilisés ?)"
+  fi
+  info "Obtention du certificat HTTPS pour $site (jusqu'à 90 s)…"
+  url=https://$site/setup/
+  setup_cert_wait "$tls" "$url" || setup_cert_fail "$site" "$ip"
+}
+
+# Abandon de la phase « nom » : stalmail-web a pu être recréé avec la surcharge (/setup/ relayé vers un socket mort) ;
+# il repart sans elle. .setup/active d'abord : l'assistant arrêté ne lance alors pas lui-même wizard detach.
+setup_name_abort() {
+  rm -f "$STALMAIL_DIR/.setup/active"
+  setup_stop_server
+  compose up -d --no-deps stalmail-web >/dev/null 2>&1 || warn "stalmail-web ne redémarre pas : ./install.sh status"
+}
+
+# Phase « name » (reprise après la bascule, stalmail en service) : /setup/ ouvert dans stalmail-web par la surcharge.
+setup_web_name() {
+  local port
+  trap 'setup_name_abort; exit 130' INT TERM HUP
+  setup_server_start "$1" "$1"
+  touch "$STALMAIL_DIR/.setup/active"
+  if ! compose up -d --no-deps --wait stalmail-web; then
+    setup_name_abort
+    die "stalmail-web ne redémarre pas avec l'assistant : voir docker compose logs stalmail-web"
+  fi
+  port=$(env_get WEBMAIL_PORT)
+  url=$(webmail_origin "$(env_get MAIL_HOSTNAME)" "${port:-443}")/setup/
+  # Certificat du nom absent (limite de Let's Encrypt, CAA, DNS) : la page ne s'ouvrirait pas, dire pourquoi.
+  MAIL_HOSTNAME=$(env_get MAIL_HOSTNAME) WEBMAIL_PORT=${port:-443} TLS_MODE=$(env_get TLS_MODE) web_cert_check || true
+}
+
+cmd_setup_web() {
+  local s=$STALMAIL_DIR/.setup ip code url port c
+  if [[ -e $s/done || (-e $ENV_FILE && ! -e $s/state.json) ]]; then
+    port=$(env_get WEBMAIL_PORT)
+    info "stalmail est déjà installé sur ce serveur : $(webmail_origin "$(env_get MAIL_HOSTNAME)" "${port:-443}")/"
+    # Assistant terminé sans nettoyage complet (tué, durée de vie dépassée) : le certificat de l'IP ne servira plus.
+    docker inspect "$SETUP_CADDY" >/dev/null 2>&1 || docker volume rm -f "$SETUP_VOLUME" >/dev/null 2>&1 || true
+    return 0
+  fi
+  check_deps
+  for c in python3 setsid flock; do command -v "$c" >/dev/null || die "commande manquante : $c"; done
+  mkdir -m 700 "$s" 2>/dev/null || chmod 700 "$s"
+  # Un seul lancement à la fois (fd 9 fermé pour le serveur, qui sinon garderait le verrou).
+  exec 9>"$s/launch.lock"
+  flock -n 9 || die "un autre ./install.sh setup-web est en cours sur ce serveur : attendez qu'il se termine"
+  # Relancer arrêterait l'assistant, et avec lui install.sh en plein travail. Le code n'est conservé nulle part.
+  if setup_alive && jq -e '.running or .switching' "$s/state.json" >/dev/null 2>&1; then
+    die "une installation est en cours : attendez la fin avant de relancer. Le code d'accès n'est conservé nulle part et ne peut pas être réaffiché : s'il est perdu, attendez la fin (ou l'échec) de l'installation, puis relancez ./install.sh setup-web pour en obtenir un nouveau."
+  fi
+  ip=$(setup_public_ip) || die "$ip"
+  # Arrêté avant le choix de la phase : en phase « nom », son arrêt relance stalmail-web (wizard detach), qui
+  # occuperait alors 80/443 face au Caddy temporaire d'une phase « ip » choisie trop tôt.
+  setup_stop_server
+  if [[ -e $s/state.json && -n $(compose ps -q stalmail-web 2>/dev/null) ]]; then
+    setup_web_name "$ip"
+  else
+    setup_web_ip "$ip"
+  fi
+  trap - INT TERM HUP
+  info ""
+  info "════════════════════════════════════════════════════════════"
+  info "  Assistant d'installation : $url"
+  info "  Code d'accès             : $code"
+  info "════════════════════════════════════════════════════════════"
+  info "Ouvrez cette adresse dans votre navigateur et saisissez le code : gardez ce code pour vous."
 }
 
 # ---------- Point d'entrée ----------
@@ -1987,6 +2398,7 @@ main() {
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
     post-upgrade) cmd_post_upgrade ;;
+    wizard) shift; cmd_wizard "$@" ;; # interne
     health-check) cmd_health_check ;; # interne
     check-upgrade) shift; cmd_check_upgrade "$@" ;; # interne
     apply-upgrade) # interne : étape appliquée depuis une copie extraite par cmd_upgrade (son git checkout réécrirait ce script)
@@ -1994,7 +2406,8 @@ main() {
       [[ -n ${STALMAIL_SELF_COPY:-} ]] || die "apply-upgrade : usage interne de ./install.sh upgrade"
       TMPFILES+=("$STALMAIL_SELF_COPY")
       cmd_apply_upgrade "$@" ;;
-    *) die "usage : $0 [install|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]" ;;
+    setup-web) cmd_setup_web ;;
+    *) die "usage : $0 [install|setup-web|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]" ;;
   esac
 }
 

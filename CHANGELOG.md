@@ -5,6 +5,22 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-10
+
+### Ajouté
+- Installation en une ligne (`curl … | sudo bash`) sur un serveur Ubuntu 22.04, 24.04, 26.04 ou Debian 12, 13 vierge : Docker installé, dernière version signée vérifiée, puis assistant d'installation dans le navigateur, sur l'IP du serveur (certificat Let's Encrypt pour l'IP) et protégé par un code affiché dans le terminal. Domaine, premier compte, vérifications (port 25, reverse DNS, espace disque), relais SMTP, installation, enregistrements DNS vérifiés en direct, récapitulatif ; l'assistant s'arrête ensuite et `/setup/` disparaît.
+- `./install.sh setup-web` : (re)lance l'assistant avec un nouveau code ; il reprend à l'écran où il était. Option `--hostname` de la ligne d'installation si le certificat pour l'IP est impossible.
+
+### Modifié
+- HTTP/3 désactivé dans Caddy (HTTP/1.1 et HTTP/2 seulement) : le port UDP 443 n'a jamais été publié, et l'annonce de HTTP/3 pouvait bloquer un navigateur sur un réseau qui ignore l'UDP.
+- `./install.sh status` explique en clair un certificat HTTPS impossible à obtenir (limite de Let's Encrypt, enregistrement CAA, nom qui ne mène pas au serveur).
+
+### Corrigé
+- Installation neuve avec certificat Let's Encrypt : elle échouait sur « création impossible : AcmeProvider » depuis Stalwart 1.2.4 (stalmail 1.3.0).
+
+### Migration
+- Rien à faire pour une installation existante : `./install.sh`, `upgrade` et `dns` ne changent pas (hors HTTP/3, désactivé), `status` donne en plus la cause d'un certificat manquant, et `setup-web` répond « déjà installé ».
+
 ## [1.3.0] - 2026-12-08
 
 ### Modifié

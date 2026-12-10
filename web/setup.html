@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Installation de stalmail</title>
+    <!-- Spécificité nulle (:where) : setup.css l'emporte dès qu'il est chargé. Avant le script (lent à venir juste après la bascule) : fond du thème et attente visibles, jamais de page
+         blanche. Styles en ligne : la CSP les permet ('unsafe-inline' pour style-src), pas les scripts. -->
+    <style>
+      :where(html, body) { margin: 0; height: 100%; background: #f6f6f4; color: #4b4d51; font: 15px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+      @media (prefers-color-scheme: dark) { :where(:root:not([data-theme]), :root:not([data-theme]) body) { background: #0e0f12; color: #b6b8bd; } }
+      :where([data-theme='dark'], [data-theme='dark'] body) { background: #0e0f12; color: #b6b8bd; }
+      .boot { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; gap: 10px; }
+      .boot i { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #8884; border-top-color: #2a6fdb; animation: boot 0.7s linear infinite; }
+      @keyframes boot { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .boot i { animation: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="root"><p class="boot" role="status"><i aria-hidden="true"></i>Chargement de l’assistant…</p></div>
+    <script type="module" src="/src/setup/main.tsx"></script>
+  </body>
+</html>

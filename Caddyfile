@@ -2,6 +2,11 @@
 {
 	email {$ACME_EMAIL}
 	acme_ca {$ACME_DIRECTORY}
+	# Pas de HTTP/3 : seul le port TCP est publié (docker-compose.yml). Annoncé (Alt-Svc) sans UDP joignable,
+	# il ferait tenter QUIC au navigateur pour rien, voire attendre si un pare-feu jette l'UDP sans répondre.
+	servers {
+		protocols h1 h2
+	}
 }
 
 (tls-auto) {
@@ -35,6 +40,46 @@
 	}
 }
 
+# Assistant d'installation web (spec 2026-12-09) : /setup/ n'existe que pendant l'assistant. compose.setup.yml met
+# SETUP_WIZARD=on et monte le socket de l'assistant ; sinon /setup/ répond 404.
+(setup-on) {
+	handle /setup/api/* {
+		header X-Content-Type-Options "nosniff"
+		# Requête lue en entier par Caddy (16 Kio au plus, comme le serveur) avant d'ouvrir le socket : un client lent
+		# n'occupe aucune des connexions du serveur de l'assistant. Tampon plus grand que la limite : à 16 Kio pile,
+		# un client qui annonce plus puis se tait ferait ouvrir le socket et y resterait (tests/stack.sh).
+		request_body {
+			max_size 16KiB
+		}
+		reverse_proxy unix//run/stalmail-setup/setup.sock {
+			request_buffers 32KiB
+		}
+	}
+	# Signal de bascule (setup/server.py l'écrit quand stalmail-web ne sera plus recréé) : une image publique,
+	# sondée par la page de l'IP, qui ne voit plus l'API. Absente : 404.
+	handle /setup/ready.svg {
+		root * /run/stalmail-setup
+		rewrite * /ready.svg
+		header Cache-Control "no-store"
+		file_server
+	}
+	handle /setup/* {
+		root * /srv-setup
+		uri strip_prefix /setup
+		import security-headers
+		header Cross-Origin-Opener-Policy "same-origin"
+		header Cache-Control "no-store"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+(setup-off) {
+	handle /setup/* {
+		respond 404
+	}
+}
+
 http://{$MAIL_HOSTNAME} {
 	header -Server
 	# Caddy résout ses propres challenges avant ce bloc ; les autres (Stalwart) sont relayés.
@@ -49,6 +94,8 @@ http://{$MAIL_HOSTNAME} {
 https://{$MAIL_HOSTNAME}:{$WEBMAIL_PORT} {
 	import tls-{$TLS_MODE}
 	header -Server
+
+	import setup-{$SETUP_WIZARD:off}
 
 	@stalwart path /.well-known/jmap /.well-known/oauth-* /jmap/* /auth/* /api/*
 	handle @stalwart {

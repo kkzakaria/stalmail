@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests des fonctions pures d'install.sh. Usage : bash tests/unit.sh
-# shellcheck disable=SC2329  # fausses commandes (curl, docker…) appelées indirectement par la fonction testée
+# shellcheck disable=SC2329,SC2016  # fausses commandes (curl, docker…) appelées indirectement par la fonction testée
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091  # source=../install.sh : source suivi sans -x
@@ -507,6 +507,32 @@ t "relais : notUpdated → die, jamais relay" bash -c '
     esac; }
   ( provision_relay ) >/dev/null 2>&1; rc=$?
   [[ $rc != 0 ]] && ! grep -q "outbound .relay." "$log"'
+
+# AcmeProvider (Stalwart 1.2.4) : contact = adresse nue, description présente ; raison du refus affichée
+# shellcheck disable=SC2016
+t "provision_acme : contact sans mailto:, description présente" bash -c '
+  source ./install.sh; set +e
+  ADMIN_EMAIL=moi@a.fr ACME_DIRECTORY=https://acme.test/dir MAIL_HOSTNAME=mail.a.fr
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *AcmeProvider/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[]},\"g\"]]}" ;;
+      *AcmeProvider/set*) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"created\":{\"a\":{\"id\":\"p1\"}}},\"s\"]]}" ;;
+      *Domain/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[{\"certificateManagement\":{\"@type\":\"Automatic\"}}]},\"g\"]]}" ;;
+    esac; }
+  provision_acme d1 2>/dev/null
+  jq -e ".[0][1].create.a | .contact == {\"moi@a.fr\": true} and .description == \"Let'"'"'s Encrypt\"" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "provision_acme : notCreated → raison de Stalwart dans le message" bash -c '
+  source ./install.sh; set +e
+  ADMIN_EMAIL=moi@a.fr ACME_DIRECTORY=https://acme.test/dir
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *AcmeProvider/get*) echo "{\"methodResponses\":[[\"g\",{\"list\":[]},\"g\"]]}" ;;
+      *AcmeProvider/set*) echo "{\"methodResponses\":[[\"s\",{\"notCreated\":{\"a\":{\"type\":\"invalidPatch\",\"description\":\"Invalid email address\"}}},\"s\"]]}" ;;
+    esac; }
+  out=$( (provision_acme d1) 2>&1 ); rc=$?
+  [[ $rc != 0 && $out == *"création impossible : AcmeProvider (Invalid email address)"* ]]'
 
 # Noms d'API de Stalwart 1.0 (serverHostname → invalidProperties ; tlsImplicit et address → invalidPatch)
 # shellcheck disable=SC2016
@@ -1463,5 +1489,337 @@ t "compose : variable du shell ignorée" bash -c '
     && [[ $(grep -c STALWART_UPDATE_ROLE_PERMISSIONS docker-compose.yml) == 1 ]] \
     && ! grep -v "^ *#" install.sh | grep -q STALWART_UPDATE_ROLE_PERMISSIONS \
     && STALMAIL_ROLE_PERMS=true bash -c "source ./install.sh; [[ -z \${STALMAIL_ROLE_PERMS:-} ]]"'
+# validate_hostname, pick_public_ip, wizard validate|check
+t "hostname valide" validate_hostname mail.exemple.fr
+t "hostname localhost" validate_hostname localhost
+t "hostname un seul label refusé" eq "$(validate_hostname mail >/dev/null; echo $?)" 1
+t "hostname avec apostrophe refusé" eq "$(validate_hostname "mail.a'b.fr" >/dev/null; echo $?)" 1
+t "hostname avec espace refusé" eq "$(validate_hostname "mail .a.fr" >/dev/null; echo $?)" 1
+t "hostname label > 63 refusé" eq "$(validate_hostname "$(printf 'a%.0s' {1..64}).fr" >/dev/null; echo $?)" 1
+t "pick_public_ip privée -> distante" eq "$(pick_public_ip 192.168.1.5 9.9.9.9)" 9.9.9.9
+t "pick_public_ip CGNAT -> distante" eq "$(pick_public_ip 100.64.0.1 9.9.9.9)" 9.9.9.9
+t "pick_public_ip 172.16/12 -> distante" eq "$(pick_public_ip 172.20.0.1 9.9.9.9)" 9.9.9.9
+t "pick_public_ip vide -> distante" eq "$(pick_public_ip '' 9.9.9.9)" 9.9.9.9
+t "pick_public_ip publique -> locale" eq "$(pick_public_ip 1.2.3.4 9.9.9.9)" 1.2.3.4
+t "pick_public_ip 172.32 est publique" eq "$(pick_public_ip 172.32.0.1 9.9.9.9)" 172.32.0.1
+wv() { MAIL_DOMAIN=a.fr MAIL_HOSTNAME=mail.a.fr ADMIN_EMAIL=z@a.fr ADMIN_EMAIL_PASSWORD=abcdefghijkl env "$@" bash ./install.sh wizard validate; }
+t "wizard validate ok" eq "$(wv)" '{"ok":true}'
+t "wizard validate email hors domaine" eq "$(wv ADMIN_EMAIL=z@b.fr | jq -r .field)" email
+t "wizard validate nom avec apostrophe accepté" eq "$(wv ADMIN_NAME="Zoé O'Brien" | jq -r .ok)" true
+t "wizard validate mot de passe relais avec apostrophe refusé" eq "$(wv RELAY_HOST=r.fr RELAY_PASS="a'b" | jq -r .field)" relay
+t "wizard validate port relais invalide" eq "$(wv RELAY_HOST=r.fr RELAY_PORT=x | jq -r .field)" relay
+for p in 0 65536 99999 123456; do
+  t "wizard validate port relais $p refusé" eq "$(wv RELAY_HOST=r.fr RELAY_PORT=$p | jq -r .field)" relay
+done
+for p in 1 587 65535; do
+  t "wizard validate port relais $p accepté" eq "$(wv RELAY_HOST=r.fr RELAY_PORT=$p | jq -r .ok)" true
+done
+t "wizard validate mot de passe absent refusé" eq "$(wv ADMIN_EMAIL_PASSWORD= | jq -r .field)" password
+t "wizard validate mot de passe court refusé" eq "$(wv ADMIN_EMAIL_PASSWORD=court | jq -r .field)" password
+t "wizard validate mot de passe apostrophe refusé" eq "$(wv ADMIN_EMAIL_PASSWORD="abcdefghijkl'm" | jq -r .field)" password
+t "wizard validate mot de passe > 128 refusé" eq "$(wv ADMIN_EMAIL_PASSWORD="$(printf 'a%.0s' {1..129})" | jq -r .field)" password
+t "wizard validate mot de passe 12 car. accepté" eq "$(wv ADMIN_EMAIL_PASSWORD=abcdefghijkl | jq -r .ok)" true
+t "wizard validate nom > 100 refusé" eq "$(wv ADMIN_NAME="$(printf 'a%.0s' {1..101})" | jq -r .field)" name
+t "wizard validate relais > 255 refusé" eq "$(wv RELAY_HOST=r.fr RELAY_USER="$(printf 'a%.0s' {1..256})" | jq -r .field)" relay
+t "wizard validate domaine invalide" eq "$(wv MAIL_DOMAIN=a | jq -r .field)" domain
+t "wizard validate hostname invalide" eq "$(wv MAIL_HOSTNAME=mail | jq -r .field)" hostname
+t "wizard validate relais hôte invalide" eq "$(wv RELAY_HOST=r | jq -r .field)" relay
+t "wizard validate premier champ fautif gagne" eq "$(wv MAIL_DOMAIN=a MAIL_HOSTNAME=m | jq -r .field)" domain
+for f in MAIL_DOMAIN:domain MAIL_HOSTNAME:hostname ADMIN_EMAIL:email ADMIN_NAME:name RELAY_HOST:relay RELAY_USER:relay RELAY_PASS:relay ADMIN_EMAIL_PASSWORD:password; do
+  t "wizard validate saut de ligne dans ${f%%:*}" eq "$(wv RELAY_HOST=r.fr "${f%%:*}=x"$'\n'"y" | jq -r .field)" "${f##*:}"
+done
+for h in 't*.fr' 'a?.fr' 'a[b].fr' 'a.fr.' '.a.fr' 'a..fr'; do
+  t "hostname refusé : $h" eq "$(validate_hostname "$h" >/dev/null; echo $?)" 1
+  t "wizard validate domaine refusé : $h" eq "$(wv MAIL_DOMAIN="$h" ADMIN_EMAIL="z@$h" | jq -r .field)" domain
+done
+t "wizard validate hostname point final" eq "$(wv MAIL_HOSTNAME=mail.a.fr. | jq -r .field)" hostname
+t "wizard validate email point final" eq "$(wv ADMIN_EMAIL=z@a.fr. | jq -r .field)" email
+for e in "z'x@a.fr" 'z$(x)@a.fr' 'z`x`@a.fr' 'z x@a.fr' 'z"x@a.fr' 'z\x@a.fr'; do
+  t "wizard validate email refusé : $e" eq "$(wv ADMIN_EMAIL="$e" | jq -r .field)" email
+done
+t "wizard validate email hors domaine : message sans nom de variable" eq "$(wv ADMIN_EMAIL=z@b.fr | jq -r .error)" "l'adresse doit se terminer par @a.fr"
+for e in .z@a.fr z.@a.fr admin@a.fr; do
+  t "wizard validate email refusé : $e" eq "$(wv ADMIN_EMAIL="$e" | jq -r .field)" email
+done
+# Mot de passe valide (wv) : c'est bien le message de l'adresse qui est vérifié.
+email_msgs_plain() {
+  local e out
+  for e in z@b.fr z@a.fr. "z x@a.fr" admin@a.fr .z@a.fr; do
+    out=$(wv ADMIN_EMAIL="$e")
+    [[ $(jq -r .field <<<"$out") == email && $(jq -r .error <<<"$out") != *ADMIN_* ]] || { echo "    $e : $out"; return 1; }
+  done
+}
+t "wizard validate : messages d'adresse sans nom de variable" email_msgs_plain
+t "wizard validate email local pointé accepté" eq "$(wv ADMIN_EMAIL=a.b+c@a.fr | jq -r .ok)" true
+t "wizard check JSON" bash -c '
+  source ./install.sh; set +e
+  public_ip() { echo 1.2.3.4; }; resolve_a() { echo 1.2.3.4; }; resolve_ptr() { echo mail.a.fr; }
+  probe_port25() { echo closed; }; df() { printf "Avail\n5000000\n"; }; ip() { echo "1.1.1.1 via 10.0.0.1 src 10.0.0.2"; }
+  [[ $(MAIL_HOSTNAME=mail.a.fr cmd_wizard check) == "{\"ip\":\"1.2.3.4\",\"a\":\"1.2.3.4\",\"ptr\":\"mail.a.fr\",\"port25\":\"closed\",\"disk_free_kb\":5000000}" ]]'
+t "wizard check PUBLIC_IP prioritaire" bash -c '
+  source ./install.sh; set +e
+  public_ip() { echo 1.2.3.4; }; resolve_a() { echo ""; }; resolve_ptr() { :; }; probe_port25() { echo ok; }
+  df() { printf "Avail\n1\n"; }; ip() { echo "1.1.1.1 src 8.8.8.8"; }
+  [[ $(PUBLIC_IP=5.6.7.8 MAIL_HOSTNAME=mail.a.fr cmd_wizard check | jq -r .ip) == 5.6.7.8 ]]'
+t "STALMAIL_WIZARD=1 masque le mot de passe du résumé" bash -c '
+  source ./install.sh; set +e
+  MAIL_HOSTNAME=m.a.fr WEBMAIL_PORT=443 ADMIN_PORT=8443 USER_CREATED=1 ADMIN_EMAIL=z@a.fr ADMIN_EMAIL_PASSWORD=s3cretpass12
+  [[ $(STALMAIL_WIZARD=1 print_summary 2>&1) != *"Mot de passe"* && $(print_summary 2>&1) == *"Mot de passe"* ]]'
+t "STALMAIL_WIZARD=1 masque le mot de passe de l'administrateur Stalwart" bash -c '
+  source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
+  BOOTSTRAP_RESPONSE=$d/r STALWART_RECOVERY_ADMIN=
+  env_set() { :; }; compose() { :; }; auth_status() { echo 200; }
+  fin() { echo "{\"methodResponses\":[[\"x\",{\"updated\":{\"singleton\":{\"username\":\"admin\",\"secret\":\"S3cr3t-adm\"}}}]]}" >"$d/r"; bootstrap_finalize 2>&1; }
+  w=$(STALMAIL_WIZARD=1 fin); n=$(fin)
+  [[ $w != *S3cr3t-adm* && $w == *"Administrateur Stalwart : admin"* && $n == *"S3cr3t-adm"* ]]'
+# dns_record_ok TYPE ATTENDU (valeurs lues sur stdin)
+dkim='v=DKIM1; k=rsa; p=AAAA'
+t "dns_record_ok TXT identique" bash -c 'source ./install.sh; set +e; dns_record_ok TXT "$1" <<<"$1"' _ "$dkim"
+t "dns_record_ok TXT recolle les morceaux" bash -c 'source ./install.sh; set +e; dns_record_ok TXT "$1" <<<"v=DKIM1; k=rsa; p=\" \"AAAA"' _ "$dkim"
+t "dns_record_ok TXT différent refusé" bash -c 'source ./install.sh; set +e; ! dns_record_ok TXT "$1" <<<"v=DKIM1; k=rsa; p=BBBB"' _ "$dkim"
+t "dns_record_ok TXT absent refusé" bash -c 'source ./install.sh; set +e; ! dns_record_ok TXT "$1" </dev/null' _ "$dkim"
+t "dns_record_ok MX avec point final" bash -c 'source ./install.sh; set +e; dns_record_ok MX "10 mail.a.fr" <<<"10 mail.a.fr."'
+t "dns_record_ok MX sans point, casse ignorée" bash -c 'source ./install.sh; set +e; dns_record_ok MX "10 mail.a.fr." <<<"10 MAIL.a.fr"'
+t "dns_record_ok MX autre hôte refusé" bash -c 'source ./install.sh; set +e; ! dns_record_ok MX "10 mail.a.fr" <<<"10 autre.a.fr."'
+t "dns_record_ok CNAME cible égale" bash -c 'source ./install.sh; set +e; dns_record_ok CNAME "mail.a.fr." <<<"mail.a.fr"'
+t "dns_record_ok CNAME : A vers ce serveur" bash -c 'source ./install.sh; set +e; MAIL_HOSTNAME=mail.a.fr PUBLIC_IP=1.2.3.4 dns_record_ok CNAME "mail.a.fr." <<<"1.2.3.4"'
+t "dns_record_ok CNAME autre cible refusé" bash -c 'source ./install.sh; set +e; export MAIL_HOSTNAME=mail.a.fr PUBLIC_IP=1.2.3.4; ! dns_record_ok CNAME "mail.a.fr." <<<"x.b.fr."'
+t "dns_record_ok A égal" bash -c 'source ./install.sh; set +e; dns_record_ok A 1.2.3.4 <<<"1.2.3.4"'
+t "dns_record_ok A différent refusé" bash -c 'source ./install.sh; set +e; ! dns_record_ok A 1.2.3.4 <<<"5.6.7.8"'
+
+# wizard dns : JSON (zone et résolution factices)
+wdns='source ./install.sh; set +e; MAIL_DOMAIN=a.fr MAIL_HOSTNAME=mail.a.fr PUBLIC_IP=1.2.3.4 WEBMAIL_PORT=443
+  load_env() { :; }; alpine_ready() { return 0; }
+  dns_zone_lines() { printf "%s\n" "a.fr. MX   10 mail.a.fr." "sel._domainkey.a.fr. TXT  \"v=DKIM1; p=AA\"" "mta-sts.a.fr. CNAME mail.a.fr."; }'
+t "wizard dns : ok / pas ok selon le DNS" bash -c "$wdns"'
+  dns_authority() { echo 9.9.9.9; }
+  dns_lookup() { case "$2 $3" in "MX a.fr") echo "10 mail.a.fr.";; "TXT sel._domainkey.a.fr") echo "v=DKIM1; p=ZZ";; "A mail.a.fr") echo 1.2.3.4;; esac; }
+  out=$(cmd_wizard dns)
+  [[ $(jq -c "[.records[]|[.type,.ok]]" <<<"$out") == "[[\"MX\",true],[\"TXT\",false],[\"CNAME\",false],[\"A\",true]]" ]] \
+  && [[ $(jq -r ".readable, .records[1].name, .records[1].value" <<<"$out" | tr "\n" " ") == "true sel._domainkey.a.fr v=DKIM1; p=AA " ]]'
+t "wizard dns : autorité illisible" bash -c "$wdns"'
+  dns_authority() { return 1; }
+  out=$(cmd_wizard dns)
+  [[ $(jq -c "[.readable, ([.records[].ok]|any), (.records|length)]" <<<"$out") == "[false,false,4]" ]]'
+t "wizard dns : zone lue avec l admin de .env (API_AUTH)" bash -c "$wdns"'
+  load_env() { STALWART_ADMIN=admin:s3cret; }; dns_authority() { return 1; }
+  dns_zone_lines() { [[ ${API_AUTH:-} == admin:s3cret ]] && echo "a.fr. MX 10 mail.a.fr."; }
+  out=$(cmd_wizard dns) && [[ $(jq ".records | length" <<<"$out") == 2 ]]'
+
+# compose : surcharge seulement si l'assistant tourne (.setup/active et server.pid vivant)
+cws='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
+  mkdir -p "$d/bin" "$d/.setup" "$d/proc/42"; STALMAIL_DIR=$d STALMAIL_PROC=$d/proc ENV_FILE=/dev/null
+  printf "#!/bin/sh\necho \"\$@\" >> %s/args\n" "$d" > "$d/bin/docker"; chmod +x "$d/bin/docker"; PATH=$d/bin:$PATH'
+t "compose sans .setup/active : sans surcharge" bash -c "$cws"'
+  compose ps; ! grep -q compose.setup.yml "$d/args"'
+t "compose avec .setup/active et assistant vivant : surcharge" bash -c "$cws"'
+  touch "$d/.setup/active"; echo 42 > "$d/.setup/server.pid"; printf "python3\0/x/setup/server.py\0" > "$d/proc/42/cmdline"
+  compose ps; grep -q -- "-f $d/docker-compose.yml -f $d/compose.setup.yml" "$d/args" && [[ -e $d/.setup/active ]]'
+t "compose : pid mort ou autre processus → .setup/active supprimé, sans surcharge" bash -c "$cws"'
+  touch "$d/.setup/active"; echo 42 > "$d/.setup/server.pid"; printf "bash\0" > "$d/proc/42/cmdline"
+  compose ps; ! grep -q compose.setup.yml "$d/args" && [[ ! -e $d/.setup/active ]]'
+t "compose : active sans server.pid → supprimé" bash -c "$cws"'
+  touch "$d/.setup/active"; compose ps; ! grep -q compose.setup.yml "$d/args" && [[ ! -e $d/.setup/active ]]'
+
+# setup_alive : un élément de argv se termine par /setup/server.py, lancé par python (pas un éditeur ouvert dessus)
+sa='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
+  mkdir -p "$d/.setup" "$d/proc/42"; STALMAIL_DIR=$d STALMAIL_PROC=$d/proc; echo 42 > "$d/.setup/server.pid"'
+t "setup_alive : python3 /chemin/setup/server.py" bash -c "$sa"'
+  printf "python3\0-I\0/x/setup/server.py\0--dir\0/x\0" > "$d/proc/42/cmdline"; setup_alive'
+t "setup_alive : vim setup/server.py n'est pas l'assistant" bash -c "$sa"'
+  printf "vim\0setup/server.py\0" > "$d/proc/42/cmdline"; ! setup_alive'
+t "setup_alive : vim /x/setup/server.py n'est pas l'assistant" bash -c "$sa"'
+  printf "vim\0/x/setup/server.py\0" > "$d/proc/42/cmdline"; ! setup_alive'
+t "setup_alive : nom approchant refusé" bash -c "$sa"'
+  printf "python3\0/x/setup/server.py.bak\0" > "$d/proc/42/cmdline"; ! setup_alive'
+
+# setup-web : docker, curl, python3, setsid, sleep factices (PATH) ; le code n'apparaît dans aucun argument.
+sw='source ./install.sh; set +e; d=$(mktemp -d); trap "rm -rf $d" EXIT
+  mkdir -p "$d/bin" "$d/proc" "$d/setup"; cd "$d"; echo 1.4.0 > VERSION; REALPY=$(command -v python3)
+  STALMAIL_DIR=$d STALMAIL_PROC=$d/proc ENV_FILE=.env PUBLIC_IP=203.0.113.5; export D=$d REALPY
+  cat > bin/docker <<\EOF
+#!/bin/bash
+echo "docker $*" >> "$D/args"
+[[ $1 == run ]] && echo "site=$SETUP_SITE tls=$SETUP_TLS" > "$D/runenv"
+[[ $1 == inspect && ! -e $D/caddy_here ]] && exit 1
+[[ -e $D/up_fail && " $* " == *" --wait "* ]] && exit 1
+[[ $1 == logs ]] && { echo "{\"level\":\"error\",\"msg\":\"challenge failed\",\"error\":\"acme: timeout\"}"; echo "serving initial configuration"; }
+[[ " $* " == *" ps -q stalmail-web "* && -e $D/web_running ]] && echo abc123
+exit 0
+EOF
+  cat > bin/curl <<\EOF
+#!/bin/bash
+echo "curl $*" >> "$D/args"
+[[ $* == *ipify* ]] && { echo "${IPIFY:-}"; exit 0; }
+[[ -e $D/hup && $* == */setup/* ]] && { kill -HUP "$(cat "$D/hup")"; exit 7; }
+[[ ! -e $D/cert_fail ]]
+EOF
+  cat > bin/python3 <<\EOF
+#!/bin/bash
+echo "python3 $*" >> "$D/args"
+[[ $1 == -c ]] && echo ABCDE-FGHJK
+exit 0
+EOF
+  cat > bin/setsid <<\EOF
+#!/bin/bash
+echo "setsid $*" >> "$D/args"
+echo "code=$STALMAIL_SETUP_CODE" > "$D/env"
+[[ ! -e /proc/$$/fd/9 ]] || touch "$D/fd9"
+echo "serveur lancé : $*"
+[[ -e $D/nosock ]] && exit 0
+while (($#)); do [[ $1 == --socket ]] && s=$2; shift; done
+echo 4242 > "$D/.setup/server.pid"; mkdir -p "$D/proc/4242"; printf "python3\0%s\0" "$D/setup/server.py" > "$D/proc/4242/cmdline"
+"$REALPY" -c "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" "$s"
+EOF
+  printf "#!/bin/sh\nexit 0\n" > bin/sleep
+  chmod +x bin/*; PATH=$d/bin:$PATH
+  kill() { echo "kill $*" >> "$d/kills"; rm -rf "${d:?}/proc/$1"; }
+  nocode() { ! grep -q ABCDE-FGHJK "$d/args"; }'
+t "setup-web : déjà installé (.setup/done) → message, code 0, rien lancé, volume du certificat retiré" bash -c "$sw"'
+  mkdir .setup; touch .setup/done; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé sur ce serveur : https://mail.a.fr/"* ]] \
+  && ! grep -qE "^(docker (run|build|rm)|setsid)" "$d/args" && grep -qx "docker volume rm -f stalmail-setup-caddy-data" "$d/args"'
+t "setup-web : .env sans state.json → déjà installé" bash -c "$sw"'
+  echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé"* ]] && ! grep -qE "^(docker (run|build|rm)|setsid)" "$d/args"'
+t "setup-web : déjà installé, Caddy temporaire présent → volume gardé" bash -c "$sw"'
+  mkdir .setup; touch .setup/done caddy_here; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  out=$(cmd_setup_web 2>&1) && [[ $out == *"déjà installé"* ]] && ! grep -q "volume rm" "$d/args"'
+t "setup-web phase ip : build, puis Caddy temporaire (ports publiés, socket en :ro, admin off)" bash -c "$sw"'
+  out=$(cmd_setup_web 2>&1) || { echo "$out"; exit 1; }
+  b=$(grep -n "^docker build -t stalmail-web:1.4.0 $d\$" args | cut -d: -f1); r=$(grep -n "^docker run -d --name stalmail-setup-caddy " args | cut -d: -f1)
+  [[ -n $b && -n $r ]] && ((b < r)) && grep -q "^docker rm -f stalmail-setup-caddy" args \
+  && grep "^docker run" args | grep -q -- "-p 0.0.0.0:80:80 -p 0.0.0.0:443:443 --restart no -v $d/.setup/run:/run/stalmail-setup:ro -v $d/setup/Caddyfile:/etc/caddy/Caddyfile:ro -v stalmail-setup-caddy-data:/data -e SETUP_SITE -e SETUP_TLS stalmail-web:1.4.0$" \
+  && ! grep -q -- "--network" args && [[ $(cat runenv) == "site=203.0.113.5 tls=ip" ]] \
+  && grep -q "^setsid python3 $d/setup/server.py --dir $d --socket $d/.setup/run/setup.sock --public-ip 203.0.113.5 --site 203.0.113.5$" args \
+  && grep -q "^curl -fsS --max-time 5 -o /dev/null https://203.0.113.5/setup/$" args \
+  && [[ $(cat env) == code=ABCDE-FGHJK ]] && nocode && [[ $(grep -c ABCDE-FGHJK <<<"$out") == 1 ]] \
+  && [[ $out == *"https://203.0.113.5/setup/"* && $out == *"gardez ce code pour vous"* ]] \
+  && [[ $(stat -c %a .setup) == 700 && $(stat -c %a .setup/server.log) == 600 ]]'
+t "setup-web : STALMAIL_SETUP_IMAGE → pas de build" bash -c "$sw"'
+  STALMAIL_SETUP_IMAGE=img:test cmd_setup_web >/dev/null 2>&1 && ! grep -q "^docker build" args && grep -q "^docker run .* img:test$" args'
+t "setup-web : state.json mais stalmail arrêté → phase ip" bash -c "$sw"'
+  mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  cmd_setup_web >/dev/null 2>&1 && grep -q "^docker run -d --name stalmail-setup-caddy" args'
+t "setup-web : ancien assistant en phase nom arrêté avant le choix de la phase (son arrêt relance stalmail-web)" bash -c "$sw"'
+  mkdir -p .setup proc/77; echo 77 > .setup/server.pid; printf "python3\0%s/setup/server.py\0" "$d" > proc/77/cmdline
+  echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env
+  kill() { echo "kill $*" >> "$d/kills"; rm -rf "${d:?}/proc/$1"; touch "$d/web_running"; } # wizard detach
+  out=$(cmd_setup_web 2>&1) || { echo "$out"; exit 1; }
+  grep -q "^kill 77$" kills && ! grep -qE "^docker (run|build)" args && [[ $out == *"https://mail.a.fr/setup/"* ]]'
+t "setup-web phase name : surcharge compose, pas de Caddy temporaire" bash -c "$sw"'
+  mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env; touch web_running
+  out=$(cmd_setup_web 2>&1) || { echo "$out"; exit 1; }
+  ! grep -qE "^docker (run|build|rm)" args && [[ -e .setup/active ]] \
+  && grep -q -- "-f $d/docker-compose.yml -f $d/compose.setup.yml .* up -d --no-deps --wait stalmail-web$" args \
+  && [[ $out == *"https://mail.a.fr/setup/"* ]] && nocode && [[ $(cat env) == code=ABCDE-FGHJK ]]'
+t "setup-web : certificat non obtenu → tout arrêté, erreurs ACME, commande de secours, code 1" bash -c "$sw"'
+  touch cert_fail; out=$(cmd_setup_web 2>&1); rc=$?
+  ((rc == 1)) && [[ $out == *"| sudo bash -s -- --hostname mail.votre-domaine.fr"* && $out == *"acme: timeout"* && $out != *"serving initial"* ]] \
+  && [[ $(grep -c "^curl .*/setup/" args) -ge 20 ]] \
+  && l=$(grep -n "^docker logs stalmail-setup-caddy" args | cut -d: -f1) && r=$(grep -n "^docker rm -f stalmail-setup-caddy" args | tail -n 1 | cut -d: -f1) \
+  && ((l < r)) && grep -q "^docker volume rm -f stalmail-setup-caddy-data" args && grep -q "^kill 4242" kills && nocode && [[ $out != *ABCDE-FGHJK* ]]'
+t "setup-web : socket absent → échec clair, pas de Caddy" bash -c "$sw"'
+  touch nosock; out=$(cmd_setup_web 2>&1); rc=$?
+  ((rc == 1)) && [[ $out == *"server.log"* ]] && ! grep -q "^docker run" args'
+t "setup-web : socket périmé supprimé avant le lancement" bash -c "$sw"'
+  mkdir -p .setup/run; "$REALPY" -c "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" .setup/run/setup.sock; touch nosock
+  (cmd_setup_web >/dev/null 2>&1); [[ $? == 1 ]] && ! grep -q "^docker run" args'
+t "setup-web : assistant précédent arrêté" bash -c "$sw"'
+  mkdir -p .setup proc/77; echo 77 > .setup/server.pid; printf "python3\0%s/setup/server.py\0" "$d" > proc/77/cmdline
+  cmd_setup_web >/dev/null 2>&1 && grep -q "^kill 77$" kills'
+t "setup-web : autre processus sous ce pid → pas tué" bash -c "$sw"'
+  mkdir -p .setup proc/77; echo 77 > .setup/server.pid; printf "vim\0setup/server.py\0" > proc/77/cmdline
+  cmd_setup_web >/dev/null 2>&1 && ! grep -q "^kill 77" kills 2>/dev/null'
+t "setup-web : nom de secours dont l'A désigne ce serveur" bash -c "$sw"'
+  resolve_a() { echo 203.0.113.5; }
+  out=$(STALMAIL_SETUP_HOSTNAME=mail.a.fr cmd_setup_web 2>&1) && [[ $(cat runenv) == "site=mail.a.fr tls=name" ]] \
+  && grep -q -- "--site mail.a.fr$" args && [[ $out == *"https://mail.a.fr/setup/"* ]]'
+t "setup-web : nom de secours sans le bon A → refus expliqué" bash -c "$sw"'
+  resolve_a() { echo 198.51.100.1; }
+  out=$(STALMAIL_SETUP_HOSTNAME=mail.a.fr cmd_setup_web 2>&1); [[ $? == 1 && $out == *"A"*"203.0.113.5"* ]] && ! grep -q "^setsid" args'
+t "setup-web : nom de secours invalide refusé" bash -c "$sw"'
+  out=$(STALMAIL_SETUP_HOSTNAME="a.fr}x" cmd_setup_web 2>&1); [[ $? == 1 ]] && ! grep -q "^setsid" args'
+t "setup-web : SETUP_TLS inconnu refusé" bash -c "$sw"'
+  (SETUP_TLS=bidon cmd_setup_web >/dev/null 2>&1); [[ $? == 1 ]] && ! grep -qs "^setsid" args'
+t "setup-web : SETUP_TLS=internal → curl -k" bash -c "$sw"'
+  SETUP_TLS=internal cmd_setup_web >/dev/null 2>&1 && grep -q "^curl -fsS --max-time 5 -o /dev/null -k https://203.0.113.5/setup/$" args'
+t "setup-web : IP locale publique ≠ ipify sans PUBLIC_IP → arrêt" bash -c "$sw"'
+  unset PUBLIC_IP; local_ipv4() { echo 198.51.100.7; }; export IPIFY=203.0.113.9
+  out=$(cmd_setup_web 2>&1); [[ $? == 1 && $out == *PUBLIC_IP* ]] && ! grep -q "^setsid" args'
+t "setup-web : IP locale privée → IP vue de l extérieur" bash -c "$sw"'
+  unset PUBLIC_IP; local_ipv4() { echo 10.0.0.2; }; export IPIFY=203.0.113.9
+  cmd_setup_web >/dev/null 2>&1 && grep -q -- "--public-ip 203.0.113.9 --site 203.0.113.9$" args'
+t "setup-web : PUBLIC_IP invalide refusée" bash -c "$sw"'
+  (PUBLIC_IP="1.2.3.4 x" cmd_setup_web >/dev/null 2>&1); [[ $? == 1 ]] && ! grep -q "^setsid" args'
+t "setup-web : installation en cours (assistant vivant) → refus, rien d'arrêté ni lancé" bash -c "$sw"'
+  mkdir -p .setup proc/77; echo 77 > .setup/server.pid; printf "python3\0%s/setup/server.py\0" "$d" > proc/77/cmdline
+  for st in "{\"running\":true}" "{\"running\":false,\"switching\":true}"; do
+    echo "$st" > .setup/state.json; out=$( (cmd_setup_web) 2>&1); rc=$?
+    ((rc == 1)) && [[ $out == *"une installation est en cours"* && $out == *"ne peut pas être réaffiché"* ]] || exit 1
+  done
+  [[ ! -e kills ]] && ! grep -qE "^(docker (run|build|rm)|setsid)" args'
+t "setup-web : état « running » d'un assistant mort → relance permise" bash -c "$sw"'
+  mkdir .setup; echo "{\"running\":true}" > .setup/state.json; cmd_setup_web >/dev/null 2>&1 && grep -q "^setsid" args'
+t "setup-web : Caddy précédent retiré avant le serveur (même s'il ne démarre pas)" bash -c "$sw"'
+  touch nosock; (cmd_setup_web >/dev/null 2>&1)
+  r=$(grep -n "^docker rm -f stalmail-setup-caddy" args | head -n 1 | cut -d: -f1); l=$(grep -n "^setsid" args | cut -d: -f1)
+  [[ -n $r && -n $l ]] && ((r < l))'
+t "setup-web : SIGHUP pendant l attente du certificat → tout arrêté sauf le certificat, pas de code" bash -c "$sw"'
+  out=$(echo "$BASHPID" > hup; cmd_setup_web 2>&1); rc=$?
+  ((rc == 130)) && grep -q "^docker rm -f stalmail-setup-caddy" <(sed -n "/^docker run/,\$p" args) \
+  && ! grep -q "^docker volume rm" args && grep -q "^kill 4242" kills && [[ $out != *ABCDE-FGHJK* ]]'
+t "setup-web phase name : échec de compose up → stalmail-web relancé sans la surcharge" bash -c "$sw"'
+  mkdir .setup; echo "{}" > .setup/state.json; echo "MAIL_HOSTNAME='"'"'mail.a.fr'"'"'" > .env; touch web_running up_fail
+  out=$( (cmd_setup_web) 2>&1); rc=$?
+  ((rc == 1)) && [[ ! -e .setup/active ]] && grep -q "^kill 4242" kills \
+  && tail -n 1 args | grep -q "up -d --no-deps stalmail-web$" && ! tail -n 1 args | grep -q compose.setup.yml && [[ $out != *ABCDE-FGHJK* ]]'
+t "setup-web : second lancement simultané refusé" bash -c "$sw"'
+  mkdir .setup; exec 8>.setup/launch.lock; flock -n 8
+  out=$( (cmd_setup_web) 2>&1); [[ $? == 1 && $out == *"un autre ./install.sh setup-web est en cours"* ]] && ! grep -qs "^setsid" args'
+t "setup-web : verrou de lancement non hérité par le serveur, code absent de server.log" bash -c "$sw"'
+  cmd_setup_web >/dev/null 2>&1 && [[ ! -e fd9 ]] && grep -q "serveur lancé" .setup/server.log && ! grep -q ABCDE-FGHJK .setup/server.log'
+t "usage : setup-web listé" bash -c 'source ./install.sh; set +e; grep -q "setup-web" <<<"$(main nimporte 2>&1)"'
+
+
+# Certificat du nom introuvable : cause en clair tirée du journal de Caddy (stalmail-web).
+tc() { bash -c 'source ./install.sh; set +e; tls_cause' <<<"$1"; }
+L429='{"level":"error","ts":1,"logger":"tls.obtain","msg":"could not get certificate from issuer","identifier":"mail.ex.fr","error":"HTTP 429 urn:ietf:params:acme:error:rateLimited - too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s"}'
+LCAA='{"level":"error","ts":1,"logger":"tls.obtain","msg":"could not get certificate from issuer","error":"HTTP 403 urn:ietf:params:acme:error:caa - CAA record for ex.fr prevents issuance"}'
+LDNS='{"level":"error","ts":1,"logger":"tls.obtain","msg":"could not get certificate from issuer","error":"HTTP 400 urn:ietf:params:acme:error:dns - DNS problem: NXDOMAIN looking up A for mail.ex.fr"}'
+LUNA='{"level":"error","ts":1,"logger":"tls.issuance.acme.acme_client","msg":"challenge failed","problem":{"type":"urn:ietf:params:acme:error:unauthorized"}}'
+LOK='{"level":"info","ts":1,"logger":"tls.obtain","msg":"certificate obtained successfully","identifier":"mail.ex.fr"}'
+t "tls_cause : limite de Let's Encrypt" has "$(tc "$L429")" "trop de certificats pour ce nom cette semaine"
+t "tls_cause : CAA" eq "$(tc "$LCAA")" "un enregistrement CAA interdit Let's Encrypt"
+t "tls_cause : DNS" eq "$(tc "$LDNS")" "le nom ne mène pas encore à ce serveur"
+t "tls_cause : défi refusé" eq "$(tc "$LUNA")" "le nom ne mène pas encore à ce serveur"
+t "tls_cause : dernier échec retenu" eq "$(tc "$L429"$'\n'"$LCAA")" "un enregistrement CAA interdit Let's Encrypt"
+t "tls_cause : aucun échec → rien" eq "$(tc "$LOK")" ""
+# shellcheck disable=SC2016
+wcc() { L=$1 RC=${2:-60} bash -c 'source ./install.sh; set +e; curl() { return "$RC"; }
+  compose() { [[ $1 == logs ]] && printf "%s\n" "$L"; }
+  MAIL_HOSTNAME=mail.ex.fr WEBMAIL_PORT=443 TLS_MODE=auto web_cert_check; echo "rc=$?"' 2>&1; }
+t "web_cert_check : certificat refusé → cause affichée" has "$(wcc "$L429")" "Attention : le certificat HTTPS de mail.ex.fr n'est pas (encore) valide : Let's Encrypt a déjà délivré"
+t "web_cert_check : certificat refusé → code 1" has "$(wcc "$L429")" "rc=1"
+t "web_cert_check : poignée de main refusée (curl 35) → cause lue" has "$(wcc "$LCAA" 35)" "un enregistrement CAA interdit"
+# shellcheck disable=SC2016
+t "web_cert_check : journal des 15 dernières minutes seulement" has "$(bash -c 'source ./install.sh; set +e; curl() { return 60; }
+  compose() { echo "compose $*" >&3; }; MAIL_HOSTNAME=m WEBMAIL_PORT=443 web_cert_check' 3>&1 2>/dev/null)" "compose logs --no-color --no-log-prefix --since 15m stalmail-web"
+t "web_cert_check : connexion refusée (curl 7) → pas d'accusation de Let's Encrypt" bash -c 'o=$1; [[ $o == *"ne répond pas en HTTPS"*"code 7"* && $o != *"Let'"'"'s Encrypt"* ]]' _ "$(wcc "$L429" 7)"
+# shellcheck disable=SC2016
+t "web_cert_check : certificat valide → silence" eq "$(bash -c 'source ./install.sh; set +e; curl() { return 0; }; MAIL_HOSTNAME=mail.ex.fr web_cert_check; echo "rc=$?"' 2>&1)" "rc=0"
+# shellcheck disable=SC2016
+t "install (assistant) : marqueur de stabilité de stalmail-web après services_sync, avant Stalwart" bash -c '
+  out=$(bash -c '"'"'source ./install.sh; set +e
+    check_deps() { :; }; migration_interrupted_check() { :; }; configure_env() { :; }; load_env() { MAIL_HOSTNAME=localhost API_URL=http://x; }; check_ports_disk() { :; }
+    compose() { echo "compose $*"; }; services_sync() { echo sync; }; wait_http() { echo wait_http; }; bootstrap_stalwart() { :; }; provision() { :; }
+    cron_cleanup() { :; }; print_dns() { :; }; print_summary() { :; }; STALMAIL_WIZARD=1 cmd_install'"'"' 2>&1)
+  [[ $(grep -E "^(Construction|sync|::stalmail-web-stable|wait_http)" <<<"$out" | tr "\n" "|") == "Construction et démarrage des conteneurs…|sync|::stalmail-web-stable|wait_http|" ]]'
+# shellcheck disable=SC2016
+t "install (ligne de commande) : pas de marqueur" bash -c '! bash -c '"'"'source ./install.sh; set +e
+    check_deps() { :; }; migration_interrupted_check() { :; }; configure_env() { :; }; load_env() { MAIL_HOSTNAME=localhost API_URL=http://x; }; check_ports_disk() { :; }
+    compose() { :; }; services_sync() { :; }; wait_http() { :; }; bootstrap_stalwart() { :; }; provision() { :; }
+    cron_cleanup() { :; }; print_dns() { :; }; print_summary() { :; }; cmd_install'"'"' 2>&1 | grep -q stalmail-web-stable'
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

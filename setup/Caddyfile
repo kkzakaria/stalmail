@@ -1,0 +1,84 @@
+# Caddy temporaire de l'assistant d'installation web (./install.sh setup-web) : sert l'assistant sur l'IP du serveur
+# (ou un nom de secours) avant que stalmail n'ait de nom. Lancé par install.sh avec SETUP_SITE (IP ou nom) et
+# SETUP_TLS (ip, name, internal pour les tests). Retiré à la bascule vers stalmail.
+{
+	# Pas d'API d'administration : rien à reconfigurer, rien à exposer.
+	admin off
+	# Les navigateurs n'envoient pas de SNI pour une IP : sans cela, Caddy ne saurait quel certificat présenter.
+	default_sni {$SETUP_SITE}
+	# Un client lent ne garde qu'un fil de Caddy, jamais une des connexions comptées du serveur de l'assistant.
+	servers {
+		# Pas de HTTP/3 : le port UDP n'est pas publié (docker run -p … TCP seulement).
+		protocols h1 h2
+		timeouts {
+			read_header 5s
+			read_body 10s
+		}
+	}
+}
+
+# Certificat Let's Encrypt pour une IP : profil « shortlived » obligatoire (essai du 2026-12-09).
+(setup-tls-ip) {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+}
+
+(setup-tls-name) {
+}
+
+(setup-tls-internal) {
+	tls internal
+}
+
+# Mêmes en-têtes que le webmail (Caddyfile de stalmail-web). Pas de HSTS : l'origine est provisoire.
+(security-headers) {
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+	}
+}
+
+http://{$SETUP_SITE} {
+	header -Server
+	redir https://{host}{uri} 308
+}
+
+https://{$SETUP_SITE} {
+	import setup-tls-{$SETUP_TLS}
+	header -Server
+	import security-headers
+
+	handle /setup/api/* {
+		# Requête lue en entier par Caddy (16 Kio au plus, comme le serveur) avant d'ouvrir le socket : un client lent
+		# n'occupe aucune des connexions du serveur de l'assistant. Tampon plus grand que la limite : à 16 Kio pile,
+		# un client qui annonce plus puis se tait ferait ouvrir le socket et y resterait (tests/stack.sh).
+		request_body {
+			max_size 16KiB
+		}
+		reverse_proxy unix//run/stalmail-setup/setup.sock {
+			request_buffers 32KiB
+		}
+	}
+
+	handle /setup/* {
+		root * /srv-setup
+		uri strip_prefix /setup
+		header Cross-Origin-Opener-Policy "same-origin"
+		header Cache-Control "no-store"
+		try_files {path} /index.html
+		file_server
+	}
+
+	handle / {
+		redir * /setup/ 302
+	}
+
+	handle {
+		respond 404
+	}
+}
