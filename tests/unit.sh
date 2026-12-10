@@ -1781,5 +1781,39 @@ t "setup-web : verrou de lancement non hérité par le serveur, code absent de s
   cmd_setup_web >/dev/null 2>&1 && [[ ! -e fd9 ]] && grep -q "serveur lancé" .setup/server.log && ! grep -q ABCDE-FGHJK .setup/server.log'
 t "usage : setup-web listé" bash -c 'source ./install.sh; set +e; grep -q "setup-web" <<<"$(main nimporte 2>&1)"'
 
+
+# Certificat du nom introuvable : cause en clair tirée du journal de Caddy (stalmail-web).
+tc() { bash -c 'source ./install.sh; set +e; tls_cause' <<<"$1"; }
+L429='{"level":"error","ts":1,"logger":"tls.obtain","msg":"could not get certificate from issuer","identifier":"mail.ex.fr","error":"HTTP 429 urn:ietf:params:acme:error:rateLimited - too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s"}'
+LCAA='{"level":"error","ts":1,"logger":"tls.obtain","msg":"could not get certificate from issuer","error":"HTTP 403 urn:ietf:params:acme:error:caa - CAA record for ex.fr prevents issuance"}'
+LDNS='{"level":"error","ts":1,"logger":"tls.obtain","msg":"could not get certificate from issuer","error":"HTTP 400 urn:ietf:params:acme:error:dns - DNS problem: NXDOMAIN looking up A for mail.ex.fr"}'
+LUNA='{"level":"error","ts":1,"logger":"tls.issuance.acme.acme_client","msg":"challenge failed","problem":{"type":"urn:ietf:params:acme:error:unauthorized"}}'
+LOK='{"level":"info","ts":1,"logger":"tls.obtain","msg":"certificate obtained successfully","identifier":"mail.ex.fr"}'
+t "tls_cause : limite de Let's Encrypt" has "$(tc "$L429")" "trop de certificats pour ce nom cette semaine"
+t "tls_cause : CAA" eq "$(tc "$LCAA")" "un enregistrement CAA interdit Let's Encrypt"
+t "tls_cause : DNS" eq "$(tc "$LDNS")" "le nom ne mène pas encore à ce serveur"
+t "tls_cause : défi refusé" eq "$(tc "$LUNA")" "le nom ne mène pas encore à ce serveur"
+t "tls_cause : dernier échec retenu" eq "$(tc "$L429"$'\n'"$LCAA")" "un enregistrement CAA interdit Let's Encrypt"
+t "tls_cause : aucun échec → rien" eq "$(tc "$LOK")" ""
+# shellcheck disable=SC2016
+wcc() { L=$1 bash -c 'source ./install.sh; set +e; curl() { return 60; }; compose() { [[ $1 == logs ]] && printf "%s\n" "$L"; }
+  MAIL_HOSTNAME=mail.ex.fr WEBMAIL_PORT=443 TLS_MODE=auto web_cert_check; echo "rc=$?"' 2>&1; }
+t "web_cert_check : certificat refusé → cause affichée" has "$(wcc "$L429")" "Attention : le certificat HTTPS de mail.ex.fr n'est pas (encore) valide : Let's Encrypt a déjà délivré"
+t "web_cert_check : certificat refusé → code 1" has "$(wcc "$L429")" "rc=1"
+# shellcheck disable=SC2016
+t "web_cert_check : certificat valide → silence" eq "$(bash -c 'source ./install.sh; set +e; curl() { return 0; }; MAIL_HOSTNAME=mail.ex.fr web_cert_check; echo "rc=$?"' 2>&1)" "rc=0"
+# shellcheck disable=SC2016
+t "install (assistant) : marqueur de stabilité de stalmail-web après services_sync, avant Stalwart" bash -c '
+  out=$(bash -c '"'"'source ./install.sh; set +e
+    check_deps() { :; }; migration_interrupted_check() { :; }; configure_env() { :; }; load_env() { MAIL_HOSTNAME=localhost API_URL=http://x; }; check_ports_disk() { :; }
+    compose() { echo "compose $*"; }; services_sync() { echo sync; }; wait_http() { echo wait_http; }; bootstrap_stalwart() { :; }; provision() { :; }
+    cron_cleanup() { :; }; print_dns() { :; }; print_summary() { :; }; STALMAIL_WIZARD=1 cmd_install'"'"' 2>&1)
+  [[ $(grep -E "^(Construction|sync|::stalmail-web-stable|wait_http)" <<<"$out" | tr "\n" "|") == "Construction et démarrage des conteneurs…|sync|::stalmail-web-stable|wait_http|" ]]'
+# shellcheck disable=SC2016
+t "install (ligne de commande) : pas de marqueur" bash -c '! bash -c '"'"'source ./install.sh; set +e
+    check_deps() { :; }; migration_interrupted_check() { :; }; configure_env() { :; }; load_env() { MAIL_HOSTNAME=localhost API_URL=http://x; }; check_ports_disk() { :; }
+    compose() { :; }; services_sync() { :; }; wait_http() { :; }; bootstrap_stalwart() { :; }; provision() { :; }
+    cron_cleanup() { :; }; print_dns() { :; }; print_summary() { :; }; cmd_install'"'"' 2>&1 | grep -q stalmail-web-stable'
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

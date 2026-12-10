@@ -179,5 +179,27 @@ export const resumeUrl = (host: string): string => `https://${host}/setup/${RESU
 export const SWITCH_COUNTDOWN = 3;
 // Le message « relancez la ligne » n'apparaît qu'après 2 minutes d'attente.
 export const SWITCH_SLOW_MS = 2 * 60 * 1000;
-export const switchStatus = (ready: boolean, left: number): string =>
-  ready ? `Nouvelle adresse prête. Redirection dans ${left}…` : 'Préparation de la nouvelle adresse…';
+
+// Sonde du signal de bascule (ready.svg) : prête après deux réussites consécutives espacées d'au moins 3 s.
+export const READY_GAP_MS = 3000;
+export function nextProbe(lastOk: number | null, ok: boolean, now: number): { lastOk: number | null; ready: boolean } {
+  if (!ok) return { lastOk: null, ready: false };
+  if (lastOk !== null && now - lastOk >= READY_GAP_MS) return { lastOk, ready: true };
+  return { lastOk: lastOk ?? now, ready: false };
+}
+
+// Texte de l'écran de bascule. tls : le nom répond en HTTPS (certificat valide) ; slow : plus de 2 minutes d'attente.
+export function switchView(o: { tls: boolean; ready: boolean; slow: boolean; left: number; host: string }): { status: string; hint: string } {
+  if (o.ready) return { status: `Nouvelle adresse prête. Redirection dans ${o.left}…`, hint: '' };
+  if (o.tls)
+    return {
+      status: 'Nouvelle adresse presque prête : fin de la mise en route…',
+      hint: o.slow ? 'Toujours rien ? Si rien ne change d’ici 5 minutes, relancez la ligne dans le terminal.' : '',
+    };
+  return {
+    status: 'Préparation de la nouvelle adresse…',
+    hint: o.slow
+      ? `Le certificat de sécurité de ${o.host} n’est pas encore prêt. Cela arrive si le nom vient d’être créé ou si le fournisseur de certificats limite les demandes. Patientez quelques minutes ; sinon relancez la ligne dans le terminal : elle vous dira ce qui bloque.`
+      : '',
+  };
+}

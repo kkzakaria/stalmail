@@ -18,6 +18,8 @@ export interface ScreenProps {
   refresh: () => Promise<void>;
   /** Erreur d'API inattendue : 401 renvoie à l'écran du code. */
   onError: (e: unknown) => void;
+  /** Écran précédent, sans appel : l'étape du serveur reste l'autorité (écrans 3 et 4 seulement). */
+  onBack?: () => void;
 }
 
 export const message = (e: unknown) => (e instanceof ApiError ? e.error : 'Le serveur ne répond pas. Réessayez dans un instant.');
@@ -54,6 +56,18 @@ export function Frame(props: { step?: Step; title: string; intro?: ReactNode; ac
       {actions && <footer className="card-foot">{actions}</footer>}
     </main>
   );
+}
+
+// Compte à rebours d'une seconde par pas, puis `done` ; inactif tant que `on` est faux.
+export function useCountdown(on: boolean, from: number, done: () => void): number {
+  const [left, setLeft] = useState(from);
+  useEffect(() => {
+    if (!on) return;
+    if (left <= 0) return done();
+    const t = setTimeout(() => setLeft(left - 1), 1000);
+    return () => clearTimeout(t);
+  }, [on, left]); // eslint-disable-line react-hooks/exhaustive-deps
+  return Math.max(left, 1);
 }
 
 // Attente : anneau qui tourne (fixe si mouvements réduits) et une ligne d'état.

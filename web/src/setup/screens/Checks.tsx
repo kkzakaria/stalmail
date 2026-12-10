@@ -13,7 +13,7 @@ interface Result {
 // Hetzner bloque les ports 25 et 465 par défaut ; l'hébergeur de l'utilisateur peut être un autre.
 const HELP = 'https://docs.hetzner.com/cloud/servers/faq/';
 
-export function Checks({ state, refresh, onError }: ScreenProps) {
+export function Checks({ state, refresh, onError, onBack }: ScreenProps) {
   const [res, setRes] = useState<Result | null>(null);
   const [relay, setRelay] = useState({ host: '', port: '587', user: '', pass: '' });
   const [relayOk, setRelayOk] = useState(false);
@@ -59,6 +59,11 @@ export function Checks({ state, refresh, onError }: ScreenProps) {
       intro="Nous regardons si votre serveur est prêt à envoyer et recevoir du courrier."
       actions={
         <>
+          {onBack && (
+            <button type="button" className="btn-ghost back" onClick={onBack} disabled={act.busy}>
+              Retour
+            </button>
+          )}
           <button type="button" className="btn-ghost" onClick={verify} disabled={check.busy}>
             Vérifier à nouveau
           </button>

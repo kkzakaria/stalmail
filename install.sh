@@ -830,6 +830,30 @@ cert_expiry() {
   info "Certificat $1 : ${end:-indisponible}"
 }
 
+# Journal de Caddy (stalmail-web) sur stdin → cause en clair du dernier échec d'obtention de certificat (rien si aucun).
+tls_cause() {
+  local l
+  l=$(grep -E '"logger":"tls[.a-z_]*"' | grep -E '"level":"error"' | tail -n 1) || true
+  case $l in
+    "") ;;
+    *rateLimited*) echo "Let's Encrypt a déjà délivré trop de certificats pour ce nom cette semaine ; réessayez dans quelques jours ou utilisez un autre nom" ;;
+    *acme:error:caa* | *CAA*) echo "un enregistrement CAA interdit Let's Encrypt" ;;
+    *acme:error:dns* | *acme:error:unauthorized* | *acme:error:connection* | *NXDOMAIN*) echo "le nom ne mène pas encore à ce serveur" ;;
+    *) echo "Let's Encrypt refuse pour l'instant (voir docker compose logs stalmail-web)" ;;
+  esac
+}
+
+# Le webmail présente-t-il un certificat valide pour son nom ? Sinon : avertissement, avec la cause lue dans Caddy.
+web_cert_check() {
+  local cause
+  [[ ${TLS_MODE:-auto} != internal ]] || return 0
+  curl -fsS --max-time 10 -o /dev/null --resolve "$MAIL_HOSTNAME:${WEBMAIL_PORT:-443}:127.0.0.1" \
+    "https://$MAIL_HOSTNAME:${WEBMAIL_PORT:-443}/" 2>/dev/null && return 0
+  cause=$(compose logs --no-color --no-log-prefix --tail 500 stalmail-web 2>/dev/null | tls_cause)
+  warn "le certificat HTTPS de $MAIL_HOSTNAME n'est pas (encore) valide${cause:+ : $cause}"
+  return 1
+}
+
 cmd_status() {
   local old
   load_env
@@ -837,6 +861,7 @@ cmd_status() {
   info ""
   df -h . | awk 'NR == 2 { print "Espace disque libre : " $4 " (" $5 " utilisé)" }'
   cert_expiry "du webmail" "$WEBMAIL_PORT"
+  web_cert_check || true
   cert_expiry "de Stalwart (admin, IMAP, SMTP)" "$ADMIN_PORT"
   API_AUTH=${STALWART_ADMIN:-}
   info ""
@@ -2002,11 +2027,14 @@ cmd_install() {
   check_ports_disk
   info "Construction et démarrage des conteneurs…"
   compose up -d --build --wait >/dev/null
+  # Juste après le démarrage (lecture DNS seulement) : seule recréation possible de stalmail-web pendant l'installation.
+  services_sync
+  # Assistant web : stalmail-web ne sera plus recréé, la page peut basculer sur le nom (setup/server.py, ready.svg).
+  [[ ${STALMAIL_WIZARD:-0} != 1 ]] || echo "::stalmail-web-stable"
   wait_http "$API_URL/.well-known/jmap" || die "Stalwart ne répond pas sur $API_URL"
   bootstrap_stalwart
   load_env
   provision
-  services_sync
   cron_cleanup
   print_dns
   if [[ $MAIL_HOSTNAME != localhost ]]; then deliverability; fi
@@ -2308,6 +2336,8 @@ setup_web_name() {
   fi
   port=$(env_get WEBMAIL_PORT)
   url=$(webmail_origin "$(env_get MAIL_HOSTNAME)" "${port:-443}")/setup/
+  # Certificat du nom absent (limite de Let's Encrypt, CAA, DNS) : la page ne s'ouvrirait pas, dire pourquoi.
+  MAIL_HOSTNAME=$(env_get MAIL_HOSTNAME) WEBMAIL_PORT=${port:-443} TLS_MODE=$(env_get TLS_MODE) web_cert_check || true
 }
 
 cmd_setup_web() {

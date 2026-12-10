@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, call } from '../api';
-import { SWITCH_COUNTDOWN, SWITCH_SLOW_MS, pollGaveUp, resumeUrl, switchStatus } from '../steps';
-import { Alert, Frame, Waiting, useAction, type ScreenProps, type State } from '../ui';
+import { SWITCH_COUNTDOWN, SWITCH_SLOW_MS, nextProbe, pollGaveUp, resumeUrl, switchView } from '../steps';
+import { Alert, Frame, Waiting, useCountdown, useAction, type ScreenProps, type State } from '../ui';
 
 // Sonde par image : connect-src 'self' interdit fetch ; img-src https: permet de savoir si le nom répond déjà.
-const probe = (host: string) =>
+// probe.svg : le nom répond en HTTPS (certificat valide) ; ready.svg : stalmail-web ne sera plus recréé.
+const probe = (host: string, file: string) =>
   new Promise<boolean>((ok) => {
     const img = new Image();
     img.onload = () => ok(true);
     img.onerror = () => ok(false);
-    img.src = `https://${host}/setup/probe.svg?${Date.now()}`;
+    img.src = `https://${host}/setup/${file}?${Date.now()}`;
   });
 
 export function Install({ state, refresh, onError }: ScreenProps) {
@@ -43,15 +44,20 @@ export function Install({ state, refresh, onError }: ScreenProps) {
     return () => clearInterval(t);
   }, [switching]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Bascule : sonde toutes les 3 s ; dès que le nouveau nom répond, compte à rebours puis redirection.
+  // Bascule : sondes toutes les 3 s ; redirection après deux signaux « prêt » espacés, puis compte à rebours.
+  const [tls, setTls] = useState(false);
   const [ready, setReady] = useState(false);
-  const [left, setLeft] = useState(SWITCH_COUNTDOWN);
   const [slow, setSlow] = useState(false);
+  const lastOk = useRef<number | null>(null);
   const target = resumeUrl(host);
   useEffect(() => {
     if (!switching || ready) return;
     const t = setInterval(async () => {
-      if (await probe(host)) setReady(true);
+      const [okTls, okReady] = await Promise.all([probe(host, 'probe.svg'), probe(host, 'ready.svg')]);
+      if (okTls || okReady) setTls(true);
+      const n = nextProbe(lastOk.current, okReady, Date.now());
+      lastOk.current = n.lastOk;
+      if (n.ready) setReady(true);
     }, 3000);
     const s = setTimeout(() => setSlow(true), SWITCH_SLOW_MS);
     return () => {
@@ -59,12 +65,8 @@ export function Install({ state, refresh, onError }: ScreenProps) {
       clearTimeout(s);
     };
   }, [switching, ready, host]);
-  useEffect(() => {
-    if (!ready) return;
-    if (left <= 0) return location.assign(target);
-    const t = setTimeout(() => setLeft(left - 1), 1000);
-    return () => clearTimeout(t);
-  }, [ready, left, target]);
+  const left = useCountdown(ready, SWITCH_COUNTDOWN, () => location.assign(target));
+  const view = switchView({ tls, ready, slow, left, host });
 
   useEffect(() => {
     const el = logEnd.current;
@@ -88,13 +90,13 @@ export function Install({ state, refresh, onError }: ScreenProps) {
           </>
         }
       >
-        <Waiting>{switchStatus(ready, Math.max(left, 1))}</Waiting>
+        <Waiting>{view.status}</Waiting>
         {ready && (
           <p>
             <a href={target}>Y aller maintenant</a>
           </p>
         )}
-        {slow && !ready && <p className="muted">Toujours rien ? Si rien ne change d’ici 5 minutes, relancez la ligne dans le terminal.</p>}
+        {view.hint && <p className="muted">{view.hint}</p>}
       </Frame>
     );
   }

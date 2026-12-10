@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { ApiError, call } from '../api';
 import { ptrOk } from '../steps';
-import { Alert, Frame, Waiting, useAction, type ScreenProps } from '../ui';
+import { Alert, Frame, Waiting, useAction, useCountdown, type ScreenProps } from '../ui';
 
 interface Summary {
   webmail: string;
+  /** Administration de Stalwart (https://<nom>:<ADMIN_PORT>/admin). */
+  admin?: string;
   email: string;
   checks: { port25?: string; ptr?: string };
   dnsMissing: { name: string; type: string }[];
@@ -29,9 +31,28 @@ export function Done({ state, onError }: ScreenProps) {
       setClosed(true);
     });
 
-  if (closed) {
+  // L'API s'arrête après /finish : l'adresse du webmail vient du résumé lu avant.
+  const left = useCountdown(closed && !!s, 3, () => s && location.assign(s.webmail));
+  if (closed && s) {
     return (
-      <Frame step="done" title="C’est terminé" intro="L’assistant est fermé. Vous pouvez fermer cet onglet et le terminal." />
+      <Frame
+        step="done"
+        title="C’est terminé"
+        actions={
+          <>
+            {s.admin && (
+              <a className="btn-ghost" href={s.admin}>
+                Administration du serveur
+              </a>
+            )}
+            <a className="btn-primary" href={s.webmail}>
+              Ouvrir ma messagerie
+            </a>
+          </>
+        }
+      >
+        <Waiting>Redirection vers votre messagerie dans {left}…</Waiting>
+      </Frame>
     );
   }
   return (

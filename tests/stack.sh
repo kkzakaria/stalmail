@@ -128,6 +128,14 @@ t "assistant : /setup/ sert la page" bash -c 'curl -sk https://localhost:8444/se
 t "assistant : /setup/ avec la CSP du webmail, no-store et COOP" \
   bash -c 'grep -qi "^content-security-policy: default-src .self.; script-src .self.;" <<<"$1" && grep -qi "^cache-control: no-store" <<<"$1" && grep -qi "^cross-origin-opener-policy: same-origin" <<<"$1"' _ "$(hdr https://localhost:8444/setup/)"
 t "assistant : le webmail reste servi" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/)" = 200
+# Signal de bascule : absent → 404 ; écrit par l'assistant dans le dossier du socket → image servie, sans cache.
+t "assistant : /setup/ready.svg en 404 tant que l'assistant ne l'a pas écrit" test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8444/setup/ready.svg)" = 404
+printf '<svg xmlns="http://www.w3.org/2000/svg"/>\n' >"$SETUPD/run/ready.svg"
+chmod 644 "$SETUPD/run/ready.svg"
+t "assistant : /setup/ready.svg servi une fois écrit, en image et no-store" \
+  bash -c 'grep -q "^HTTP/[0-9.]* 200" <<<"$1" && grep -qi "^content-type: image/svg+xml" <<<"$1" && grep -qi "^cache-control: no-store" <<<"$1"' _ "$(hdr https://localhost:8444/setup/ready.svg)"
+t "assistant : seul ready.svg vient du dossier du socket (le reste : la page)" bash -c 'curl -sk https://localhost:8444/setup/setup.sock | grep -q "assistant factice"'
+t "pas de HTTP/3 annoncé (UDP non publié)" bash -c '! grep -qi "^alt-svc:" <<<"$1"' _ "$(hdr https://localhost:8444/)"
 
 # Client lent (relecture de sécurité de la tâche 4) : Caddy lit toute la requête avant d'ouvrir le socket, si bien que
 # le serveur de l'assistant reçoit tout d'un coup ou rien, et qu'un client lent n'y occupe aucune connexion.
@@ -182,6 +190,7 @@ docker run -d --name "$SC" -p 127.0.0.1:18443:443 -p 127.0.0.1:18082:80 --restar
 for _ in $(seq 30); do curl -sk -o /dev/null https://localhost:18443/setup/ && break; sleep 0.5; done
 t "Caddy temporaire : /setup/ sert la page, CSP, no-store, sans Server ni HSTS" \
   bash -c 'grep -q "^HTTP/[0-9.]* 200" <<<"$1" && grep -qi "^content-security-policy: default-src .self.; script-src .self.;" <<<"$1" && grep -qi "^cache-control: no-store" <<<"$1" && ! grep -qi "^server:" <<<"$1" && ! grep -qi "^strict-transport-security:" <<<"$1"' _ "$(hdr https://localhost:18443/setup/)"
+t "Caddy temporaire : pas de HTTP/3 annoncé (UDP non publié)" bash -c '! grep -qi "^alt-svc:" <<<"$1"' _ "$(hdr https://localhost:18443/setup/)"
 t "Caddy temporaire : API relayée vers le socket (montage :ro)" test "$(curl -sk https://localhost:18443/setup/api/state)" = '{"ping":1}'
 t "Caddy temporaire : X-Forwarded-For du client écrasé" xff_ok "$(xff https://localhost:18443)"
 t "Caddy temporaire : corps envoyé lentement reçu d'un coup" bash -c 'jq -e ".len == 208 and .ms < 500" <<<"$1" >/dev/null' _ "$(trickle 18443)"

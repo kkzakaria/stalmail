@@ -35,6 +35,10 @@ SWITCH_WAIT = 10         # délai max pour que la page voie `switching` avant la
 DISK_MIN_KB = 2 * 1024 * 1024
 SETUP_CADDY = "stalmail-setup-caddy"
 SETUP_VOLUME = "stalmail-setup-caddy-data"
+# Ligne d'install.sh (jamais journalisée) : stalmail-web ne sera plus recréé. La page de l'IP, qui ne voit plus l'API
+# après la bascule, l'apprend par une image publique servie par stalmail-web (Caddyfile : /setup/ready.svg).
+STABLE_MARK = "::stalmail-web-stable"
+READY_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>\n'
 # Valeurs de .env relues à chaque ligne de journal pour les masquer.
 ENV_SECRETS = ("STALWART_ADMIN", "STALWART_RECOVERY_ADMIN", "ADMIN_EMAIL_PASSWORD", "RELAY_PASS")
 # Réponse de l'assistant -> variable d'install.sh (toujours par l'environnement, jamais en argument).
@@ -118,6 +122,7 @@ class App:
         os.makedirs(self.setup, 0o700, exist_ok=True)
         self.state_path = os.path.join(self.setup, "state.json")
         self.active = os.path.join(self.setup, "active")
+        self.ready = os.path.join(self.setup, "run", "ready.svg")
         self.install_sh = os.path.join(self.root, "install.sh")
         self.ip, self.site, self.gate, self.clock, self.sleep = public_ip, site, gate, clock, sleep
         self.state_lock = threading.RLock()    # toute lecture-modification de l'état
@@ -209,12 +214,27 @@ class App:
             self.proc, last = p, None
             with p.stdout:
                 for line in p.stdout:
+                    if line.rstrip("\n") == STABLE_MARK:
+                        self._mark_ready()
+                        continue
                     line = self._log(line.rstrip("\n"))
                     if line and line.startswith("Erreur : "):
                         last = line
             rc = p.wait()
             self.proc = None
             return rc, last
+
+    def _mark_ready(self):
+        """Signal de bascule : un fichier, aucune donnée (le dossier du socket est déjà monté dans stalmail-web)."""
+        try:
+            os.makedirs(os.path.dirname(self.ready), 0o700, exist_ok=True)
+            tmp = f"{self.ready}.{os.getpid()}.tmp"
+            with open(tmp, "w") as f:
+                f.write(READY_SVG)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, self.ready)
+        except OSError as e:
+            print(f"Attention : signal de bascule : {type(e).__name__}", file=sys.stderr)
 
     def _wizard_json(self, sub, env):
         try:
@@ -296,6 +316,7 @@ class App:
         if not self._docker("rm", "-f", SETUP_CADDY):
             return self._fail(f"impossible d'arrêter le Caddy temporaire ({SETUP_CADDY}) : réessayez")
         rc, err = self._stream(["install"], self._env(STALMAIL_ASSUME_YES="1"))
+        self._mark_ready()  # fin, réussie ou non : rien ne bougera plus, la page doit pouvoir venir lire l'erreur
         if rc:
             return self._fail_from(err, rc)
         with self.state_lock:
@@ -315,6 +336,10 @@ class App:
 
     def _switch(self) -> bool:
         """Bascule de l'IP vers le nom : la page doit avoir vu `switching` avant que son Caddy disparaisse."""
+        try:  # signal d'un essai précédent : la page ne doit partir que sur celui de cette installation
+            os.unlink(self.ready)
+        except FileNotFoundError:
+            pass
         with self.state_lock:
             self.switch_seen.clear()
             self.state.switching = True
@@ -542,6 +567,7 @@ class App:
         port = env.get("WEBMAIL_PORT", "443")
         return 200, {
             "webmail": f"https://{host}{'' if port in ('', '443') else ':' + port}/",
+            "admin": f"https://{host}:{env.get('ADMIN_PORT') or '8443'}/admin",
             "email": env.get("ADMIN_EMAIL") or a.get("email", ""),
             "checks": {k: chk.get(k) for k in ("port25", "a", "ptr")},
             "dnsMissing": [r for r in self._dns().get("records", []) if isinstance(r, dict) and not r.get("ok")],

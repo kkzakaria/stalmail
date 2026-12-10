@@ -52,7 +52,7 @@ export const setupMock = (): Plugin => ({
       if (route === 'POST /domain' && mock === 'domain409') return send(409, { error: 'nom introuvable', ip: '203.0.113.7' });
       if (route === 'POST /checks') return send(200, { port25: 'closed', ptr: '', a: '203.0.113.7', diskOk: true });
       if (route === 'GET /dns' || route === 'POST /dns/refresh') return send(200, { records: RECORDS, readable: true });
-      if (route === 'GET /summary') return send(200, { webmail: `https://${H}`, email: `marie@${D}`, checks: { port25: 'ok', ptr: H }, dnsMissing: [] });
+      if (route === 'GET /summary') return send(200, { webmail: `https://${H}/`, admin: `https://${H}:8443/admin`, email: `marie@${D}`, checks: { port25: 'ok', ptr: H }, dnsMissing: [] });
       send(200, {});
     });
   },

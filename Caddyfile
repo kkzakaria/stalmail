@@ -2,6 +2,11 @@
 {
 	email {$ACME_EMAIL}
 	acme_ca {$ACME_DIRECTORY}
+	# Pas de HTTP/3 : seul le port TCP est publié (docker-compose.yml). Annoncé (Alt-Svc) sans UDP joignable,
+	# il ferait tenter QUIC au navigateur pour rien, voire attendre si un pare-feu jette l'UDP sans répondre.
+	servers {
+		protocols h1 h2
+	}
 }
 
 (tls-auto) {
@@ -49,6 +54,14 @@
 		reverse_proxy unix//run/stalmail-setup/setup.sock {
 			request_buffers 32KiB
 		}
+	}
+	# Signal de bascule (setup/server.py l'écrit quand stalmail-web ne sera plus recréé) : une image publique,
+	# sondée par la page de l'IP, qui ne voit plus l'API. Absente : 404.
+	handle /setup/ready.svg {
+		root * /run/stalmail-setup
+		rewrite * /ready.svg
+		header Cache-Control "no-store"
+		file_server
 	}
 	handle /setup/* {
 		root * /srv-setup

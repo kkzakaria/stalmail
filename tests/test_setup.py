@@ -625,6 +625,28 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn("STALMAIL_SETUP_CODE", env)
         self.assertNotIn("ABCDE", env)
 
+    def test_install_stable_mark_writes_ready_not_logged(self):
+        self.start()
+        ready = self.p(".setup", "run", "ready.svg")
+        with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": f"avant\n{server.STABLE_MARK}\naprès"}):
+            self.to_dns()
+        self.assertTrue(os.path.exists(ready))
+        with open(ready) as f:
+            self.assertTrue(f.read().startswith("<svg"))
+        self.assertEqual(stat.S_IMODE(os.stat(ready).st_mode), 0o644)
+        log = self.req("GET", "/state")[1]["log"]
+        self.assertIn("avant", log)
+        self.assertNotIn(server.STABLE_MARK, "\n".join(log))
+
+    def test_install_failure_still_signals_ready(self):
+        self.start()
+        with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": "Erreur : Stalwart ne répond pas", "FAKE_INSTALL_RC": "1"}):
+            self.to_checks()
+            self.req("POST", "/checks")
+            self.req("POST", "/install")
+            self.wait_install()
+        self.assertTrue(os.path.exists(self.p(".setup", "run", "ready.svg")))
+
     def test_install_password_refused_returns_to_account(self):
         self.start()
         with mock.patch.dict(os.environ, {"FAKE_INSTALL_OUT": "Erreur : mot de passe refusé par le serveur (faible). "
@@ -704,6 +726,7 @@ class ServerTest(unittest.TestCase):
         st, b, _ = self.req("GET", "/summary")
         self.assertEqual(st, 200)
         self.assertEqual((b["webmail"], b["email"]), ("https://mail.a.fr/", "moi@a.fr"))
+        self.assertEqual(b["admin"], "https://mail.a.fr:8443/admin")
         self.assertNotIn("password", b)  # choisi par la personne : jamais renvoyé
         self.assertEqual(b["checks"]["port25"], "ok")
         self.assertEqual(b["dnsMissing"], [])

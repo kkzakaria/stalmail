@@ -166,14 +166,26 @@ describe('zoneFile : octets, contrôles, MX', () => {
   });
 });
 
-import { RESUME_HASH, resumeUrl, switchStatus } from './steps';
+import { RESUME_HASH, nextProbe, resumeUrl, switchView } from './steps';
 describe('bascule', () => {
   it('resumeUrl porte le fragment', () => {
     expect(resumeUrl('mail.x.fr')).toBe('https://mail.x.fr/setup/#suite');
     expect(RESUME_HASH).toBe('#suite');
   });
-  it('switchStatus', () => {
-    expect(switchStatus(false, 3)).toBe('Préparation de la nouvelle adresse…');
-    expect(switchStatus(true, 2)).toBe('Nouvelle adresse prête. Redirection dans 2…');
+  it('nextProbe : deux réussites espacées de 3 s au moins, un échec remet à zéro', () => {
+    let s = nextProbe(null, true, 1000);
+    expect(s).toEqual({ lastOk: 1000, ready: false });
+    expect(nextProbe(s.lastOk, true, 3999).ready).toBe(false);
+    expect(nextProbe(s.lastOk, false, 4000)).toEqual({ lastOk: null, ready: false });
+    s = nextProbe(s.lastOk, true, 4000);
+    expect(s.ready).toBe(true);
+  });
+  it('switchView', () => {
+    const base = { tls: false, ready: false, slow: false, left: 3, host: 'mail.x.fr' };
+    expect(switchView(base)).toEqual({ status: 'Préparation de la nouvelle adresse…', hint: '' });
+    expect(switchView({ ...base, slow: true }).hint).toMatch(/^Le certificat de sécurité de mail\.x\.fr n’est pas encore prêt/);
+    expect(switchView({ ...base, tls: true }).status).toMatch(/presque prête/);
+    expect(switchView({ ...base, tls: true, slow: true }).hint).toMatch(/^Toujours rien \?/);
+    expect(switchView({ ...base, tls: true, ready: true, slow: true, left: 2 })).toEqual({ status: 'Nouvelle adresse prête. Redirection dans 2…', hint: '' });
   });
 });
