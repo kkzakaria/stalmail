@@ -1,7 +1,9 @@
 /* Jetons recopiés de mail.css (thèmes clair et sombre, rayons, ombres, polices) : l'assistant ne charge pas le webmail.
-   Le webmail suit le système par défaut ; ici, uniquement prefers-color-scheme.
+   Thème posé par applyTheme (app/theme.ts, même clé que le webmail) sur <html data-theme> ; sans lui (avant le script),
+   prefers-color-scheme. Un [data-theme] sur un élément (aperçus du sélecteur) y applique aussi ses jetons.
    Écarts voulus : --muted plus foncé (clair) / plus clair (sombre) pour un contraste AA sur du petit texte. */
-:root {
+:root,
+[data-theme='light'] {
   --accent: #2a6fdb;
   --accent-ink: #fff;
   --accent-soft: color-mix(in oklab, var(--accent) 12%, transparent);
@@ -31,8 +33,32 @@
   --ko-base: #d6493b;
   color-scheme: light;
 }
+[data-theme='dark'] {
+  --bg: #0e0f12;
+  --surface: #17191d;
+  --surface-2: #14161a;
+  --surface-3: #1e2025;
+  --ink: #e9eaec;
+  --ink-2: #b6b8bd;
+  --muted: #9a9ca3;
+  --line: #25272d;
+  --line-2: #202227;
+  --faint: #5b5e66;
+  --hover: #1d2025;
+  --accent-soft: color-mix(in oklab, var(--accent) 22%, transparent);
+  --accent-softer: color-mix(in oklab, var(--accent) 13%, transparent);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 8px 30px -8px rgba(0, 0, 0, 0.6);
+  --ok: #5fcf8b;
+  --warn: #e8b04a;
+  --ko: #f08072;
+  color-scheme: dark;
+}
+/* Bleu d'accent trop sombre en texte sur fond sombre : éclairci pour les liens et boutons secondaires. */
+:root[data-theme='dark'] :is(.btn-ghost, .btn-secondary, .btn-copy, a:not(.btn-primary)) { color: #7aa7f0 !important; }
+/* Avant le script (pas encore de data-theme) : le système décide, mêmes valeurs. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
     --bg: #0e0f12;
     --surface: #17191d;
     --surface-2: #14161a;
@@ -53,8 +79,7 @@
     --ko: #f08072;
     color-scheme: dark;
   }
-  /* Bleu d'accent trop sombre en texte sur fond sombre : éclairci pour les liens et boutons secondaires. */
-  .btn-ghost, .btn-secondary, .btn-copy, a:not(.btn-primary) { color: #7aa7f0 !important; }
+  :root:not([data-theme]) :is(.btn-ghost, .btn-secondary, .btn-copy, a:not(.btn-primary)) { color: #7aa7f0 !important; }
 }
 
 * { box-sizing: border-box; }
@@ -246,3 +271,29 @@ code { font-family: var(--mono-font); font-size: 0.92em; word-break: break-all; 
 .card-foot .back { margin-right: auto; color: var(--ink-2) !important; }
 a.btn-primary, a.btn-ghost { display: inline-flex; align-items: center; text-decoration: none; }
 .card-foot > * { white-space: nowrap; }
+
+/* Sélecteur de thème (aperçus de Sidebar.tsx, en petit) à droite de l'avancement. */
+.head-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.head-top .steps { margin-bottom: 0; min-height: 26px; }
+.head-top .steps small { white-space: nowrap; }
+.theme-mini { display: flex; gap: 10px; flex: none; }
+.theme-mini .tp-opt { display: flex; align-items: center; gap: 6px; border: none; background: none; padding: 0; cursor: pointer; font: inherit; border-radius: var(--r-sm); }
+.theme-mini .tp-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.theme-mini .tp-swatch {
+  position: relative; width: 34px; height: 26px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line);
+  display: grid; place-items: center; overflow: hidden; transition: border-color 0.12s, box-shadow 0.12s;
+}
+.theme-mini .tp-bar { position: absolute; left: 0; top: 0; right: 0; height: 7px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.theme-mini .tp-dot { position: absolute; left: 4px; top: 2px; width: 3px; height: 3px; border-radius: 50%; background: var(--accent); }
+.theme-mini .tp-ico { color: var(--ink-2); margin-top: 5px; position: relative; }
+.theme-mini .tp-opt:hover .tp-swatch { border-color: var(--muted); }
+.theme-mini .tp-opt.on .tp-swatch { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.theme-mini .tp-opt.on .tp-ico { color: var(--accent); }
+.theme-mini .tp-name { font-size: 12px; font-weight: 600; color: var(--muted); }
+.theme-mini .tp-opt.on .tp-name { color: var(--accent); }
+/* Peu de largeur : aperçus seuls (le nom reste dans l'infobulle et pour les lecteurs d'écran). */
+@media (max-width: 720px) {
+  .head-top .steps span { width: 15px; }
+  .theme-mini { gap: 6px; }
+  .theme-mini .tp-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { applyTheme, getTheme, type Theme } from '../app/theme';
+import { Icon } from '../ui/icons';
 import { ApiError } from './api';
 import { STEPS, progress, type DnsField, type Step } from './steps';
 
@@ -34,16 +36,21 @@ export function Frame(props: { step?: Step; title: string; intro?: ReactNode; ac
   return (
     <main className="card" aria-labelledby="setup-title">
       <header className="card-head">
-        {step && (
-          <div className="steps" role="progressbar" aria-label="Avancement de l’installation" aria-valuenow={progress(step)} aria-valuemin={0} aria-valuemax={100} aria-valuetext={`Étape ${n + 1} sur ${STEPS.length}`}>
-            {STEPS.map((s, i) => (
-              <span key={s} className={i <= n ? 'on' : ''} />
-            ))}
-            <small aria-hidden="true">
-              Étape {n + 1} sur {STEPS.length}
-            </small>
-          </div>
-        )}
+        <div className="head-top">
+          {step ? (
+            <div className="steps" role="progressbar" aria-label="Avancement de l’installation" aria-valuenow={progress(step)} aria-valuemin={0} aria-valuemax={100} aria-valuetext={`Étape ${n + 1} sur ${STEPS.length}`}>
+              {STEPS.map((s, i) => (
+                <span key={s} className={i <= n ? 'on' : ''} />
+              ))}
+              <small aria-hidden="true">
+                Étape {n + 1} sur {STEPS.length}
+              </small>
+            </div>
+          ) : (
+            <span />
+          )}
+          <ThemePicker />
+        </div>
         <h1 ref={h} id="setup-title" tabIndex={-1}>
           {title}
         </h1>
@@ -80,6 +87,26 @@ export function useCountdown(on: boolean, from: number, done: () => void): numbe
 }
 
 // Attente : anneau qui tourne (fixe si mouvements réduits) et une ligne d'état.
+// Sélecteur de thème du webmail (Sidebar.tsx : mêmes options, libellés, aperçus), en petit dans l'en-tête.
+// Même clé localStorage : le choix suit dans le webmail servi sur le même nom.
+function ThemePicker() {
+  const [theme, setTheme] = useState<Theme>(getTheme);
+  return (
+    <div className="theme-mini" role="group" aria-label="Thème">
+      {(['light', 'dark'] as const).map((o) => (
+        <button key={o} type="button" className={'tp-opt' + (theme === o ? ' on' : '')} aria-pressed={theme === o} title={o === 'light' ? 'Clair' : 'Sombre'} onClick={() => (applyTheme(o, true), setTheme(o))}>
+          <span className="tp-swatch" data-theme={o}>
+            <span className="tp-bar" />
+            <span className="tp-dot" />
+            <Icon name={o === 'light' ? 'sun' : 'moon'} size={13} className="tp-ico" />
+          </span>
+          <span className="tp-name">{o === 'light' ? 'Clair' : 'Sombre'}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Waiting({ children }: { children: ReactNode }) {
   return (
     <p className="wait" role="status">
