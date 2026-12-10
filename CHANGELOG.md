@@ -5,7 +5,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
-## [1.4.0]
+## [1.4.0] - 2026-12-10
 
 ### Ajouté
 - Installation en une ligne (`curl … | sudo bash`) sur un serveur Ubuntu 22.04, 24.04, 26.04 ou Debian 12, 13 vierge : Docker installé, dernière version signée vérifiée, puis assistant d'installation dans le navigateur, sur l'IP du serveur (certificat Let's Encrypt pour l'IP) et protégé par un code affiché dans le terminal. Domaine, premier compte, vérifications (port 25, reverse DNS, espace disque), relais SMTP, installation, enregistrements DNS vérifiés en direct, récapitulatif ; l'assistant s'arrête ensuite et `/setup/` disparaît.
