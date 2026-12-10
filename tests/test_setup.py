@@ -928,7 +928,11 @@ class ServerTest(unittest.TestCase):
                     time.sleep(0.1)
             except OSError:
                 pass
-            self.assertEqual(s.recv(100), b"")  # coupé par le serveur, pas par le délai du test
+            try:
+                got = s.recv(100)
+            except ConnectionResetError:  # octets non lus côté serveur à la fermeture : RST au lieu de FIN
+                got = b""
+            self.assertEqual(got, b"")  # coupé par le serveur, pas par le délai du test (timeout ≠ reset)
             self.assertLess(time.monotonic() - t0, 2)
             s.close()
 

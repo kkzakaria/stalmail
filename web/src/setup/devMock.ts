@@ -3,7 +3,7 @@
 // Branchée seulement par le serveur de dev (apply: 'serve') : rien de ceci n'entre dans dist-setup.
 import type { Plugin } from 'vite';
 
-const D = 'locagesst.com';
+const D = 'example.com';
 const H = `mail.${D}`;
 const RSA = 'v=DKIM1; k=rsa; h=sha256; p=' + 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA'.padEnd(392, 'q3Xz7Lw9');
 const RECORDS = [
