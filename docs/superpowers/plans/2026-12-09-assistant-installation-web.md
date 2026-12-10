@@ -329,7 +329,7 @@ Déroulé de `main` : root exigé (sinon message avec la même ligne précédée
 
 ### Task 9 : essai réel sur le serveur jetable (contrôleur, avec l'utilisateur)
 
-Pas de code. Sur `root@5.222.56.190` (Hetzner, Ubuntu 26.04), après accord de l'utilisateur et avec un sous-domaine de test qu'il fournit :
+Pas de code. Sur `root@203.0.113.10` (Hetzner, Ubuntu 26.04), après accord de l'utilisateur et avec un sous-domaine de test qu'il fournit :
 - [ ] Réinstaller le système du serveur (console Hetzner, par l'utilisateur) pour repartir d'un serveur vierge.
 - [ ] Copier la branche sur le serveur (le dépôt est encore privé) et lancer `bash setup.sh` avec `STALMAIL_SETUP_REPO` pointant vers cette copie (la signature de l'étiquette de test se fait avec une clé jetable ajoutée à `SIGNERS` dans la copie seulement).
 - [ ] Parcourir les 7 écrans dans un vrai navigateur : aucune alerte de certificat sur l'IP, bascule vers le nom, envoi et réception d'un message.

@@ -59,16 +59,16 @@ describe('compte', () => {
 
 import { abbrev, dnsRows, relName, splitMx, type DnsRecord } from './steps';
 describe('dns', () => {
-  const D = 'locagesst.com';
+  const D = 'example.com';
   it('relName', () => {
-    expect(relName('locagesst.com.', D)).toBe('@');
-    expect(relName('mail.locagesst.com', D)).toBe('mail');
-    expect(relName('v1._domainkey.LocageSST.com.', D)).toBe('v1._domainkey');
+    expect(relName('example.com.', D)).toBe('@');
+    expect(relName('mail.example.com', D)).toBe('mail');
+    expect(relName('v1._domainkey.Example.com.', D)).toBe('v1._domainkey');
     expect(relName('mail.autre.fr.', D)).toBe('mail.autre.fr');
-    expect(relName('xlocagesst.com', D)).toBe('xlocagesst.com');
+    expect(relName('xexample.com', D)).toBe('xexample.com');
   });
   it('splitMx', () => {
-    expect(splitMx('10 mail.locagesst.com.')).toEqual({ priority: '10', server: 'mail.locagesst.com' });
+    expect(splitMx('10 mail.example.com.')).toEqual({ priority: '10', server: 'mail.example.com' });
     expect(splitMx('mail.x.fr')).toEqual({ priority: '', server: 'mail.x.fr' });
   });
   it('abbrev', () => {
@@ -80,16 +80,16 @@ describe('dns', () => {
   it('dnsRows : classement, ordre, libellés, valeur entière copiée', () => {
     const rsa = 'v=DKIM1; k=rsa; h=sha256; p=' + 'M'.repeat(300);
     const recs: DnsRecord[] = [
-      { name: 'locagesst.com', type: 'MX', value: '10 mail.locagesst.com.', ok: false },
-      { name: 'autoconfig.locagesst.com', type: 'CNAME', value: 'mail.locagesst.com.', ok: false },
-      { name: 'mail.locagesst.com', type: 'TXT', value: 'v=spf1 a -all', ok: false },
-      { name: 'v1-ed25519._domainkey.locagesst.com', type: 'TXT', value: 'v=DKIM1; k=ed25519; p=abc', ok: false },
-      { name: 'v1-rsa._domainkey.locagesst.com', type: 'TXT', value: rsa, ok: false },
-      { name: '_dmarc.locagesst.com', type: 'TXT', value: 'v=DMARC1; p=reject', ok: false },
-      { name: '_smtp._tls.locagesst.com', type: 'TXT', value: 'v=TLSRPTv1; rua=mailto:a@b', ok: false },
-      { name: 'locagesst.com', type: 'TXT', value: 'v=spf1 mx -all', ok: false },
-      { name: 'x.locagesst.com', type: 'SRV', value: '0 1 993 mail', ok: false },
-      { name: 'mail.locagesst.com', type: 'A', value: '203.0.113.7', ok: true },
+      { name: 'example.com', type: 'MX', value: '10 mail.example.com.', ok: false },
+      { name: 'autoconfig.example.com', type: 'CNAME', value: 'mail.example.com.', ok: false },
+      { name: 'mail.example.com', type: 'TXT', value: 'v=spf1 a -all', ok: false },
+      { name: 'v1-ed25519._domainkey.example.com', type: 'TXT', value: 'v=DKIM1; k=ed25519; p=abc', ok: false },
+      { name: 'v1-rsa._domainkey.example.com', type: 'TXT', value: rsa, ok: false },
+      { name: '_dmarc.example.com', type: 'TXT', value: 'v=DMARC1; p=reject', ok: false },
+      { name: '_smtp._tls.example.com', type: 'TXT', value: 'v=TLSRPTv1; rua=mailto:a@b', ok: false },
+      { name: 'example.com', type: 'TXT', value: 'v=spf1 mx -all', ok: false },
+      { name: 'x.example.com', type: 'SRV', value: '0 1 993 mail', ok: false },
+      { name: 'mail.example.com', type: 'A', value: '203.0.113.7', ok: true },
     ];
     const rows = dnsRows(recs, D);
     expect(rows.map((r) => r.label)).toEqual([
@@ -105,33 +105,33 @@ describe('dns', () => {
       'Autre enregistrement (SRV)',
     ]);
     expect(rows.filter((r) => r.essential)).toHaveLength(7);
-    expect(rows[0].fields.map((f) => [f.label, f.value])).toEqual([['Type', 'MX'], ['Nom', '@'], ['Serveur', 'mail.locagesst.com'], ['Priorité', '10']]);
+    expect(rows[0].fields.map((f) => [f.label, f.value])).toEqual([['Type', 'MX'], ['Nom', '@'], ['Serveur', 'mail.example.com'], ['Priorité', '10']]);
     const k = rows[3].fields[2];
     expect(k.value).toBe(rsa);
     expect(k.shown).not.toBe(rsa);
-    expect(rows[7].fields[2].value).toBe('mail.locagesst.com');
+    expect(rows[7].fields[2].value).toBe('mail.example.com');
   });
 });
 
 import { zoneFile } from './steps';
 describe('zoneFile', () => {
   const rsa = 'v=DKIM1; k=rsa; p=' + 'M'.repeat(400);
-  const z = zoneFile('locagesst.com', [
-    { name: 'mail.locagesst.com', type: 'A', value: '203.0.113.7', ok: true },
-    { name: 'locagesst.com', type: 'MX', value: '10 mail.locagesst.com.', ok: false },
-    { name: 'autoconfig.locagesst.com', type: 'CNAME', value: 'mail.locagesst.com', ok: false },
-    { name: 'v1-rsa._domainkey.locagesst.com', type: 'TXT', value: rsa, ok: false },
-    { name: '_x.locagesst.com', type: 'TXT', value: 'a"b\\c', ok: false },
+  const z = zoneFile('example.com', [
+    { name: 'mail.example.com', type: 'A', value: '203.0.113.7', ok: true },
+    { name: 'example.com', type: 'MX', value: '10 mail.example.com.', ok: false },
+    { name: 'autoconfig.example.com', type: 'CNAME', value: 'mail.example.com', ok: false },
+    { name: 'v1-rsa._domainkey.example.com', type: 'TXT', value: rsa, ok: false },
+    { name: '_x.example.com', type: 'TXT', value: 'a"b\\c', ok: false },
   ]);
   const lines = z.trimEnd().split('\n');
   it('en-tête, pas de SOA ni NS', () => {
-    expect(lines.slice(0, 3)).toEqual(['; stalmail — enregistrements pour locagesst.com', '$ORIGIN locagesst.com.', '$TTL 3600']);
+    expect(lines.slice(0, 3)).toEqual(['; stalmail — enregistrements pour example.com', '$ORIGIN example.com.', '$TTL 3600']);
     expect(z).not.toMatch(/\bIN (SOA|NS)\b/);
   });
   it('noms et cibles complets avec point final, cf-proxied', () => {
-    expect(lines[3]).toBe('mail.locagesst.com. 3600 IN A 203.0.113.7 ; cf-proxied:false');
-    expect(lines[4]).toBe('locagesst.com. 3600 IN MX 10 mail.locagesst.com.');
-    expect(lines[5]).toBe('autoconfig.locagesst.com. 3600 IN CNAME mail.locagesst.com. ; cf-proxied:false');
+    expect(lines[3]).toBe('mail.example.com. 3600 IN A 203.0.113.7 ; cf-proxied:false');
+    expect(lines[4]).toBe('example.com. 3600 IN MX 10 mail.example.com.');
+    expect(lines[5]).toBe('autoconfig.example.com. 3600 IN CNAME mail.example.com. ; cf-proxied:false');
   });
   it('TXT coupé en chaînes de 255 au plus, guillemets et barres échappés', () => {
     const chunks = lines[6].split(' IN TXT ')[1].match(/"[^"]*"/g)!;
@@ -139,7 +139,7 @@ describe('zoneFile', () => {
     expect(chunks.every((c) => c.length - 2 <= 255)).toBe(true);
     expect(chunks.map((c) => c.slice(1, -1)).join('')).toBe(rsa);
     expect(lines[6]).not.toMatch(/cf-proxied/);
-    expect(lines[7]).toBe('_x.locagesst.com. 3600 IN TXT "a\\"b\\\\c"');
+    expect(lines[7]).toBe('_x.example.com. 3600 IN TXT "a\\"b\\\\c"');
   });
 });
 

@@ -46,7 +46,7 @@ Réussite : sur un serveur Ubuntu ou Debian vierge (essai de référence : Hetzn
 - **B. Assistant autonome dans son propre conteneur.** Liberté d'interface, mais deux installations à maintenir, et la sûreté (garde-fous, sauvegarde, retour arrière) vit dans `install.sh`. Écartée.
 - **C. Page fixe, `install.sh` répondant au navigateur.** Pas de programme en plus, mais un script bash exposé au réseau est fragile, difficile à sécuriser et à faire progresser en direct. Écartée.
 
-## 5. Faits vérifiés (essai du 2026-12-09, serveur jetable 5.222.56.190)
+## 5. Faits vérifiés (essai du 2026-12-09, serveur jetable 203.0.113.10)
 
 - Ubuntu 26.04 vierge : `curl`, `openssl`, `git` présents ; `docker`, `jq` absents. Le paquet `docker.io` (29.1) **n'inclut pas** `docker compose` : il faut aussi `docker-compose-v2` (2.40). stalmail exige Compose ≥ 2.17.
 - Caddy 2.11.4 (version de l'image `stalmail-web`) obtient un vrai certificat Let's Encrypt pour l'IP avec :
@@ -122,7 +122,7 @@ Le mécanisme exact (bloc conditionnel du `Caddyfile`, fichier drapeau, etc.) es
 - Python : bibliothèque standard seulement (rien à installer avec `pip`).
 - Textes en français, ton des messages de `install.sh`.
 - Le DNS automatique (`./install.sh dns`) n'est pas dans l'assistant de cette version.
-- Le serveur jetable 5.222.56.190 est gardé pour les essais complets de l'assistant (l'utilisateur ajoute un domaine de test quand il le faut).
+- Le serveur jetable 203.0.113.10 est gardé pour les essais complets de l'assistant (l'utilisateur ajoute un domaine de test quand il le faut).
 
 ## 8. Laissé au constructeur
 
