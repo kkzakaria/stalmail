@@ -95,13 +95,15 @@ Réussite : sur un serveur Ubuntu ou Debian vierge (essai de référence : Hetzn
 4. **Vérifications** : port 25 sortant, reverse DNS, place disque. Seule la place disque insuffisante bloque. Port 25 fermé : deux voies expliquées, demander l'ouverture à l'hébergeur (lien d'aide) ou saisir un relais SMTP ; on peut continuer sans, avec un avertissement clair. Reverse DNS absent : avertissement et explication.
 5. **Installation** : progression en direct (téléchargements, démarrage, configuration), puis passage sur le vrai nom (§ 6.5).
 6. **DNS** : liste des enregistrements à créer (DNS manuel), chacun vérifié en direct (✓ ou à faire), avec copie en un clic. L'écran ne bloque pas : on peut passer à « Terminé » avant que tout soit ✓ (la propagation peut prendre des heures). Tant que l'assistant est ouvert, il active MTA-STS et l'autoconfiguration (comme une relance de `./install.sh`) dès que leurs enregistrements apparaissent ; sinon, la console d'entretien s'en chargera.
-7. **Terminé** : lien du webmail, adresse du compte, « Votre mot de passe : celui que vous avez choisi » (jamais renvoyé ni affiché), état de la délivrabilité (comme `./install.sh status`), et ce qui reste à faire (enregistrements DNS manquants, port 25).
+7. **Terminé** : lien du webmail, adresse du compte, « Votre mot de passe : celui que vous avez choisi » (jamais renvoyé ni affiché), état de la délivrabilité (comme `./install.sh status`), et ce qui reste à faire (enregistrements DNS manquants, port 25). « Fermer l'assistant » l'arrête puis, une fois le service web redémarré sans l'assistant, redirige vers le webmail (lien direct et lien vers l'administration toujours visibles).
+
+Les écrans 3 et 4 ont un bouton « Retour » vers l'écran précédent ; plus de retour à partir de l'écran 5.
 
 ### 6.5 Passage de l'IP au vrai nom
 
 Le Caddy temporaire (ports 80/443) et celui de stalmail ne peuvent pas tourner ensemble. Au début de l'écran 5 :
 - le Caddy temporaire s'arrête et stalmail démarre ; l'enregistrement A ayant été vérifié à l'écran 2, Caddy obtient le certificat du nom ;
-- la page bascule vers `https://<nom du serveur>/…` et le parcours continue sans rien perdre (écrans 5 à 7) ;
+- la page bascule vers `https://<nom du serveur>/…` et le parcours continue sans rien perdre (écrans 5 à 7) : animation d'attente, puis décompte une fois que le service web signale qu'il ne redémarrera plus ; sur la nouvelle adresse, l'écran du code annonce la reprise (« Nouvelle adresse », étape 5 sur 7) ;
 - pendant que l'assistant est actif, le Caddy de stalmail relaie ses pages et son API vers le serveur local ; ce relais disparaît à la fin.
 
 Le mécanisme exact (bloc conditionnel du `Caddyfile`, fichier drapeau, etc.) est laissé au constructeur, avec ces exigences : rien de l'assistant n'est accessible une fois terminé, et une coupure du navigateur pendant la bascule se rattrape en rouvrant la page.
@@ -110,6 +112,7 @@ Le mécanisme exact (bloc conditionnel du `Caddyfile`, fichier drapeau, etc.) es
 
 - Chaque écran vérifie avant de laisser passer, et dit quoi faire en mots simples.
 - Si l'installation échoue, l'assistant affiche l'étape et le message de `install.sh`, puis propose de réessayer. Rien n'est laissé à moitié sans le dire.
+- Si le certificat du nom ne s'obtient pas (limite de Let's Encrypt, CAA, DNS), l'écran de bascule l'explique après 2 minutes, et la ligne relancée ou `./install.sh status` en donne la cause en clair.
 - Si le certificat pour l'IP ne s'obtient pas, la ligne l'affiche dans le terminal et donne la commande de secours (nom d'hôte passé en paramètre).
 
 ## 7. Contraintes
