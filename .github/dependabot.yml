@@ -7,6 +7,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # stalwart-migrate sert au passage 0.16.27 → 1.0.x et doit écrire pour Stalwart 1.0.3 ;
+    # la 1.1.0 écrit pour la 1.2.3 (migrate_tool_ok l'accepterait à tort) : épinglé en 1.0.6.
+    ignore:
+      - dependency-name: "stalwartlabs/stalwart-migrate"
     groups:
       images:
         patterns: ["*"]

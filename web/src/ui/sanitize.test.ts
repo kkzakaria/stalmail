@@ -138,6 +138,23 @@ describe('éditeur (contenu inséré dans la page elle-même)', () => {
     expect(h).toMatch(/font-weight: bold/);
     expect(h).toMatch(/text-align: center/);
   });
+  it('raccourcis admis dépliés par le CSSOM (white-space, border-radius) : gardés, border-image non', () => {
+    const h = sanitizeEmailHtml('<div style="white-space:pre;border-radius:3px;border:1px solid red;border-image:url(https://x.test/a.png) 1;position:absolute">x</div>', { allowRemote: true, cid: () => undefined, editor: true }).html;
+    expect(h).not.toMatch(/position|border-image|url\(/i);
+    expect(h).toMatch(/white-space: pre/);
+    expect(h).toMatch(/border-radius: 3px/);
+  });
+  it('variables, échappements, commentaires, border-image, !important : seule la liste blanche passe', () => {
+    const ed = (style: string) => sanitizeEmailHtml(`<div style='${style}'>x</div>`, { allowRemote: true, cid: () => undefined, editor: true }).html;
+    expect(ed('--x:fixed;position:var(--x);z-index:9')).not.toMatch(/style=/);
+    expect(ed('\\70 osition:fixed;color:red')).toMatch(/style="color: red;?"/);
+    expect(ed('color:red/*x*/;inset:0')).toMatch(/style="color: red;?"/);
+    expect(ed('border:1px solid red;border-image:url(//x/a) 1')).not.toMatch(/border-image|url\(/i);
+    expect(ed('font-family:"\\70"')).not.toMatch(/\\/);
+    const imp = ed('position:fixed!important;color:red!important');
+    expect(imp).not.toMatch(/position/);
+    expect(imp).toMatch(/color: red !important/);
+  });
   it('les classes de stalmail (citation, signature) restent', () => {
     const h = sanitizeEmailHtml('<div class="stalmail-quote composer">q</div><div class="cmp-sig">s</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
     expect(h).toBe('<div class="stalmail-quote">q</div><div class="cmp-sig">s</div>');

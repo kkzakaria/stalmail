@@ -22,13 +22,14 @@ const toHttps = (u: string) => u.replace(/^(?:https?:)?\/\//i, 'https://');
 // Les guillemets ne franchissent pas une fin de ligne : `url('…⏎…')` reste non analysé, donc rejeté par css().
 const CSS_URL = /url\(\s*(?:"([^"\n\r\f]*)"|'([^'\n\r\f]*)'|([^\s'"()]+))\s*\)/gi;
 // Éditeur : liste blanche des propriétés de mise en forme, lues par le CSSOM (commentaires et échappements déjà résolus).
-const EDITOR_CSS = /^(?:color|background-color|font(?:-[a-z-]+)?|text-(?:align|decoration(?:-[a-z]+)?|indent|transform)|line-height|letter-spacing|word-spacing|white-space|vertical-align|(?:margin|padding)(?:-(?:top|right|bottom|left))?|border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?|border-radius|border-collapse|list-style-type|width|height|max-width)$/;
-const editorStyle = (st: CSSStyleDeclaration) =>
-  [...Array(st.length).keys()]
-    .map((i) => st[i])
-    .filter((n) => EDITOR_CSS.test(n))
-    .map((n) => `${n}: ${st.getPropertyValue(n)}`)
-    .join('; ');
+// Le CSSOM ne liste que des propriétés longues : un raccourci admis (text-align, white-space, vertical-align, border-radius)
+// se déplie, selon le moteur, en propriétés longues qui doivent figurer ici (border-image-* non : url()).
+const EDITOR_CSS = /^(?:color|background-color|font(?:-[a-z-]+)?|text-(?:align(?:-all|-last)?|decoration(?:-[a-z]+)?|indent|transform|wrap-mode)|line-height|letter-spacing|word-spacing|white-space(?:-collapse|-trim)?|vertical-align|baseline-(?:source|shift)|alignment-baseline|(?:margin|padding)(?:-(?:top|right|bottom|left))?|border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?|border(?:-(?:top|bottom)-(?:left|right))?-radius|border-collapse|list-style-type|width|height|max-width)$/;
+// Le reste est retiré du CSSOM, qui resérialise : les propriétés longues d'un même raccourci s'y regroupent.
+const editorStyle = (st: CSSStyleDeclaration) => {
+  for (const n of [...Array(st.length).keys()].map((i) => st[i])) if (!EDITOR_CSS.test(n)) st.removeProperty(n);
+  return st.cssText;
+};
 const FORBID = ['form', 'input', 'button', 'select', 'textarea', 'base', 'meta', 'link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'svg', 'math'];
 
 export function sanitizeEmailHtml(html: string, opts: SanitizeOptions): Sanitized {

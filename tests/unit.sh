@@ -56,7 +56,7 @@ t "apostrophe refusée" eq "$( (env_set X "l'eau" "$f") 2>&1; echo "rc=$?")" \
 rc=1"
 # shellcheck disable=SC2016
 t "Compose lit la valeur littéralement" eq \
-  "$(printf 'services:\n  t:\n    image: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8\n    environment:\n      P: ${RELAY_PASS}\n' >"$tmpd/c.yml"
+  "$(printf 'services:\n  t:\n    image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc\n    environment:\n      P: ${RELAY_PASS}\n' >"$tmpd/c.yml"
      docker compose -f "$tmpd/c.yml" --env-file "$f" run --rm -T t printenv P 2>/dev/null
      docker compose -f "$tmpd/c.yml" --env-file "$f" down >/dev/null 2>&1
   )" \
