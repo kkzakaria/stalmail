@@ -30,6 +30,8 @@ jobs:
         run: bash tests/unit.sh && bash tests/setup-unit.sh
       - name: Pile compose
         run: bash tests/stack.sh
+      - name: Ports libres
+        run: bash scripts/ci-wait-ports.sh
       - name: Installation de bout en bout
         run: bash tests/e2e-install.sh
 
@@ -43,6 +45,8 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq jq
       - name: Tests unitaires de l'assistant
         run: python3 -m unittest discover -s tests -p 'test_*.py' && bash tests/setup-unit.sh
+      - name: Ports libres
+        run: bash scripts/ci-wait-ports.sh
       - name: Assistant de bout en bout
         run: bash tests/e2e-setup.sh
 
@@ -56,5 +60,7 @@ jobs:
           fetch-depth: 0 # étiquette v0.4.2 : point de départ de la migration
       - name: Dépendances
         run: sudo apt-get update -q && sudo apt-get install -yq jq
+      - name: Ports libres
+        run: bash scripts/ci-wait-ports.sh
       - name: Migration de bout en bout (0.4.2 → Stalwart 1.0 puis 1.2)
         run: bash tests/e2e-migrate.sh
