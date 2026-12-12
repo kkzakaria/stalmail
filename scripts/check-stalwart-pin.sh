@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Vérifie que l'empreinte épinglée de Stalwart (et de stalwart-migrate) est bien celle de son étiquette (sur Docker Hub), et que
 # compose.dev.yml épingle la même image que docker-compose.yml. Une PR qui ne changerait que l'étiquette
-# ferait sinon tourner l'ancienne image en silence. Étiquettes flottantes (alpine:3.22…) non vérifiées : leur
+# ferait sinon tourner l'ancienne image en silence. Étiquettes flottantes (alpine:3.25…) non vérifiées : leur
 # empreinte avance légitimement.
 set -euo pipefail
 cd "$(dirname "$0")/.."
