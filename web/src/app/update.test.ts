@@ -5,10 +5,10 @@ const html = (script: string) => `<!doctype html><html><head><script type="modul
 const CURRENT = '/assets/index-CLYuPkWy.js';
 
 describe('staleBuild', () => {
-  it('autre hash : nouvelle version', () => expect(staleBuild(html('/assets/index-Zz_9-abc.js'), CURRENT)).toBe(true));
-  it('même hash : rien', () => expect(staleBuild(html(CURRENT), CURRENT)).toBe(false));
+  it('autre hash : nouvelle version', () => expect(staleBuild(html('/assets/index-Zz_9-abc.js'), CURRENT)).toBe('/assets/index-Zz_9-abc.js'));
+  it('même hash : rien', () => expect(staleBuild(html(CURRENT), CURRENT)).toBeNull());
   it('page d’erreur ou HTML de dev : rien', () => {
-    expect(staleBuild('<h1>502 Bad Gateway</h1>', CURRENT)).toBe(false);
-    expect(staleBuild(html('/src/main.tsx'), CURRENT)).toBe(false);
+    expect(staleBuild('<h1>502 Bad Gateway</h1>', CURRENT)).toBeNull();
+    expect(staleBuild(html('/src/main.tsx'), CURRENT)).toBeNull();
   });
 });

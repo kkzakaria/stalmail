@@ -66,10 +66,15 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const [refreshing, setRefreshing] = useState(false);
   const { toast, show, offer, dismiss } = useToast();
   const [pushDialog, setPushDialog] = useState<'allow' | HelpCause | null>(null); // rappels : autorisation ou aide
-  // Nouvelle version en ligne : bandeau jusqu'au rechargement ; fermé, il ne revient pas (rechargement jamais forcé).
-  const [stale, setStale] = useState(false);
-  const updateDismissed = useRef(false);
-  useEffect(() => watchUpdate(() => !updateDismissed.current && setStale(true)), []);
+  // Nouvelle version en ligne : bandeau jusqu'au rechargement ; fermé, il ne revient que pour une version plus récente (rechargement jamais forcé).
+  const [stale, setStale] = useState<string | null>(null);
+  const updateDismissed = useRef<string | null>(null); // script de la version écartée : une plus récente rouvre le bandeau
+  const updates = useRef<ReturnType<typeof watchUpdate> | null>(null);
+  useEffect(() => {
+    const w = watchUpdate((script) => script !== updateDismissed.current && setStale(script));
+    updates.current = w;
+    return () => { w.stop(); updates.current = null; };
+  }, []);
   // Rappels sans notification du navigateur : seul canal, gardés jusqu'au clic (aucun délai, jamais remplacés).
   const [alerts, setAlerts] = useState<{ key: string; msg: string; open: () => void }[]>([]);
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
@@ -155,6 +160,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       push = startPush({
         types, url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed,
         onChange: () => { void store.sync(); void contacts.sync(); void calendar.sync(); },
+        onReconnect: () => updates.current?.check(),
         onCalendarAlert: (a) => {
           const ev = calendar.getState().events.find((e) => e.id === a.calendarEventId);
           void notifyAlert(a, ev, () => openAlert(a), (title, body) => {
@@ -687,7 +693,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
           <div className="toast">
             <span className="toast-msg">{t.update.available}</span>
             <button type="button" onClick={() => location.reload()}>{t.update.reload}</button>
-            <button type="button" aria-label={t.update.dismiss} title={t.update.dismiss} onClick={() => { updateDismissed.current = true; setStale(false); }}>
+            <button type="button" aria-label={t.update.dismiss} title={t.update.dismiss} onClick={() => { updateDismissed.current = stale; setStale(null); }}>
               <Icon name="x" size={14} />
             </button>
           </div>

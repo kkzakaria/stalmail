@@ -40,6 +40,7 @@ export interface PushDeps {
   authed: (url: string, init?: RequestInit) => Promise<Response>;
   onChange: () => void;
   onCalendarAlert?: (a: CalendarAlert) => void;
+  onReconnect?: () => void; // flux rouvert après une coupure (pas à la première connexion)
   sleep?: (ms: number) => Promise<void>;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -65,6 +66,7 @@ export function startPush(deps: PushDeps) {
 
   async function run() {
     let failures = 0;
+    let opened = 0;
     while (!stopped) {
       controller = new AbortController();
       let silence = 2 * DEFAULT_PING_MS;
@@ -76,6 +78,7 @@ export function startPush(deps: PushDeps) {
         const res = await deps.authed(url, { headers: { Accept: 'text/event-stream' }, signal: ctl.signal });
         if (!res.ok || !res.body) throw new Error(`push HTTP ${res.status}`);
         arm(silence);
+        if (opened++ > 0) deps.onReconnect?.();
         // Rattrapage à chaque connexion : un changement survenu pendant l'ouverture du flux n'est pas notifié.
         deps.onChange();
         const feed = createSseParser((e) => {

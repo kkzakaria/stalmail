@@ -42,7 +42,7 @@ test('PWA : service worker des rappels servi sans cache, enregistré à la conne
   await expect.poll(() => page.evaluate(() => caches.has('stalmail-alerts'))).toBe(false);
 });
 
-test('nouvelle version : bandeau au retour au premier plan, jamais sur une page d’erreur, fermé jusqu’au rechargement', async ({ page }) => {
+test('nouvelle version : bandeau au retour au premier plan, jamais sur une page d’erreur, fermé jusqu’à une version plus récente', async ({ page }) => {
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
   await expectInbox(page);
   const html = await (await page.request.get('/')).text();
@@ -67,10 +67,16 @@ test('nouvelle version : bandeau au retour au premier plan, jamais sur une page 
   await expect(banner).toBeVisible();
   await expect(banner.getByRole('button', { name: 'Recharger' })).toBeVisible();
 
-  // Fermé : ne revient pas avant le rechargement.
+  // Fermé : ne revient pas pour cette version…
   await banner.getByRole('button', { name: 'Plus tard' }).click();
   await back();
   await page.waitForTimeout(1000);
   await expect(banner).toBeHidden();
+  await page.unroute(root);
+
+  // … mais revient pour une version plus récente.
+  await page.route(root, (r) => r.fulfill({ contentType: 'text/html', body: html.replace(/index-[\w-]+\.js/, 'index-YYYYYYYY.js') }));
+  await back();
+  await expect(banner).toBeVisible();
   await page.unroute(root);
 });

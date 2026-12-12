@@ -78,6 +78,28 @@ describe('startPush', () => {
     push.stop();
   });
 
+  it('onReconnect : appelé à chaque réouverture du flux, jamais à la première connexion', async () => {
+    const s1 = controlledStream();
+    const s2 = controlledStream();
+    const queue = [s1, s2];
+    let reconnects = 0;
+    const push = startPush({
+      types: MAIL,
+      url: () => 'u',
+      authed: async () => new Response(queue.shift()!.body),
+      onChange: () => {},
+      onReconnect: () => reconnects++,
+      sleep: async () => {},
+      random: () => 1,
+    });
+    await tick();
+    expect(reconnects).toBe(0);
+    s1.end(); // service web redémarré par une mise à jour
+    for (let i = 0; i < 5; i++) await tick();
+    expect(reconnects).toBe(1);
+    push.stop();
+  });
+
   it('rattrape dès la première connexion (changement survenu pendant l’ouverture du flux)', async () => {
     let changes = 0;
     const push = startPush({ types: MAIL, url: () => 'u', authed: async () => new Response(controlledStream().body), onChange: () => changes++, sleep: () => new Promise(() => {}) });
