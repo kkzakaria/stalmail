@@ -138,6 +138,12 @@ describe('éditeur (contenu inséré dans la page elle-même)', () => {
     expect(h).toMatch(/font-weight: bold/);
     expect(h).toMatch(/text-align: center/);
   });
+  it('raccourcis admis dépliés par le CSSOM (white-space, border-radius) : gardés, border-image non', () => {
+    const h = sanitizeEmailHtml('<div style="white-space:pre;border-radius:3px;border:1px solid red;border-image:url(https://x.test/a.png) 1;position:absolute">x</div>', { allowRemote: true, cid: () => undefined, editor: true }).html;
+    expect(h).not.toMatch(/position|border-image|url\(/i);
+    expect(h).toMatch(/white-space: pre/);
+    expect(h).toMatch(/border-radius: 3px/);
+  });
   it('les classes de stalmail (citation, signature) restent', () => {
     const h = sanitizeEmailHtml('<div class="stalmail-quote composer">q</div><div class="cmp-sig">s</div>', { allowRemote: false, cid: () => undefined, editor: true }).html;
     expect(h).toBe('<div class="stalmail-quote">q</div><div class="cmp-sig">s</div>');
