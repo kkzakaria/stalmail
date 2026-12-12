@@ -5,8 +5,13 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-12
+
 ### Modifié
 - Bandeau « nouvelle version » : vérification toutes les 5 min (au lieu de 30), au retour du réseau et dès que la connexion en direct se rétablit après une mise à jour du serveur ; fermé, il revient pour une version plus récente.
+
+### Migration
+- Rien à faire : `./install.sh upgrade latest`. Les webmails ouverts en 1.4.2 ou avant affichent le bandeau au plus tard au retour au premier plan ou après 30 min.
 
 ## [1.4.2] - 2026-12-12
 
