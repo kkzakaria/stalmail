@@ -644,9 +644,10 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
               const i = identity ?? (await ensureIdentity());
               return i ? send(i.id, d, draftId, keep) : false;
             }}
-            onClose={(saved) => {
+            onClose={(saved, lost = 0) => {
               setCompose(null);
-              if (saved) show(t.compose.draftSaved);
+              if (saved) show(lost ? t.compose.draftSavedWithout(lost) : t.compose.draftSaved);
+              else if (lost) show(t.compose.attachmentsLost(lost));
             }}
             onError={(msg) => show(msg)}
             suggest={(q, exclude) => suggest(q, cs.cards, cs.correspondents, exclude)}
