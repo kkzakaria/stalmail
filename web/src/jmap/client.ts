@@ -48,8 +48,12 @@ export function result<T>(responses: Invocation[], id: string): T {
 
 export type Client = ReturnType<typeof createClient>;
 
-export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccessToken' | 'handleUnauthorized'>; fetch?: typeof fetch }) {
+export interface UploadOptions { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal }
+export interface UploadResult { blobId: string; type: string; size: number }
+
+export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccessToken' | 'handleUnauthorized'>; fetch?: typeof fetch; xhr?: () => XMLHttpRequest }) {
   const http = deps.fetch ?? fetch.bind(globalThis);
+  const xhr = deps.xhr ?? (() => new XMLHttpRequest());
   let session: JmapSession | null = null;
   let chosen: string | null = null; // compte choisi par l'utilisateur (sinon le principal)
   let gen = 0; // reset() invalide un chargement de session en cours
@@ -126,12 +130,47 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
   }
 
   // Pièces jointes et images de l'éditeur (spec §7.3) : contenu brut sur uploadUrl, avec le Bearer.
-  async function upload(blob: Blob): Promise<{ blobId: string; type: string; size: number }> {
+  // Avec onProgress ou signal (pièces jointes de l'éditeur) : XMLHttpRequest, seul à suivre l'avancement d'un envoi ;
+  // mêmes règles que authed (401 → un renouvellement puis rejeu). Annulation : rejet AbortError, comme fetch.
+  async function upload(blob: Blob, opts: UploadOptions = {}): Promise<UploadResult> {
     const s = session ?? (await loadSession());
     const url = s.uploadUrl.replace('{accountId}', encodeURIComponent(s.accountId));
-    const res = await authed(url, { method: 'POST', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob });
-    if (!res.ok) throw new JmapError('upload', `HTTP ${res.status}`);
-    return res.json();
+    const type = blob.type || 'application/octet-stream';
+    if (!opts.onProgress && !opts.signal) {
+      const res = await authed(url, { method: 'POST', headers: { 'Content-Type': type }, body: blob });
+      if (!res.ok) throw new JmapError('upload', `HTTP ${res.status}`);
+      return res.json();
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await deps.auth.getAccessToken();
+      if (!token) break;
+      const res = await xhrPost(url, type, blob, token, opts);
+      if (res.status !== 401) {
+        if (res.status < 200 || res.status >= 300) throw new JmapError('upload', `HTTP ${res.status}`);
+        return JSON.parse(res.body);
+      }
+      if (attempt === 0 && !(await deps.auth.handleUnauthorized())) break;
+    }
+    throw new JmapError('unauthenticated');
+  }
+
+  function xhrPost(url: string, type: string, blob: Blob, token: string, { onProgress, signal }: UploadOptions) {
+    return new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const aborted = () => reject(new DOMException('Envoi annulé', 'AbortError'));
+      if (signal?.aborted) return aborted();
+      const x = xhr();
+      const abort = () => x.abort();
+      const done = () => signal?.removeEventListener('abort', abort);
+      x.open('POST', url);
+      x.setRequestHeader('Authorization', `Bearer ${token}`);
+      x.setRequestHeader('Content-Type', type);
+      x.upload.onprogress = (e) => onProgress?.(e.loaded, e.lengthComputable ? e.total : blob.size);
+      x.onload = () => (done(), resolve({ status: x.status, body: x.responseText }));
+      x.onerror = () => (done(), reject(new JmapError('upload', 'erreur réseau')));
+      x.onabort = () => (done(), aborted());
+      signal?.addEventListener('abort', abort);
+      x.send(blob);
+    });
   }
 
   return { loadSession, request, authed, download, upload, session: () => session,

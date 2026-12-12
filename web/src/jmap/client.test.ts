@@ -193,6 +193,98 @@ describe('upload et session', () => {
     expect(sent).toMatchObject({ url: `${ORIGIN}/jmap/upload/acc1/`, type: 'image/png', body: blob });
   });
 
+  // Faux XMLHttpRequest : chaque envoi est rangé dans sent ; le test décide de sa réponse (progress, respond, fail).
+  function fakeXhr() {
+    const sent: FakeXhr[] = [];
+    class FakeXhr {
+      headers: Record<string, string> = {};
+      url = '';
+      body: unknown;
+      status = 0;
+      responseText = '';
+      aborted = false;
+      upload: { onprogress: ((e: { loaded: number; total: number; lengthComputable: boolean }) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      open(_m: string, url: string) { this.url = url; }
+      setRequestHeader(k: string, v: string) { this.headers[k] = v; }
+      send(body: unknown) { this.body = body; sent.push(this); }
+      abort() { this.aborted = true; this.onabort?.(); }
+      progress(loaded: number, total: number) { this.upload.onprogress?.({ loaded, total, lengthComputable: true }); }
+      respond(status: number, body: unknown) { this.status = status; this.responseText = JSON.stringify(body); this.onload?.(); }
+    }
+    return { sent, xhr: () => new FakeXhr() as unknown as XMLHttpRequest };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const sessionOnly = server(() => json(SESSION)).fetch;
+
+  it('avec onProgress : XMLHttpRequest, avancement, Bearer et type, résultat JSON', async () => {
+    const x = fakeXhr();
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T']), fetch: sessionOnly, xhr: x.xhr });
+    const seen: [number, number][] = [];
+    const blob = new Blob(['abc'], { type: 'application/pdf' });
+    const p = c.upload(blob, { onProgress: (l, t) => seen.push([l, t]) });
+    await tick();
+    const r = x.sent[0];
+    expect(r).toMatchObject({ url: `${ORIGIN}/jmap/upload/acc1/`, headers: { Authorization: 'Bearer T', 'Content-Type': 'application/pdf' }, body: blob });
+    r.progress(1, 3);
+    r.progress(3, 3);
+    r.respond(201, { blobId: 'B1', type: 'application/pdf', size: 3 });
+    expect(await p).toMatchObject({ blobId: 'B1', size: 3 });
+    expect(seen).toEqual([[1, 3], [3, 3]]);
+  });
+
+  it('XHR : 401 → un renouvellement puis rejeu avec le nouveau jeton ; second 401 → unauthenticated', async () => {
+    const x = fakeXhr();
+    const auth = authStub(['T', 'OLD', 'NEW']);
+    const c = createClient({ origin: ORIGIN, auth, fetch: sessionOnly, xhr: x.xhr });
+    const p = c.upload(new Blob(['a']), { onProgress: () => {} });
+    await tick();
+    x.sent[0].respond(401, {});
+    await tick();
+    const second = x.sent[1];
+    expect(second.headers).toMatchObject({ Authorization: 'Bearer NEW', 'Content-Type': 'application/octet-stream' });
+    second.respond(200, { blobId: 'B2', type: 'application/octet-stream', size: 1 });
+    expect((await p).blobId).toBe('B2');
+    expect(auth.refreshes()).toBe(1);
+
+    const y = fakeXhr();
+    const d = createClient({ origin: ORIGIN, auth: authStub(['T', 'A', 'B']), fetch: sessionOnly, xhr: y.xhr });
+    const q = d.upload(new Blob(['a']), { onProgress: () => {} });
+    await tick();
+    y.sent[0].respond(401, {});
+    await tick();
+    y.sent[1].respond(401, {});
+    await expect(q).rejects.toMatchObject({ type: 'unauthenticated' });
+  });
+
+  it('XHR : erreur HTTP et erreur réseau → JmapError upload', async () => {
+    const x = fakeXhr();
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T']), fetch: sessionOnly, xhr: x.xhr });
+    const p = c.upload(new Blob(['a']), { onProgress: () => {} });
+    await tick();
+    x.sent[0].respond(413, {});
+    await expect(p).rejects.toMatchObject({ type: 'upload', message: 'HTTP 413' });
+    const q = c.upload(new Blob(['a']), { onProgress: () => {} });
+    await tick();
+    x.sent[1].onerror?.();
+    await expect(q).rejects.toBeInstanceOf(JmapError);
+  });
+
+  it('XHR : signal → abort de la requête et rejet AbortError ; signal déjà levé → aucun envoi', async () => {
+    const x = fakeXhr();
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T']), fetch: sessionOnly, xhr: x.xhr });
+    const ctrl = new AbortController();
+    const p = c.upload(new Blob(['a']), { signal: ctrl.signal });
+    await tick();
+    ctrl.abort();
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    expect(x.sent[0].aborted).toBe(true);
+    await expect(c.upload(new Blob(['a']), { signal: ctrl.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(x.sent).toHaveLength(1);
+  });
+
   it('maxSizeUpload lu dans les capacités, 50 Mo par défaut', async () => {
     const withCaps = { ...SESSION, capabilities: { 'urn:ietf:params:jmap:core': { maxSizeUpload: 1234 } } };
     const a = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(withCaps)).fetch });

@@ -2233,7 +2233,17 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .composer .cmp-discard { margin-left: auto; }
 .composer-attach { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 14px; }
 .composer-attach .attach { max-width: 230px; }
-.composer-attach .cmp-uploading { align-self: center; font-size: 12px; color: var(--muted); }
+.composer-attach .attach-tx { flex: 1; }
+.composer-attach .attach--queued .fi { background: var(--muted); }
+.composer-attach .attach-bar { height: 4px; margin: 5px 0 4px; border-radius: 2px; overflow: hidden; background: var(--accent-softer); }
+.composer-attach .attach-bar span { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width .25s linear; }
+.composer-attach .attach--failed { border-color: color-mix(in oklab, #d6493b 45%, var(--line)); background: color-mix(in oklab, #d6493b 6%, var(--surface-2)); }
+.composer-attach .attach--failed .fi { background: #d6493b; }
+.composer-attach .attach--failed .fs { color: #d6493b; font-family: inherit; }
+.composer-attach .attach-retry { padding: 0; border: none; background: none; color: var(--accent); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { .composer-attach .attach-bar span { transition: none; } }
+.composer-attach .fs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container app (max-width: 639px) { .composer-attach .attach { flex-basis: 100%; max-width: none; } }
 .send-split .send-main:only-child { border-radius: var(--r-sm); }
 .quick-reply .qr-expand { margin-left: auto; }
 .quick-reply .qr-who { color: var(--ink); font-weight: 600; }

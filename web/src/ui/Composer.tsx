@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { formatSize } from '../app/format';
 import { htmlToText, keepInline, parseRecipients, type Attachment, type ComposeInit, type Draft, type Inline } from '../jmap/compose';
+import type { UploadOptions, UploadResult } from '../jmap/client';
 import { fromOf, type Identity } from '../jmap/send';
 import type { Suggestion } from '../jmap/suggest';
 import { t } from '../strings';
@@ -24,6 +25,11 @@ const ALIGNS = [
 const clean = (html: string) => sanitizeEmailHtml(html, { allowRemote: false, cid: () => undefined, editor: true }).html;
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+const badge = (name: string) => (name.split('.').pop() ?? '').slice(0, 4).toUpperCase() || 'FIC';
+
+// Pièce jointe en cours d'envoi : en file, en cours (octets envoyés) ou en échec (Réessayer).
+interface Job { id: number; file: File; state: 'queued' | 'active' | 'failed'; loaded: number }
+
 const readDataUrl = (f: Blob) =>
   new Promise<string>((resolve, reject) => {
     const r = new FileReader();
@@ -38,7 +44,7 @@ export interface ComposerProps {
   ensureIdentity: () => Promise<Identity | null>;
   maxUpload: number;
   download: Download;
-  upload: (b: Blob) => Promise<{ blobId: string; type: string; size: number }>;
+  upload: (b: Blob, opts?: UploadOptions) => Promise<UploadResult>;
   inline: (html: string) => Promise<{ html: string; inline: Inline[] }>;
   saveDraft: (d: Draft, previousId?: string) => Promise<string>;
   deleteDraft: (id: string) => Promise<void>;
@@ -60,9 +66,15 @@ export function Composer(p: ComposerProps) {
   const [menu, setMenu] = useState<'size' | 'color' | 'align' | 'emoji' | null>(null);
   const [font, setFont] = useState('Sans Serif');
   const [attachments, setAttachments] = useState<Attachment[]>(p.init.attachments);
-  const [uploading, setUploading] = useState(0);
+  // jobsNow : file courante lue par les fonctions asynchrones (pump, close) ; jobs : sa copie pour le rendu.
+  const [jobs, setJobsState] = useState<Job[]>([]);
+  const jobsNow = useRef<Job[]>([]);
+  const active = useRef<{ id: number; ctrl: AbortController } | null>(null);
+  const nextJob = useRef(0);
+  const uploading = jobs.filter((j) => j.state !== 'failed').length;
   const uploadingNow = useRef(0); // lu par les fonctions asynchrones (close) : valeur courante, pas celle du rendu
   uploadingNow.current = uploading;
+  const failed = jobs.length - uploading;
   const [origin] = useState(() => document.activeElement as HTMLElement | null); // avant tout autoFocus de l'éditeur
   const saving = useRef(0); // enregistrements en cours (dirty est déjà levé à leur début)
   const [errors, setErrors] = useState<string | null>(null);
@@ -123,6 +135,8 @@ export function Composer(p: ComposerProps) {
     window.addEventListener('beforeunload', onUnload);
     return () => {
       off = true;
+      jobsNow.current = []; // éditeur fermé : file vidée, envoi en cours abandonné
+      active.current?.ctrl.abort();
       clearTimeout(timer.current);
       window.removeEventListener('beforeunload', onUnload);
       if (origin && origin !== document.body && origin.isConnected) origin.focus();
@@ -223,7 +237,7 @@ export function Composer(p: ComposerProps) {
   }
 
   async function send() {
-    if (sending || uploading || loading.current) return;
+    if (sending || jobs.length || loading.current) return;
     const r = recipients();
     const bad = [...r.to.invalid, ...r.cc.invalid, ...r.bcc.invalid];
     if (bad.length) return setErrors(t.compose.invalid(bad.join(', ')));
@@ -311,23 +325,51 @@ export function Composer(p: ComposerProps) {
     touch();
   }
 
-  async function addFiles(files: FileList | null) {
+  const setJobs = (f: (l: Job[]) => Job[]) => {
+    jobsNow.current = f(jobsNow.current);
+    setJobsState(jobsNow.current);
+  };
+  const patchJob = (id: number, v: Partial<Job>) => setJobs((l) => l.map((j) => (j.id === id ? { ...j, ...v } : j)));
+
+  function addFiles(files: FileList | null) {
     for (const f of Array.from(files ?? [])) {
-      if (f.size > p.maxUpload) {
-        p.onError(t.compose.tooBig(f.name));
-        continue;
-      }
-      setUploading((n) => n + 1);
-      try {
-        const b = await p.upload(f);
-        setAttachments((list) => [...list, { blobId: b.blobId, name: f.name, type: b.type || f.type || 'application/octet-stream', size: b.size }]);
-        touch();
-      } catch {
-        p.onError(t.compose.uploadFailed(f.name));
-      } finally {
-        setUploading((n) => n - 1);
-      }
+      if (f.size > p.maxUpload) p.onError(t.compose.tooBig(f.name));
+      else setJobs((l) => [...l, { id: nextJob.current++, file: f, state: 'queued', loaded: 0 }]);
     }
+    void pump();
+  }
+
+  // Un fichier à la fois : la bande passante est partagée de toute façon, et le premier fichier est prêt plus tôt.
+  async function pump() {
+    const job = active.current ? undefined : jobsNow.current.find((j) => j.state === 'queued');
+    if (!job) return;
+    const ctrl = new AbortController();
+    active.current = { id: job.id, ctrl };
+    patchJob(job.id, { state: 'active', loaded: 0 });
+    try {
+      const b = await props.current.upload(job.file, { signal: ctrl.signal, onProgress: (loaded) => patchJob(job.id, { loaded }) });
+      setJobs((l) => l.filter((j) => j.id !== job.id));
+      setAttachments((list) => [...list, { blobId: b.blobId, name: job.file.name, type: b.type || job.file.type || 'application/octet-stream', size: b.size }]);
+      touch();
+    } catch {
+      if (!ctrl.signal.aborted) {
+        patchJob(job.id, { state: 'failed' });
+        props.current.onError(t.compose.uploadFailed(job.file.name));
+      }
+    } finally {
+      active.current = null;
+    }
+    void pump();
+  }
+
+  function dropJob(id: number) {
+    if (active.current?.id === id) active.current.ctrl.abort();
+    setJobs((l) => l.filter((j) => j.id !== id));
+  }
+
+  function retryJob(id: number) {
+    patchJob(id, { state: 'queued', loaded: 0 });
+    void pump();
   }
 
   // Collage : HTML assaini (jamais inséré brut) ; images collées → data: (téléversées à l'enregistrement).
@@ -421,13 +463,13 @@ export function Composer(p: ComposerProps) {
             onPaste={(e) => void onPaste(e)}
           />
         </div>
-        {(attachments.length > 0 || uploading > 0) && (
+        {(attachments.length > 0 || jobs.length > 0) && (
           <div className="composer-attach">
             {attachments.map((a) => (
               <div className="attach" key={a.blobId}>
-                <div className="fi">{(a.name.split('.').pop() ?? '').slice(0, 4).toUpperCase() || 'FIC'}</div>
+                <div className="fi">{badge(a.name)}</div>
                 <div className="attach-tx">
-                  <div className="fn">{a.name}</div>
+                  <div className="fn" title={a.name}>{a.name}</div>
                   <div className="fs">{formatSize(a.size)}</div>
                 </div>
                 <button type="button" className="icon-btn sm attach-dl" aria-label={t.compose.removeAttachment(a.name)} title={t.compose.removeAttachment(a.name)} onClick={() => { setAttachments((l) => l.filter((x) => x.blobId !== a.blobId)); touch(); }}>
@@ -435,9 +477,39 @@ export function Composer(p: ComposerProps) {
                 </button>
               </div>
             ))}
-            {uploading > 0 && <span className="cmp-uploading" role="status">{t.compose.uploading}</span>}
+            {jobs.map((j) => {
+              const name = j.file.name;
+              const pct = j.file.size ? Math.min(100, Math.round((j.loaded / j.file.size) * 100)) : 0;
+              const drop = j.state === 'failed' ? t.compose.removeAttachment(name) : t.compose.cancelUpload(name);
+              return (
+                <div className={'attach attach--' + j.state} key={'job' + j.id}>
+                  <div className="fi">{badge(name)}</div>
+                  <div className="attach-tx">
+                    <div className="fn" title={name}>{name}</div>
+                    {j.state === 'active' && (
+                      <div className="attach-bar" role="progressbar" aria-label={t.compose.uploadProgress(name)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-valuetext={`${pct} % — ${t.compose.uploadOf(formatSize(j.loaded), formatSize(j.file.size))}`}>
+                        <span style={{ width: pct + '%' }} />
+                      </div>
+                    )}
+                    <div className="fs">
+                      {j.state === 'active' && t.compose.uploadOf(formatSize(j.loaded), formatSize(j.file.size))}
+                      {j.state === 'queued' && t.compose.uploadQueued}
+                      {j.state === 'failed' && (
+                        <>
+                          {t.compose.uploadError} · <button type="button" className="attach-retry" onClick={() => retryJob(j.id)}>{t.compose.uploadRetry}</button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <button type="button" className="icon-btn sm attach-dl" aria-label={drop} title={drop} onClick={() => dropJob(j.id)}>
+                    <Icon name="x" size={14} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
+        <span className="sr" role="status">{uploading > 0 ? t.compose.uploading(uploading) : ''}</span>
         <input ref={fileRef} type="file" multiple hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = ''; }} />
         <input ref={imageRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => void onPickImage(e)} />
         {showFormat && (
@@ -496,7 +568,7 @@ export function Composer(p: ComposerProps) {
         )}
         <div className="composer-foot">
           <div className="send-split">
-            <button type="button" className="btn-primary send-main" disabled={sending || uploading > 0 || loadingImages} onClick={() => void send()}>
+            <button type="button" className="btn-primary send-main" disabled={sending || jobs.length > 0 || loadingImages} title={uploading ? t.compose.uploadsRunning : failed ? t.compose.uploadsFailed : undefined} onClick={() => void send()}>
               <Icon name="send" size={16} /> {t.compose.send}
             </button>
           </div>

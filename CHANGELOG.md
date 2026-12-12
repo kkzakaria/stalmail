@@ -5,6 +5,12 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Ajouté
+- Éditeur : chaque pièce jointe en cours d'envoi apparaît aussitôt en carte, avec barre de progression (« 3,2 Mo sur 22 Mo »), « En attente » pour les suivantes et ✕ pour annuler ; en cas d'échec, la carte passe en rouge avec « Réessayer ».
+
+### Modifié
+- Éditeur : « Envoyer » reste désactivé tant qu'une pièce jointe est en cours d'envoi ou en échec, avec une infobulle qui explique pourquoi (remplace le texte « Envoi des fichiers… »).
+
 ## [1.4.1] - 2026-12-12
 
 ### Modifié
