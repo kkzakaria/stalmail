@@ -161,15 +161,20 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       const x = xhr();
       const abort = () => x.abort();
       const done = () => signal?.removeEventListener('abort', abort);
-      x.open('POST', url);
-      x.setRequestHeader('Authorization', `Bearer ${token}`);
-      x.setRequestHeader('Content-Type', type);
-      x.upload.onprogress = (e) => onProgress?.(e.loaded, e.lengthComputable ? e.total : blob.size);
-      x.onload = () => (done(), resolve({ status: x.status, body: x.responseText }));
-      x.onerror = () => (done(), reject(new JmapError('upload', 'erreur réseau')));
-      x.onabort = () => (done(), aborted());
-      signal?.addEventListener('abort', abort);
-      x.send(blob);
+      try {
+        x.open('POST', url);
+        x.setRequestHeader('Authorization', `Bearer ${token}`);
+        x.setRequestHeader('Content-Type', type);
+        x.upload.onprogress = (e) => onProgress?.(e.loaded, e.lengthComputable ? e.total : blob.size);
+        x.onload = () => (done(), resolve({ status: x.status, body: x.responseText }));
+        x.onerror = () => (done(), reject(new JmapError('upload', 'erreur réseau')));
+        x.onabort = () => (done(), aborted());
+        signal?.addEventListener('abort', abort);
+        x.send(blob);
+      } catch (e) {
+        done(); // open/send refusé d'emblée : plus d'écoute sur le signal
+        reject(e);
+      }
     });
   }
 

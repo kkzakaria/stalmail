@@ -444,6 +444,8 @@ export const t = {
     tooLate: 'Trop tard : le message est déjà parti.',
     failed: 'L’envoi a échoué. Le brouillon est conservé.',
     draftSaved: 'Brouillon enregistré',
+    draftSavedWithout: (n: number) => `Brouillon enregistré, sans ${n > 1 ? `${n} pièces jointes non ajoutées` : '1 pièce jointe non ajoutée'}`,
+    attachmentsLost: (n: number) => (n > 1 ? `${n} pièces jointes non ajoutées` : '1 pièce jointe non ajoutée'),
     alreadyOpen: 'Un message est déjà en cours de rédaction',
     draftFailed: 'Brouillon non enregistré.',
     imagesFailed: 'Impossible de recharger les images intégrées.',

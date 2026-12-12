@@ -285,6 +285,20 @@ describe('upload et session', () => {
     expect(x.sent).toHaveLength(1);
   });
 
+  it('XHR : open/send qui lève → rejet, et le signal n’est plus écouté', async () => {
+    const x = fakeXhr();
+    let r: ReturnType<typeof x.xhr> | undefined;
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T']), fetch: sessionOnly, xhr: () => {
+      r = x.xhr();
+      r.send = () => { throw new Error('boom'); };
+      return r;
+    } });
+    const ctrl = new AbortController();
+    await expect(c.upload(new Blob(['a']), { signal: ctrl.signal })).rejects.toThrow('boom');
+    ctrl.abort();
+    expect((r as unknown as { aborted: boolean }).aborted).toBe(false);
+  });
+
   it('maxSizeUpload lu dans les capacités, 50 Mo par défaut', async () => {
     const withCaps = { ...SESSION, capabilities: { 'urn:ietf:params:jmap:core': { maxSizeUpload: 1234 } } };
     const a = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(withCaps)).fetch });

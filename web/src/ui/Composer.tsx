@@ -49,7 +49,7 @@ export interface ComposerProps {
   saveDraft: (d: Draft, previousId?: string) => Promise<string>;
   deleteDraft: (id: string) => Promise<void>;
   onSend: (d: Draft, draftId?: string, keep?: (draftId: string) => void) => Promise<boolean>;
-  onClose: (saved: boolean) => void;
+  onClose: (saved: boolean, lost?: number) => void; // lost : pièces jointes pas encore ajoutées, perdues à la fermeture
   onError: (msg: string) => void;
   suggest: (q: string, exclude: string[]) => Suggestion[];
 }
@@ -72,8 +72,6 @@ export function Composer(p: ComposerProps) {
   const active = useRef<{ id: number; ctrl: AbortController } | null>(null);
   const nextJob = useRef(0);
   const uploading = jobs.filter((j) => j.state !== 'failed').length;
-  const uploadingNow = useRef(0); // lu par les fonctions asynchrones (close) : valeur courante, pas celle du rendu
-  uploadingNow.current = uploading;
   const failed = jobs.length - uploading;
   const [origin] = useState(() => document.activeElement as HTMLElement | null); // avant tout autoFocus de l'éditeur
   const saving = useRef(0); // enregistrements en cours (dirty est déjà levé à leur début)
@@ -219,12 +217,14 @@ export function Composer(p: ComposerProps) {
     if (dirty.current && !isEmpty()) return;
     closed.current = true;
     // Brouillon rouvert puis vidé : il n'y a plus rien à garder (issue #12).
-    // Sauf pendant le chargement des images d'un brouillon rouvert ou un téléversement : le corps vide n'est pas définitif.
-    if (isEmpty() && draftId.current && !loading.current && !uploadingNow.current) {
+    // Sauf pendant le chargement des images d'un brouillon rouvert : le corps vide n'est pas définitif.
+    // Pièces jointes en cours ou en échec : abandonnées à la fermeture (démontage), et signalées.
+    const lost = jobsNow.current.length;
+    if (isEmpty() && draftId.current && !loading.current) {
       await props.current.deleteDraft(draftId.current).catch(() => props.current.onError(t.compose.draftDeleteFailed));
-      return props.current.onClose(false);
+      return props.current.onClose(false, lost);
     }
-    props.current.onClose(!!draftId.current);
+    props.current.onClose(!!draftId.current, lost);
   }
 
   async function discard() {
@@ -348,9 +348,12 @@ export function Composer(p: ComposerProps) {
     patchJob(job.id, { state: 'active', loaded: 0 });
     try {
       const b = await props.current.upload(job.file, { signal: ctrl.signal, onProgress: (loaded) => patchJob(job.id, { loaded }) });
-      setJobs((l) => l.filter((j) => j.id !== job.id));
-      setAttachments((list) => [...list, { blobId: b.blobId, name: job.file.name, type: b.type || job.file.type || 'application/octet-stream', size: b.size }]);
-      touch();
+      // Annulé (✕, fermeture) alors que l'envoi venait d'aboutir : le fichier n'est pas joint.
+      if (!ctrl.signal.aborted) {
+        setJobs((l) => l.filter((j) => j.id !== job.id));
+        setAttachments((list) => [...list, { blobId: b.blobId, name: job.file.name, type: b.type || job.file.type || 'application/octet-stream', size: b.size }]);
+        touch();
+      }
     } catch {
       if (!ctrl.signal.aborted) {
         patchJob(job.id, { state: 'failed' });
