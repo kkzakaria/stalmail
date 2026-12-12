@@ -1679,7 +1679,7 @@ form.aa-card{padding:34px 36px 30px}
 .sig-editor:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-softer)}
 .sig-toolbar{display:flex;align-items:center;gap:1px;flex-wrap:wrap;padding:4px 6px;border-bottom:1px solid var(--line-2);background:var(--surface-2);border-radius:var(--r-md) var(--r-md) 0 0}
 .sig-toolbar .tb-pop{top:calc(100% + 6px);bottom:auto}
-.sig-rte{min-height:110px;padding:12px 13px;font-size:13.5px;line-height:1.55}
+.sig-rte{min-height:110px;padding:12px 13px;font-size:13.5px;line-height:1.55;overflow:auto}
 .sig-rte img{max-height:64px;width:auto;border-radius:4px}
 
 /* note IA */
