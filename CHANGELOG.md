@@ -10,6 +10,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ### Corrigé
 - Éditeur (message, signature) : le HTML collé ou cité garde `white-space` et les coins arrondis, que le navigateur déplie en propriétés que la liste blanche des styles retirait.
+- Éditeur de signature : une signature collée ne peut plus déborder sur l'écran des Paramètres.
 
 ## [1.4.0] - 2026-12-10
 
