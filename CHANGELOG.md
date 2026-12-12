@@ -5,6 +5,12 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Modifié
+- Caddy 2.11.9 (correctifs de sécurité de 2.11.6 à 2.11.9 ; en-têtes de requête limités à 16 Kio), build du webmail sous Node 26, Alpine 3.25, dépendances du webmail à jour (DOMPurify 3.5.1).
+
+### Corrigé
+- Éditeur (message, signature) : le HTML collé ou cité garde `white-space` et les coins arrondis, que le navigateur déplie en propriétés que la liste blanche des styles retirait.
+
 ## [1.4.0] - 2026-12-10
 
 ### Ajouté
