@@ -2,29 +2,41 @@
 // Le hash suit tout changement de code ou de CSS (et la version, injectée au build) ; un rebuild identique le garde.
 const SCRIPT = /\/assets\/index-[\w-]+\.js/;
 
-// Faux si la réponse n'est pas un index.html de build (page d'erreur, dev) : jamais de bandeau sur un HTML inconnu.
-export function staleBuild(html: string, current: string): boolean {
+// Le script de la version servie s'il diffère de `current`, sinon null. Null aussi si la réponse n'est pas un
+// index.html de build (page d'erreur, dev) : jamais de bandeau sur un HTML inconnu.
+export function staleBuild(html: string, current: string): string | null {
   const m = SCRIPT.exec(html);
-  return !!m && m[0] !== current;
+  return m && m[0] !== current ? m[0] : null;
 }
 
-// Au retour au premier plan et toutes les 30 min, page visible seulement. Inerte en dev (script non haché).
-export function watchUpdate(onStale: () => void): () => void {
+export const CHECK_EVERY_MS = 5 * 60_000;
+
+// Vérifie au retour au premier plan, au retour du réseau, toutes les 5 min (page visible seulement) et à la demande
+// (`check`, appelé quand le flux push se reconnecte : une mise à jour redémarre le service web et coupe le flux).
+// Inerte en dev (script non haché). onStale reçoit le script de la nouvelle version.
+export function watchUpdate(onStale: (script: string) => void): { stop: () => void; check: () => void } {
   const current = new URL(import.meta.url).pathname;
-  if (!SCRIPT.test(current)) return () => {};
+  if (!SCRIPT.test(current)) return { stop: () => {}, check: () => {} };
   const check = async () => {
     if (document.visibilityState !== 'visible') return;
     try {
       const r = await fetch('/', { cache: 'no-store' });
-      if (r.ok && staleBuild(await r.text(), current)) onStale();
+      const next = r.ok ? staleBuild(await r.text(), current) : null;
+      if (next) onStale(next);
     } catch {
       // serveur en cours de redémarrage ou réseau coupé : vérification suivante
     }
   };
-  const id = setInterval(() => void check(), 30 * 60_000);
-  document.addEventListener('visibilitychange', check);
-  return () => {
-    clearInterval(id);
-    document.removeEventListener('visibilitychange', check);
+  const run = () => void check();
+  const id = setInterval(run, CHECK_EVERY_MS);
+  document.addEventListener('visibilitychange', run);
+  window.addEventListener('online', run);
+  return {
+    stop() {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', run);
+      window.removeEventListener('online', run);
+    },
+    check: run,
   };
 }

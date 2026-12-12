@@ -5,6 +5,9 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Modifié
+- Bandeau « nouvelle version » : vérification toutes les 5 min (au lieu de 30), au retour du réseau et dès que la connexion en direct se rétablit après une mise à jour du serveur ; fermé, il revient pour une version plus récente.
+
 ## [1.4.2] - 2026-12-12
 
 ### Ajouté
