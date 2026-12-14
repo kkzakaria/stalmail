@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Tests navigateur (Playwright) contre une vraie installation en mode localhost, dans une copie du dépôt.
-# Détruit le projet compose « stalmail-webe2e ». Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080.
+# Détruit le projet compose « stalmail-webe2e ». Ports utilisés : 25, 80, 465, 993, 4190, 8443, 10443, 18080.
+# Webmail sur 10443 (WEBMAIL_PORT, mode « autre port » du produit) : certains runners GitHub ont un service sur 127.0.0.2:443.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=stalmail-webe2e
-export MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
+export WEBMAIL_PORT=10443 MAIL_HOSTNAME=localhost MAIL_DOMAIN=example.test ADMIN_EMAIL=alice@example.test STALMAIL_ASSUME_YES=1
 # Fausse commande crontab : les tests ne doivent jamais toucher la crontab réelle de l'utilisateur.
 CRON_DIR=$(mktemp -d)
 # shellcheck disable=SC2016 # script écrit tel quel
@@ -63,7 +64,7 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
     | stalwart_api | jq -e ".methodResponses[0][1].updated" >/dev/null'
 docker compose -p "$COMPOSE_PROJECT_NAME" up -d --force-recreate --wait stalwart >/dev/null # restart n'attend pas la santé
 E2E_ALICE_PASSWORD=$(bash -c 'source ./install.sh; env_get ADMIN_EMAIL_PASSWORD')
-export E2E_BASE_URL=https://localhost E2E_INSTALL_DIR=$W E2E_ALICE_EMAIL=alice@example.test E2E_ALICE_PASSWORD
+export E2E_BASE_URL=https://localhost:$WEBMAIL_PORT E2E_INSTALL_DIR=$W E2E_ALICE_EMAIL=alice@example.test E2E_ALICE_PASSWORD
 export E2E_TOTP_EMAIL=totp@example.test E2E_TOTP_PASSWORD=totp-e2e-password E2E_TOTP_SECRET=$TOTP_SECRET
 export E2E_PERF_EMAIL=perf@example.test E2E_PERF_PASSWORD=perf-e2e-password
 export E2E_BOB_EMAIL=bob@example.test E2E_BOB_PASSWORD=bob-e2e-password

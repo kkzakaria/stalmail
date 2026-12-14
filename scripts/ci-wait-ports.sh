@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # CI : avant un test de bout en bout, attend que les ports de stalmail soient libres et dit qui les occupe.
-# Un runner GitHub a parfois déjà un service sur 443 (cause inconnue) : sans cette attente, install.sh
-# refuse de démarrer (« le port 443 est déjà utilisé ») et le job échoue sans rien expliquer.
+# Usage : ci-wait-ports.sh [port…] (par défaut ceux d'une installation standard).
+# Certains runners GitHub ont un service « outbound-proxy » sur 127.0.0.2:443 qui ne part jamais : un port 0.0.0.0:443
+# ne peut alors pas être ouvert (install.sh le refuse, Docker aussi). Inutile d'attendre : échec immédiat, relancer le job.
 set -euo pipefail
-ports=(25 80 443 465 993 4190 8443)
+ports=("$@")
+((${#ports[@]})) || ports=(25 80 443 465 993 4190 8443)
 busy() {
   local p out=''
   for p in "${ports[@]}"; do
@@ -11,9 +13,14 @@ busy() {
   done
   printf '%s' "$out"
 }
-for _ in $(seq 1 30); do
+for i in $(seq 1 30); do
   b=$(busy)
   [[ -z $b ]] && { echo "ports libres"; exit 0; }
+  if ((i == 1)) && sudo ss -Hltnp | grep -q '"outbound-proxy"' && [[ " $b " == *" 443 "* ]]; then
+    sudo ss -Hltnp "sport = :443" || true
+    echo "::error::runner GitHub avec « outbound-proxy » sur le port 443 (il ne le libère pas) : relancez le job (« Re-run failed jobs »)."
+    exit 1
+  fi
   sleep 2
 done
 echo "::warning::ports encore occupés après 60 s : $b"
