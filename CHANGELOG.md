@@ -5,6 +5,10 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Ajouté
+- Webmail : Ctrl+clic (Cmd+clic sur Mac) ou clic molette sur une conversation, un dossier, une étiquette, l'agenda ou les contacts ouvre la vue dans un nouvel onglet, avec le même compte actif.
+- Aide : les flèches ↑/↓ (parcourir la liste sans ouvrir) figurent dans les raccourcis.
+
 ## [1.4.4] - 2026-12-14
 
 ### Corrigé

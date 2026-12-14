@@ -74,6 +74,16 @@ export function withThread(r: Route, threadId: string | undefined): Route {
   return clean({ ...r, threadId });
 }
 
+// Ctrl/Cmd+clic ou clic molette : la vue s'ouvre dans un nouvel onglet (chaque vue a son URL). Vrai si c'est le cas.
+export function newTab(e: { ctrlKey: boolean; metaKey: boolean; button: number; preventDefault(): void }, r: Route): boolean {
+  if (!(e.ctrlKey || e.metaKey || e.button === 1)) return false;
+  e.preventDefault();
+  // Sans 'noopener' : l'onglet reçoit une copie de sessionStorage, donc le même compte actif (boîte partagée).
+  const w = window.open(formatRoute(r), '_blank');
+  if (w) w.opener = null;
+  return true;
+}
+
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 const href = () => location.pathname + location.search;

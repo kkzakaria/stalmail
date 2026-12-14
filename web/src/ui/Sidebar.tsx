@@ -1,6 +1,6 @@
 // Barre latérale (portage de design/mail-views.jsx : Sidebar, NavLabels, ThemePicker, menu utilisateur).
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { FOLDERS, type Folder, type Route } from '../app/route';
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import { FOLDERS, newTab, type Folder, type Route } from '../app/route';
 import type { Theme } from '../app/theme';
 import { useFocusTrap } from '../app/useFocusTrap';
 import type { JmapAccount } from '../jmap/client';
@@ -100,6 +100,18 @@ function UserMenu({ onClose, ...p }: MenuActions & { onClose: () => void }) {
 }
 
 // Clic droit (appui long au doigt) sur une étiquette : menu avec la suppression, confirmée ensuite par MailApp.
+// Clic : navigation ; Ctrl/Cmd+clic ou clic molette : nouvel onglet (sans le défilement automatique du clic molette).
+const noAutoscroll = (e: MouseEvent) => {
+  if (e.button === 1) e.preventDefault();
+};
+const navProps = (r: Route, go: (r: Route) => void) => ({
+  onClick: (e: MouseEvent) => {
+    if (!newTab(e, r)) go(r);
+  },
+  onAuxClick: (e: MouseEvent) => void newTab(e, r),
+  onMouseDown: noAutoscroll,
+});
+
 function NavLabels({ labels, active, onPick, onMenu }: { labels: Label[]; active: string | null; onPick: (id: string) => void; onMenu: (label: Label, at: Point) => void }) {
   const [expanded, setExpanded] = useState(false);
   const press = useRef<{ timer?: ReturnType<typeof setTimeout>; x: number; y: number; fired: boolean }>({ x: 0, y: 0, fired: false });
@@ -142,10 +154,12 @@ function NavLabels({ labels, active, onPick, onMenu }: { labels: Label[]; active
           type="button"
           className={'nav-item' + (active === l.id ? ' active' : '')}
           aria-current={active === l.id ? 'page' : undefined}
-          onClick={() => {
+          onClick={(e) => {
             if (press.current.fired) press.current.fired = false; // le clic qui suit l'appui long n'ouvre pas l'étiquette
-            else onPick(l.id);
+            else if (!newTab(e, { name: 'label', id: l.id })) onPick(l.id);
           }}
+          onAuxClick={(e) => void newTab(e, { name: 'label', id: l.id })}
+          onMouseDown={noAutoscroll}
           onContextMenu={(e) => {
             e.preventDefault();
             if (!press.current.fired) onMenu(l, { x: e.clientX, y: e.clientY });
@@ -248,7 +262,7 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
             {FOLDERS.map((f) => {
               const n = folderCount(f, mailboxes);
               return (
-                <button key={f} type="button" className={'nav-item' + (folder === f ? ' active' : '')} aria-current={folder === f ? 'page' : undefined} onClick={() => onNavigate({ name: 'folder', folder: f })}>
+                <button key={f} type="button" className={'nav-item' + (folder === f ? ' active' : '')} aria-current={folder === f ? 'page' : undefined} {...navProps({ name: 'folder', folder: f }, onNavigate)}>
                   <Icon name={ICONS[f]} size={17} className="ico" />
                   <span className="txt">{t.folders[f]}</span>
                   {n > 0 && (loading ? <span className="sk sk-count" /> : <span className="count">{n}</span>)}
@@ -267,11 +281,11 @@ export function Sidebar({ user, accounts, accountId, onSwitchAccount, mailboxes,
           </nav>
           <nav className="nav-section" aria-label={t.nav.spaces}>
             <div className="label">{t.nav.spaces}</div>
-            <button type="button" className={'nav-item' + (route.name === 'agenda' ? ' active' : '')} aria-current={route.name === 'agenda' ? 'page' : undefined} onClick={() => onNavigate({ name: 'agenda' })}>
+            <button type="button" className={'nav-item' + (route.name === 'agenda' ? ' active' : '')} aria-current={route.name === 'agenda' ? 'page' : undefined} {...navProps({ name: 'agenda' }, onNavigate)}>
               <Icon name="calendar" size={17} className="ico" />
               <span className="txt">{t.nav.agenda}</span>
             </button>
-            <button type="button" className={'nav-item' + (route.name === 'contacts' ? ' active' : '')} aria-current={route.name === 'contacts' ? 'page' : undefined} onClick={() => onNavigate({ name: 'contacts', tab: 'contacts' })}>
+            <button type="button" className={'nav-item' + (route.name === 'contacts' ? ' active' : '')} aria-current={route.name === 'contacts' ? 'page' : undefined} {...navProps({ name: 'contacts', tab: 'contacts' }, onNavigate)}>
               <Icon name="users" size={17} className="ico" />
               <span className="txt">{t.nav.contacts}</span>
             </button>

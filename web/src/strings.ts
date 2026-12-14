@@ -100,6 +100,7 @@ export const t = {
       {
         title: 'Navigation',
         items: [
+          { keys: ['↑', '↓'], alt: true, desc: 'Parcourir la liste sans ouvrir' },
           { keys: ['J'], desc: 'Conversation suivante' },
           { keys: ['K'], desc: 'Conversation précédente' },
           { keys: ['Entrée'], desc: 'Ouvrir la conversation' },
