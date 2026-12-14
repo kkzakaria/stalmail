@@ -2232,7 +2232,8 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 .composer .msg-error { margin: 4px 14px; }
 .composer .cmp-discard { margin-left: auto; }
 .composer-attach { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 14px; }
-.composer-attach .attach { max-width: 230px; }
+/* Largeur fixe : la carte ne bouge pas quand « 13,7 Mo sur 22,6 Mo » change de longueur (place pour « 999,9 Mo sur 999,9 Mo »). */
+.composer-attach .attach { width: 260px; max-width: 100%; }
 .composer-attach .attach-tx { flex: 1; }
 .composer-attach .attach--queued .fi { background: var(--muted); }
 .composer-attach .attach-bar { height: 4px; margin: 5px 0 4px; border-radius: 2px; overflow: hidden; background: var(--accent-softer); }
