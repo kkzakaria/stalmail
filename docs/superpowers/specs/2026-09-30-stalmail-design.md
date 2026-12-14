@@ -46,17 +46,25 @@ date, squelettes), Reader, Composer, Settings, Help, étapes email → mot de pa
 
 ```
 stalmail/
-├── web/                 # SPA Vite + React + TypeScript (plan 3 : jmap/, Login, Inbox provisoire)
+├── web/                 # SPA Vite + React + TypeScript (src/jmap, src/app, src/ui ; e2e/ Playwright, e2e/seed.ts)
 ├── design/              # prototype de référence
-├── scripts/seed.ts      # injection de N mails via Email/import (plan 4)
-├── scripts/dev-stalwart.sh  # Stalwart local prêt pour `vite dev` (alice, compte TOTP, client OAuth)
-├── tests/               # unit.sh, stack.sh, e2e-install.sh (§8.4)
+├── setup/               # assistant d'installation web (server.py, wizard.py, Caddyfile) — spec 2026-12-09
+├── setup.sh             # installation en une ligne (curl … | sudo bash) : prérequis, clone, assistant web
+├── scripts/dev-stalwart.sh       # Stalwart local prêt pour `vite dev` (alice, compte TOTP, client OAuth)
+├── scripts/check-stalwart-pin.sh # CI : empreinte de l'image Stalwart épinglée
+├── scripts/ci-wait-ports.sh      # CI : ports libres avant les tests de bout en bout
+├── tests/               # unit.sh, stack.sh, e2e-install.sh (§8.4), e2e-web.sh, e2e-migrate.sh, e2e-setup.sh,
+│                        # setup-unit.sh, test_setup.py, fixtures/
 ├── spikes/              # spikes de validation (FINDINGS.md)
+├── docs/superpowers/    # specs/ et plans/ (conception et plans de chaque version)
 ├── Dockerfile           # build web/ → image caddy:2 + dist/ + Caddyfile
 ├── Caddyfile
 ├── docker-compose.yml
 ├── compose.dev.yml      # Stalwart seul, pour `vite dev`
+├── compose.setup.yml    # surcharge pendant l'assistant web : ouvre /setup/ dans stalmail-web
 ├── install.sh
+├── upgrade-stops        # versions de passage obligatoires pour `upgrade` (spec 2026-11-01)
+├── release-signers      # clés SSH autorisées à signer les étiquettes de version
 ├── VERSION              # version du produit (source de STALMAIL_VERSION)
 ├── README.md
 └── CHANGELOG.md

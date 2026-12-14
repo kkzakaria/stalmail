@@ -33,7 +33,7 @@ import { chime, summary, systemNotify, unlockOnFirstGesture } from './notify';
 import { applyAppearance, getPrefs, usePrefs } from './prefs';
 import { watchUpdate } from './update';
 import { alertContent, disableReminders, enableReminders, getReminders, notifyAlert, reminderPrompt, startMissedCheck, startReminders, writeAlertIndex } from './reminders';
-import { navigate, useRoute, withThread, type Route } from './route';
+import { navigate, newTab, useRoute, withThread, type Route } from './route';
 import { applyTheme, getTheme, type Theme } from './theme';
 import { useMailView } from './useMailView';
 import { useMedia } from './useMedia';
@@ -621,6 +621,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
               onSort={() => mv.setSort((d) => (d === 'desc' ? 'asc' : 'desc'))}
               onRefresh={() => void refresh()}
               onOpen={(id) => (inDrafts ? void openDraft(id) : openThread(id))}
+              onOpenTab={inDrafts ? undefined : (id, e) => newTab(e, withThread(route, id))}
               onMore={() => void store.loadMore()}
               onCheck={(id, range) => mv.toggleCheck(id, order, range)}
               onCheckAll={() => mv.toggleAll(order)}

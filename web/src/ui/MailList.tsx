@@ -49,6 +49,7 @@ interface RowProps {
   acts: ViewActions;
   rowRef: (threadId: string, el: HTMLDivElement | null) => void;
   onOpen: (threadId: string) => void;
+  onTab: (threadId: string, e: MouseEvent) => boolean;
   onCheck: (threadId: string, range: boolean) => void;
   onAct: (a: Action, threadIds: string[]) => void;
   onMenu: (threadId: string, at: Point) => void;
@@ -56,7 +57,7 @@ interface RowProps {
 
 // Ligne mémorisée (spec §8.3) : avec des props stables, ouvrir un fil ou charger une page ne réaffiche que les lignes
 // qui changent, pas les milliers déjà chargées.
-const Row = memo(function Row({ item, labels, lead, selected, checked, focusable, pos, size, selecting, touch, acts, rowRef, onOpen, onCheck, onAct, onMenu }: RowProps) {
+const Row = memo(function Row({ item, labels, lead, selected, checked, focusable, pos, size, selecting, touch, acts, rowRef, onOpen, onTab, onCheck, onAct, onMenu }: RowProps) {
   const unread = !item.keywords.$seen;
   const flagged = !!item.keywords.$flagged;
   const pinned = !!item.keywords.$pinned;
@@ -74,6 +75,7 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
       sw.consumed.current = false;
       return;
     }
+    if (!selecting && !e.shiftKey && onTab(item.threadId, e)) return; // Ctrl/Cmd+clic : nouvel onglet
     if (selecting || e.shiftKey) {
       e.preventDefault();
       onCheck(item.threadId, e.shiftKey);
@@ -101,6 +103,12 @@ const Row = memo(function Row({ item, labels, lead, selected, checked, focusable
         if (!touch) onMenu(item.threadId, { x: e.clientX, y: e.clientY });
       }}
       onClick={click}
+      onAuxClick={(e) => {
+        if (!selecting) onTab(item.threadId, e); // clic molette : nouvel onglet
+      }}
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault(); // pas de défilement automatique du clic molette
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
@@ -204,6 +212,7 @@ export interface MailListProps {
   onSort: () => void;
   onRefresh: () => void;
   onOpen: (threadId: string) => void;
+  onOpenTab?: (threadId: string, e: MouseEvent) => boolean; // absent : pas de nouvel onglet (brouillons)
   onMore: () => void;
   onCheck: (threadId: string, range: boolean) => void;
   onCheckAll: () => void;
@@ -275,6 +284,7 @@ export function MailList(p: MailListProps) {
     });
   }, []);
   const onOpen = useCallback((id: string) => latest.current.onOpen(id), []);
+  const onTab = useCallback((id: string, e: MouseEvent) => latest.current.onOpenTab?.(id, e) ?? false, []);
   const onCheck = useCallback((id: string, range: boolean) => latest.current.onCheck(id, range), []);
   const onAct = useCallback((a: Action, ids: string[]) => latest.current.onAct(a, ids), []);
   const onMenu = useCallback((id: string, at: Point) => latest.current.onMenu(id, at), []);
@@ -519,6 +529,7 @@ export function MailList(p: MailListProps) {
                     acts={p.acts}
                     rowRef={setRow}
                     onOpen={onOpen}
+                    onTab={onTab}
                     onCheck={onCheck}
                     onAct={onAct}
                     onMenu={onMenu}
