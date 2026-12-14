@@ -327,7 +327,12 @@ class ServerTest(unittest.TestCase):
         h.update(headers or {})
         h = {k: v for k, v in h.items() if v is not None}
         c = UConn(self.sock)
-        c.request(method, "/setup/api" + path, data, h)
+        try:
+            c.request(method, "/setup/api" + path, data, h)
+        except (BrokenPipeError, ConnectionResetError):
+            # Refus sur les en-têtes (403, 401…) : le serveur répond sans lire le corps et ferme ; Python 3.14
+            # envoie le corps à part, après les en-têtes. La réponse est déjà dans le tampon : on la lit.
+            pass
         r = c.getresponse()
         out = r.read()
         c.close()
