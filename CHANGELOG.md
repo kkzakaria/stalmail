@@ -5,6 +5,9 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+### Corrigé
+- Éditeur : la carte d'une pièce jointe en cours d'ajout garde une largeur fixe ; elle ne s'allonge ni ne rétrécit plus avec le texte « 13,7 Mo sur 22,6 Mo », qui n'est plus coupé.
+
 ## [1.4.3] - 2026-12-12
 
 ### Modifié
