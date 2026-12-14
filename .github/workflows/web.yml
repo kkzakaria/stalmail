@@ -44,5 +44,5 @@ jobs:
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: web
       - name: Ports libres
-        run: bash scripts/ci-wait-ports.sh
+        run: bash scripts/ci-wait-ports.sh 25 80 465 993 4190 8443 10443 # webmail sur 10443 (tests/e2e-web.sh)
       - run: bash tests/e2e-web.sh
