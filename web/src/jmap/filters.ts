@@ -30,9 +30,12 @@ export function normalizeEntry(input: string): string | null {
 
 export const senderOf = (a: { name?: string | null; email: string }): string => a.email.trim().toLowerCase();
 
-const FREE = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.fr', 'live.com', 'live.fr',
-  'yahoo.com', 'yahoo.fr', 'icloud.com', 'me.com', 'orange.fr', 'wanadoo.fr', 'free.fr', 'sfr.fr', 'laposte.net',
-  'gmx.com', 'gmx.fr', 'proton.me', 'protonmail.com', 'aol.com']);
+const FREE = new Set([
+  'gmail.com', 'googlemail.com', 'outlook.com', 'outlook.fr', 'hotmail.com', 'hotmail.fr',
+  'live.com', 'live.fr', 'msn.com', 'yahoo.com', 'yahoo.fr', 'icloud.com',
+  'me.com', 'orange.fr', 'wanadoo.fr', 'free.fr', 'sfr.fr', 'laposte.net',
+  'gmx.fr', 'gmx.com', 'proton.me', 'protonmail.com',
+]);
 export const isFreeMail = (domain: string): boolean => FREE.has(domain.trim().toLowerCase());
 
 // adresse exacte, ou domaine et sous-domaines si l'entrée commence par '@'
@@ -71,8 +74,11 @@ export function ruleToForm(r: MailRule): RuleForm | null {
   if (!empty(c.matchAny) || !empty(c.matchNone)) return null;
   const all = Object.values((c.matchAll ?? {}) as Record<string, Record<string, unknown>>);
   if (all.length !== 1) return null;
-  const t = all[0], field = FIELD[t['@type'] as string];
-  if (!field) return null;
+  const t = all[0];
+  if (!t || typeof t !== 'object') return null;
+  const type = t['@type'] as string;
+  if (!Object.hasOwn(FIELD, type)) return null;
+  const field = FIELD[type];
   const op = t.operator as string;
   if (!(field === 'subject' ? ['contains', 'is'] : ['is', 'contains', 'domain']).includes(op)) return null;
   const values = keysOf(t.values);

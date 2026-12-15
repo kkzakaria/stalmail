@@ -22,6 +22,12 @@ test('matchesSender', () => {
   expect(matchesSender('@x.fr', 'a@xx.fr')).toBe(false);
   expect(matchesSender('a@x.fr', 'A@X.FR')).toBe(true);
 });
+test('isFreeMail : les 22 domaines du brief', () => {
+  const D = 'gmail.com googlemail.com outlook.com outlook.fr hotmail.com hotmail.fr live.com live.fr msn.com yahoo.com yahoo.fr icloud.com me.com orange.fr wanadoo.fr free.fr sfr.fr laposte.net gmx.fr gmx.com proton.me protonmail.com'.split(' ');
+  expect(D).toHaveLength(22);
+  for (const d of D) expect(isFreeMail(d)).toBe(true);
+  expect(isFreeMail('aol.com')).toBe(false);
+});
 test('isFreeMail', () => { expect(isFreeMail('GMAIL.com')).toBe(true); expect(isFreeMail('exemple.fr')).toBe(false); });
 const form: RuleForm = { name: 'Factures', field: 'from', op: 'domain', values: ['fournisseur.fr'], moveTo: 'f', labels: ['g'], seen: true, flag: false };
 test('formToRule → ruleToForm : aller-retour sans perte', () => {
@@ -41,6 +47,9 @@ test('ruleToForm : null hors sous-ensemble', () => {
     { actions: { moveTo: { f: true, h: true } } },
     { actions: { addKeywords: { $seen: true, perso: true } } },
     { actions: { stopProcessing: true } },
+    { conditions: { matchAll: { '0': null } } },
+    { conditions: { matchAll: { '0': 'x' } } },
+    { conditions: { matchAll: { '0': { '@type': 'constructor', operator: 'is', values: { a: true } } } } },
   ];
   for (const c of cases) expect(ruleToForm({ ...base, ...c } as MailRule)).toBeNull();
 });
