@@ -5,6 +5,16 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-15
+
+### Ajouté
+- Webmail : rubrique « Tri et alertes » dans les réglages : règles de tri (Sieve), expéditeurs bloqués ou toujours acceptés, réponse automatique avec dates facultatives.
+- Webmail : actions de message « Bloquer l'expéditeur », « Toujours accepter cet expéditeur » et « Filtrer les messages similaires » ; bandeau « Réponse automatique active » (ou programmée) en haut de la liste, avec un bouton pour la désactiver.
+- Aide : entrée « Tri et alertes ».
+
+### Migration
+- Rien à faire : `./install.sh upgrade latest`. Si vous avez un script Sieve personnel actif, ajoutez `include "managed";` pour garder vos filtres en plus des règles.
+
 ## [1.4.5] - 2026-12-14
 
 ### Ajouté
