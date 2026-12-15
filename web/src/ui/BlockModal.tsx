@@ -34,7 +34,7 @@ export function BlockModal({ target, domainOk, warn, onCancel, onConfirm }: {
         {warn && <p className="modal-d">{t.filters.sieveWarning}</p>}
         <div className="modal-actions">
           <button type="button" className="btn-soft" onClick={onCancel}>{t.block.cancel}</button>
-          <button type="button" className="btn-danger" onClick={() => onConfirm(domain ? '@' + d : target)}>{t.block.confirm}</button>
+          <button type="button" className="btn-danger" onClick={() => onConfirm(domain && domainOk ? '@' + d : target)}>{t.block.confirm}</button>
         </div>
       </div>
     </div>

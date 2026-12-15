@@ -26,7 +26,7 @@ import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
 import { createFiltersApi, matchesSender, type RuleForm, type SenderKind } from '../jmap/filters';
 import { BlockModal } from '../ui/BlockModal';
-import { applySender, canBlockDomain } from './block';
+import { applySender, canBlockDomain, StillListed } from './block';
 import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
 import { rememberAccount } from './account';
@@ -118,9 +118,11 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const filtersApi = useMemo(() => createFiltersApi(client), [client]);
   const shared = !!session && session.accountId !== session.primaryAccountId;
   // Adresses de l'utilisateur (identités + identifiant de connexion), minuscules : leurs messages ne sont jamais déplacés.
-  const mine = useMemo(() => [...new Set([...addresses, username.toLowerCase()])].filter(Boolean), [addresses, username]);
+  // Vide tant que les identités ne sont pas chargées : les actions sont alors masquées.
+  const mine = useMemo(() => (addresses.length ? [...new Set([...addresses, username.toLowerCase()])].filter(Boolean) : []), [addresses, username]);
+  const direct = useRef(false); // « Toujours accepter » direct en cours : pas de double clic
   const folder = route.name === 'folder' ? route.folder : null;
-  const [sender, setSender] = useState<{ kind: 'block' | 'accept'; target: string; threadId: string; warn: boolean } | null>(null);
+  const [sender, setSender] = useState<{ kind: 'block' | 'accept'; target: string; threadId: string; warn: boolean; mine: string[] } | null>(null);
   const [editRule, setEditRule] = useState<RuleForm | null>(null);
   // Couleurs d'étiquettes propres au compte actif (identifiants de boîtes communs d'un compte à l'autre).
   const colorScope = shared ? session.accountId : undefined;
@@ -310,6 +312,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     calendar.reset();
     identityLoad.current = null;
     setIdentity(null);
+    setAddresses([]);
     setCanSend(true);
     navigate({ name: 'folder', folder: 'inbox' });
     setBoot((b) => b + 1);
@@ -405,7 +408,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   );
 
   // Bloquer / toujours accepter : liste + déplacement des seuls messages de l'expéditeur, Annuler défait les deux.
-  const applyToSender = async (list: SenderKind, entry: string, id: string) => {
+  const applyToSender = async (list: SenderKind, entry: string, id: string, mine: string[]) => {
     setSender(null);
     const wholeThread = s.thread?.id === id && s.thread.emails.every((e) => e.from?.[0] && matchesSender(entry, e.from[0].email));
     try {
@@ -415,15 +418,34 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       mv.clearChecks();
       show(list === 'blocked' ? t.block.blocked : t.block.accepted, { label: t.toast.undo, run: () => void r.undo().catch(() => show(t.toast.undoFailed)) });
     } catch (e) {
-      if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
+      if (e instanceof StillListed) show(t.block.stillListed);
+      else if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
     }
   };
   // L'avertissement Sieve ne vaut que si un script personnel est actif ; sans lui, « accepter » agit sans confirmation.
   const askSender = async (kind: 'block' | 'accept', target: string, id: string) => {
-    const warn = await filtersApi.foreignSieve().catch(() => false);
-    if (kind === 'accept' && !warn) return void applyToSender('safe', target, id);
-    setSender({ kind, target, threadId: id, warn });
+    if (direct.current) return;
+    direct.current = true;
+    try {
+      // Adresses relues au clic (jamais depuis la fermeture du rendu) : un déplacement ne doit pas toucher un message de l'utilisateur.
+      let own: string[];
+      try {
+        own = [...new Set([...(await loadIdentities(client)).map((x) => x.email.toLowerCase()), username.toLowerCase()])].filter(Boolean);
+      } catch {
+        return show(t.toast.failed);
+      }
+      if (!own.length) return show(t.toast.failed);
+      const warn = await filtersApi.foreignSieve().catch(() => false);
+      if (kind === 'accept' && !warn) return await applyToSender('safe', target, id, own);
+      setSender({ kind, target, threadId: id, warn, mine: own });
+    } finally {
+      direct.current = false;
+    }
   };
+  // Identités non chargées (échec au démarrage) : relance à l'ouverture d'un menu ou d'une conversation.
+  useEffect(() => {
+    if (s.status === 'ready' && !addresses.length && (rowMenu || threadId)) void ensureIdentity();
+  }, [rowMenu, threadId, addresses.length, s.status, ensureIdentity]);
   const similar = (target: string) => {
     setEditRule({ name: '', field: 'from', op: 'is', values: [target], moveTo: null, labels: [], seen: false, flag: false });
     navigate({ name: 'settings', section: 'filters' });
@@ -757,10 +779,10 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
         )}
       </div>
       {sender?.kind === 'block' && (
-        <BlockModal target={sender.target} domainOk={canBlockDomain(sender.target, mine)} warn={sender.warn} onCancel={() => setSender(null)} onConfirm={(entry) => void applyToSender('blocked', entry, sender.threadId)} />
+        <BlockModal target={sender.target} domainOk={canBlockDomain(sender.target, sender.mine)} warn={sender.warn} onCancel={() => setSender(null)} onConfirm={(entry) => void applyToSender('blocked', entry, sender.threadId, sender.mine)} />
       )}
       {sender?.kind === 'accept' && (
-        <ConfirmModal icon="check" title={t.block.acceptTitle} text={`${t.block.acceptText(sender.target)} ${t.filters.sieveWarning}`} cancel={t.block.cancel} confirm={t.block.acceptConfirm} primary onCancel={() => setSender(null)} onConfirm={() => void applyToSender('safe', sender.target, sender.threadId)} />
+        <ConfirmModal icon="check" title={t.block.acceptTitle} text={`${t.block.acceptText(sender.target)} ${t.filters.sieveWarning}`} cancel={t.block.cancel} confirm={t.block.acceptConfirm} primary onCancel={() => setSender(null)} onConfirm={() => void applyToSender('safe', sender.target, sender.threadId, sender.mine)} />
       )}
       {confirm?.kind === 'logout' && (
         <ConfirmModal icon="logout" title={t.logout.title} text={t.logout.text} cancel={t.logout.cancel} confirm={t.logout.confirm} onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); void disableReminders(client).finally(onLogout); }} />

@@ -30,7 +30,7 @@ export function RowMenu({ item, labels, acts, touch, at, folder, mine, shared, o
   const [tab, setTab] = useState<'actions' | 'labels'>('actions');
   const ids = [item.threadId];
   const target = blockTarget([item], mine); // seul l'email de tête est connu
-  const mayBlock = canBlock(folder, target, shared);
+  const mayBlock = mine.length > 0 && canBlock(folder, target, shared); // `mine` vide : identités pas encore chargées
   const flagged = !!item.keywords.$flagged;
   const active = labels.filter((l) => item.mailboxIds[l.id]).map((l) => l.id);
   const run = (f: () => void) => () => {

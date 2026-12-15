@@ -236,6 +236,7 @@ export const t = {
     acceptText: (a: string) => `Les messages de ${a} ne seront plus classés en Indésirables.`,
     acceptConfirm: 'Accepter',
     accepted: 'Expéditeur accepté',
+    stillListed: 'Le déplacement a échoué et l’expéditeur reste dans la liste : retirez-le dans Réglages, Tri et alertes.',
   },
   settings: {
     title: 'Réglages',

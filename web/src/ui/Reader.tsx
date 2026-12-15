@@ -277,7 +277,7 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
   };
   const close = () => setMenu(null);
   const target = blockTarget(emails, mine);
-  const mayBlock = canBlock(folder, target, shared);
+  const mayBlock = mine.length > 0 && canBlock(folder, target, shared); // `mine` vide : identités pas encore chargées
   const items = last && (
     <>
       <button type="button" className="pop-item" onClick={() => { close(); onAct({ type: 'seen', on: false }, ids); onBack(); }}>

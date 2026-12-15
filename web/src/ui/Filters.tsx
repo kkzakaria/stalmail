@@ -200,7 +200,8 @@ function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone
 }) {
   // id null : création (éventuellement préremplie par editRule)
   const [editing, setEditing] = useState<{ id: string | null; form: RuleForm } | null>(editRule ? { id: null, form: editRule } : null);
-  useEffect(() => { if (editRule) setEditing({ id: null, form: editRule }); }, [editRule]);
+  // Consommée : l'état de l'application est vidé pour que l'éditeur ne se rouvre pas à la visite suivante.
+  useEffect(() => { if (editRule) { setEditing({ id: null, form: editRule }); onEditRuleDone(); } }, [editRule]); // eslint-disable-line react-hooks/exhaustive-deps
   const closeEditor = () => { setEditing(null); onEditRuleDone(); };
   const save = async (f: RuleForm) => {
     const rule = formToRule(f);
