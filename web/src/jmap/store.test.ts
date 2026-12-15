@@ -5,7 +5,7 @@ import { createStore } from './store';
 
 type Args = Record<string, any>;
 type Res = Record<string, unknown> | ['error', Record<string, unknown>];
-type Item = EmailState & { threadId: string; subject: string; from: null; to: null; receivedAt: string; preview: string; hasAttachment: boolean };
+type Item = EmailState & { threadId: string; subject: string; from: { email: string }[] | null; to: null; receivedAt: string; preview: string; hasAttachment: boolean };
 
 const mb = (id: string, role: string | null, name = id): Mailbox => ({ id, name, role, parentId: null, sortOrder: 0, totalEmails: 0, unreadEmails: 0, totalThreads: 0, unreadThreads: 0 });
 const MAILBOXES = [mb('in', 'inbox'), mb('tr', 'trash'), mb('jk', 'junk'), mb('lb', null, 'Projets')];
@@ -293,6 +293,37 @@ describe('store', () => {
     expect(srv.calls('Email/set')[1].args).toEqual({ update: { e2: { 'mailboxIds/in': true, 'mailboxIds/archive': null } } });
     expect(srv.db.get('e2')!.mailboxIds).toEqual({ in: true, lb: true });
     expect(threads(s)).toEqual(['t1', 't2']);
+  });
+
+  it('act spam only from : seuls les messages de l’expéditeur bougent, jamais ceux de l’utilisateur', async () => {
+    const mk = () => fakeServer([
+      item(1, { threadId: 't', from: [{ email: 'promo@x.fr' }] }),
+      item(2, { threadId: 't', from: [{ email: 'moi@x.fr' }] }),
+      item(3, { threadId: 't', from: [{ email: 'Promo@X.fr' }] }),
+      item(4, { threadId: 't', from: null }),
+    ]);
+    for (const from of ['promo@x.fr', '@x.fr']) {
+      const srv = mk();
+      const s = await ready(srv);
+      const undo = await s.act({ type: 'spam' }, ['t'], { from, except: ['moi@x.fr'] });
+      expect(srv.calls('Email/get').find((c) => c.id === 'g')!.args.properties).toContain('from');
+      const spam = { mailboxIds: { jk: true }, 'keywords/$junk': true, 'keywords/$notjunk': null };
+      expect(srv.calls('Email/set')[0].args).toEqual({ update: { e1: spam, e3: spam } });
+      expect(srv.db.get('e2')!.mailboxIds).toEqual({ in: true });
+      expect(srv.db.get('e4')!.mailboxIds).toEqual({ in: true });
+      await undo!();
+      expect(Object.keys(srv.calls('Email/set')[1].args.update)).toEqual(['e1', 'e3']);
+      expect(srv.db.get('e1')!.mailboxIds).toEqual({ in: true });
+    }
+  });
+
+  it('ensureArchive : renvoie l’id d’Archive, créée une seule fois', async () => {
+    const srv = fakeServer([item(1)]);
+    const s = await ready(srv);
+    const ids = await Promise.all([s.ensureArchive(), s.ensureArchive()]);
+    expect(ids).toEqual(['archive', 'archive']);
+    expect(await s.ensureArchive()).toBe('archive');
+    expect(srv.calls('Mailbox/set')).toHaveLength(1);
   });
 
   it('Annuler ne défait que l’action : une modification faite ailleurs entre-temps est conservée (issue #10)', async () => {
