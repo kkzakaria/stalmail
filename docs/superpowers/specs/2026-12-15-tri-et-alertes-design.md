@@ -97,16 +97,17 @@ Stalwart 1.2.4 (version de production) gère tout côté serveur, sans que le we
   `urn:ietf:params:jmap:vacationresponse`) dans `using`.
 - Chargement à l'ouverture de la rubrique (pas de push : pas de `changes` pour ces objets) ; erreurs affichées dans
   la carte concernée, sans bloquer les autres.
-- Une erreur `unknownMethod` / `forbidden` (serveur plus ancien, rôle modifié par l'administrateur) masque la carte
-  avec une phrase d'explication ; le reste du webmail n'est pas touché.
+- Une erreur au chargement d'une carte (serveur plus ancien qui refuse la capacité, `forbidden`, réseau) remplace
+  cette carte par une phrase d'explication ; les autres cartes et le reste du webmail ne sont pas touchés.
 - `VacationResponse` est aussi lu au démarrage du compte principal et après chaque enregistrement, pour le rappel de
   la liste (§5.2) ; pas d'actualisation automatique au-delà (un changement fait ailleurs apparaît au prochain
   chargement).
 - **Script personnel** : à l'ouverture de la rubrique, `SieveScript/get` ; s'il existe un script actif autre que
-  `managed`, son contenu est lu (blob) et cherché pour `include "managed"`. S'il ne l'inclut pas, un avertissement en
-  tête de la rubrique dit que la première règle, entrée de liste ou réponse automatique enregistrée le remplacera
-  (§2) ; la même phrase figure dans la confirmation de « Bloquer l'expéditeur ». Si `SieveScript/get` échoue : pas
-  d'avertissement (cas d'un serveur sans Sieve, où il n'y a rien à casser).
+  `managed`, son contenu est lu (blob, sur le compte principal) et cherché pour `include "managed"`. S'il ne l'inclut
+  pas, **ou si son contenu ne peut pas être lu**, un avertissement en tête de la rubrique dit que la première règle,
+  entrée de liste ou réponse automatique enregistrée le remplacera (§2) ; la même phrase figure dans la confirmation
+  de « Bloquer l'expéditeur » et de « Toujours accepter cet expéditeur ». Seul un échec de `SieveScript/get`
+  lui-même supprime l'avertissement (serveur sans Sieve : rien à casser).
 
 ### 5.2 Rubrique « Tri et alertes » (`Settings.tsx`)
 
@@ -145,6 +146,7 @@ Tri et alertes
 (`textBody` ; pas d'éditeur riche en 1.5.0). Si la réponse existante a un `htmlBody` (rédigée ailleurs), la carte le
 dit (« Rédigée ailleurs avec mise en forme : l'enregistrer ici la remplacera par ce texte ») et l'enregistrement met
 `htmlBody` à `null`, pour que le texte affiché soit bien celui envoyé.
+« Désactiver » (bandeau) n'envoie que `isEnabled: false`, pour ne pas écraser une modification faite ailleurs.
 Rappel en haut de la liste de messages, pour ne pas l'oublier : « Réponse automatique active — Désactiver » quand
 `isEnabled` et que la date de fin n'est pas passée ; « Réponse automatique programmée à partir du … » si la date de
 début est à venir.
@@ -171,8 +173,10 @@ Une phrase, deux parties :
   suffit (« l'une de »). Stockée dans `conditions.matchAll` avec un seul test.
 - **Alors** (au moins une) :
   - `ranger dans` un dossier : Archivés, Corbeille, Indésirables (`moveTo`, par rôle) ou une étiquette comme dossier
-    unique ;
-  - `ajouter l'étiquette` … (une ou plusieurs ; `copyTo` : le message reste aussi dans la boîte de réception) ;
+    unique. **Corbeille seulement si l'essai préalable (§8) montre que le message y arrive** : la documentation dit
+    « `moveTo` with `b` deletes a message », et une suppression définitive serait un `discard` déguisé ;
+  - `ajouter l'étiquette` … (une ou plusieurs ; le message reste aussi dans la boîte de réception : `copyTo`, ou
+    `moveTo` {boîte de réception, étiquette} selon l'essai préalable ; jamais un simple déplacement) ;
   - `marquer comme lu` (`addKeywords.$seen`) ;
   - `ajouter aux favoris` (`addKeywords.$flagged`).
 - **Nom** : proposé depuis la phrase, modifiable.
@@ -191,7 +195,8 @@ Dans le menu « Plus » du lecteur et le menu contextuel d'une ligne :
 - **Bloquer l'expéditeur** : l'expéditeur visé est celui du dernier message de la conversation qui n'est pas de
   l'utilisateur. Confirmation qui montre cette adresse et propose aussi « tout le domaine @… » (sauf domaines de
   messagerie grand public : gmail.com, outlook.*, hotmail.*, yahoo.*, icloud.com, orange.fr, free.fr, laposte.net…,
-  où seule l'adresse est proposée). Effet : ajout à la liste **et** les messages **de cet expéditeur** dans la
+  **et sauf le domaine de l'une des adresses de l'utilisateur** — on ne bloque pas ses collègues d'un clic : seule
+  l'adresse est alors proposée). Les messages de l'utilisateur ne sont jamais déplacés, quel que soit le choix. Effet : ajout à la liste **et** les messages **de cet expéditeur** dans la
   conversation sont déplacés vers Indésirables (les réponses de l'utilisateur et des autres participants restent en
   place). Toast « Expéditeur bloqué · Annuler » : Annuler retire l'entrée (et remet l'entrée sûre retirée, s'il y en
   avait une) et annule le déplacement. Absent dans Envoyés, Brouillons, quand tous les messages sont de
@@ -231,8 +236,11 @@ clavier en 1.5.0).
 
 - Découpage des composants (une carte par fichier ou non), noms internes, styles (en reprenant `set-*` de la maquette
   `design/mail-settings.jsx`).
-- Vérifier sur l'installation de test, avant de coder l'éditeur, que `copyTo` vers une étiquette donne **un seul**
-  message avec deux `mailboxIds` (boîte de réception + étiquette) et non deux copies ; sinon, se rabattre sur
-  `moveTo` vers l'étiquette et le dire dans la PR.
+- **Essai préalable obligatoire**, sur l'installation de test, avant tout code (plan, tâche 0) :
+  1. `moveTo` Corbeille → le message est-il dans la Corbeille ? Sinon, retirer Corbeille de l'éditeur ;
+  2. `copyTo` étiquette → un seul message avec deux `mailboxIds` ? Sinon essayer `moveTo` {boîte de réception,
+     étiquette} ; si aucun ne garde le message en boîte de réception, retirer « ajouter l'étiquette » et le dire ;
+  3. étiquette citée par une règle puis supprimée → où arrive le message suivant ? S'il n'arrive pas en boîte de
+     réception, la suppression d'une étiquette citée par une règle avertit et propose de désactiver la règle.
 - Format des dates de `VacationResponse` (UTCDate) et fuseau : reprendre les utilitaires de l'agenda.
 - Liste exacte des domaines grand public (courte, en dur).
