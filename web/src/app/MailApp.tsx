@@ -24,7 +24,7 @@ import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
-import { createFiltersApi, matchesSender, type RuleForm, type SenderKind } from '../jmap/filters';
+import { createFiltersApi, matchesSender, vacationState, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
 import { BlockModal } from '../ui/BlockModal';
 import { applySender, canBlockDomain, StillListed } from './block';
 import { Settings } from '../ui/Settings';
@@ -117,6 +117,30 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const account = session?.accounts.find((a) => a.id === session.accountId);
   const filtersApi = useMemo(() => createFiltersApi(client), [client]);
   const shared = !!session && session.accountId !== session.primaryAccountId;
+  // Réponse automatique (compte principal seulement) : relue au démarrage, après enregistrement, à la reconnexion et au retour d'onglet.
+  const [vacation, setVacation] = useState<Vacation | null>(null);
+  const readVacation = useCallback(() => {
+    if (shared || !client.session()) return;
+    void filtersApi.vacation().then(setVacation, () => undefined); // échec : le bandeau garde son état
+  }, [shared, client, filtersApi]);
+  const vacationRef = useRef(readVacation);
+  vacationRef.current = readVacation;
+  useEffect(() => {
+    if (shared) return setVacation(null);
+    const on = () => document.visibilityState === 'visible' && vacationRef.current();
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, [shared]);
+  const vstate = vacation && !shared ? vacationState(vacation, new Date()) : null;
+  const stopVacation = async () => {
+    try {
+      await filtersApi.setVacation({ isEnabled: false });
+      setVacation((v) => (v ? { ...v, isEnabled: false } : v));
+      show(t.filters.vacationOff);
+    } catch {
+      show(t.filters.vacationOffFailed);
+    }
+  };
   // Adresses de l'utilisateur (identités + identifiant de connexion), minuscules : leurs messages ne sont jamais déplacés.
   // Vide tant que les identités ne sont pas chargées : les actions sont alors masquées.
   const mine = useMemo(() => (addresses.length ? [...new Set([...addresses, username.toLowerCase()])].filter(Boolean) : []), [addresses, username]);
@@ -166,13 +190,14 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       if (cancelled || !client.session()) return;
       void contacts.load(); // un échec n'affecte pas le courrier (état 'error')
       void calendar.load(); // idem ; sans le scope calendars : état 'off'
+      vacationRef.current();
       // Service worker, abonnement Web Push renouvelé (clé VAPID de la session) ; rien sans le scope calendars.
       if (client.session()!.calendars) stopReminders = startReminders(client);
       const types = `Email,Mailbox,ContactCard${client.session()!.calendars ? ',Calendar,CalendarEvent,CalendarAlert' : ''}`;
       push = startPush({
         types, url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed,
         onChange: () => { void store.sync(); void contacts.sync(); void calendar.sync(); },
-        onReconnect: () => updates.current?.check(),
+        onReconnect: () => { updates.current?.check(); vacationRef.current(); },
         onCalendarAlert: (a) => {
           const ev = calendar.getState().events.find((e) => e.id === a.calendarEventId);
           void notifyAlert(a, ev, () => openAlert(a), (title, body) => {
@@ -635,7 +660,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             labelOps={labelOps}
             filters={shared ? null : filtersApi}
             mailboxes={s.mailboxes}
-            onVacationChange={() => undefined} // Task 7 : rappel en tête de liste
+            onVacationChange={setVacation}
             editRule={editRule}
             onEditRuleDone={() => setEditRule(null)}
             ensureArchive={store.ensureArchive}
@@ -654,7 +679,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             onRelogin={onLogout}
           />
         ) : route.name === 'help' ? (
-          <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
+          <Help onClose={leave} onOpenNav={() => setNavOpen(true)} onOpenFilters={() => navigate({ name: 'settings', section: 'filters' })} />
         ) : route.name === 'contacts' ? (
           <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => exactRecent(result<{ list: RecentMail[] }>(r, 'g').list, emails))} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
         ) : route.name === 'agenda' ? (
@@ -695,6 +720,12 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
               onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
               onOpenNav={() => setNavOpen(true)}
               onOpenUserMenu={() => setUserSheet(true)}
+              banner={vstate && (
+                <div className="vac-banner" role="status">
+                  <span>{vstate.kind === 'active' ? t.filters.bannerActive : t.filters.bannerScheduled(new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' }).format(vstate.from))}</span>
+                  <button type="button" className="btn-soft" onClick={() => void stopVacation()}>{t.filters.bannerOff}</button>
+                </div>
+              )}
             />
             <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} calendar={calendar} shared={shared} junkId={rolesOf(s.mailboxes).junk} folder={folder} mine={mine} onBlock={(tg, id) => void askSender('block', tg, id)} onAccept={(tg, id) => void askSender('accept', tg, id)} onFilter={similar} />
           </>

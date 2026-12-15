@@ -85,6 +85,9 @@ export const t = {
     then: 'puis',
     gestures: 'Gestes tactiles',
     version: (v: string) => `stalmail · version ${v}`,
+    filters: 'Tri et alertes',
+    filtersDesc: 'Règles de tri, expéditeurs bloqués ou toujours acceptés, réponse automatique.',
+    filtersOpen: 'Ouvrir les réglages Tri et alertes',
     // Raccourcis réellement câblés (useShortcuts, MailList, Composer).
     groups: [
       {
@@ -152,6 +155,11 @@ export const t = {
     save: 'Enregistrer',
     saved: 'Réponse automatique enregistrée',
     vacation: 'Réponse automatique',
+    bannerActive: 'Réponse automatique active',
+    bannerScheduled: (date: string) => `Réponse automatique programmée à partir du ${date}`,
+    bannerOff: 'Désactiver',
+    vacationOff: 'Réponse automatique désactivée',
+    vacationOffFailed: 'Désactivation impossible, réessayez.',
     vacationEnable: 'Répondre automatiquement',
     vacationEnableDesc: 'Les expéditeurs reçoivent votre message d’absence.',
     from: 'Début',

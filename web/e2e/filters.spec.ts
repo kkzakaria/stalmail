@@ -244,3 +244,33 @@ test('filtrer les messages similaires : éditeur prérempli avec l’expéditeur
   const d = page.getByRole('dialog', { name: 'Nouvelle règle' });
   await expect(d.getByLabel('Valeurs')).toHaveValue(env('E2E_BOB_EMAIL'));
 });
+
+test('bandeau : réponse automatique active, désactivable, ou programmée', async ({ page }) => {
+  await openFilters(page);
+  const c = card(page, 'Réponse automatique');
+  await c.getByRole('switch', { name: 'Répondre automatiquement' }).click();
+  await c.getByLabel('Objet').fill('Absent');
+  await c.getByLabel('Message').fill('Je suis absent.');
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Réponse automatique enregistrée')).toBeVisible();
+  await page.getByRole('button', { name: 'Fermer les réglages' }).click();
+  const banner = page.getByRole('status').filter({ hasText: 'Réponse automatique active' });
+  await expect(banner).toBeVisible();
+  await banner.getByRole('button', { name: 'Désactiver' }).click();
+  await expect(banner).toHaveCount(0);
+  const v = (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0];
+  expect(v.isEnabled).toBe(false);
+  expect(v.textBody).toBe('Je suis absent.');
+
+  // Début à J+2 : programmée
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Tri et alertes/ }).click();
+  await c.getByRole('switch', { name: 'Répondre automatiquement' }).click();
+  const d = new Date(Date.now() + 2 * 86_400_000);
+  await c.getByLabel('Début').fill(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Réponse automatique enregistrée')).toBeVisible();
+  await page.getByRole('button', { name: 'Fermer les réglages' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Réponse automatique programmée à partir du' })).toBeVisible();
+});
