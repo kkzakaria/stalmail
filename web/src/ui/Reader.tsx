@@ -16,6 +16,7 @@ import { MessageBody, saveBlob, type Download } from './MessageBody';
 import { InviteCard } from './InviteCard';
 import type { CalendarStore } from '../jmap/calendarStore';
 import { Popover, Sheet, below, type Point } from './Popover';
+import { blockTarget, canBlock } from '../app/block';
 
 export interface ReaderProps {
   thread: ThreadState | null;
@@ -33,6 +34,11 @@ export interface ReaderProps {
   calendar: CalendarStore;
   shared: boolean; // boîte partagée active : l'encart d'invitation n'agit pas
   junkId?: string; // boîte Indésirables : aucune action proposée sur une invitation qui s'y trouve
+  folder: string | null; // dossier courant (route), null hors dossier
+  mine: string[]; // adresses de l'utilisateur, en minuscules
+  onBlock: (target: string, threadId: string) => void;
+  onAccept: (target: string, threadId: string) => void;
+  onFilter: (target: string) => void;
 }
 
 const fileName = (subject: string | null) =>
@@ -193,7 +199,7 @@ function OriginalModal({ email, download, onClose }: { email: FullEmail; downloa
   );
 }
 
-export function Reader({ thread, labels, touch, acts, download, onAct, onCreateLabel, onBack, me, identity, onQuickSend, onCompose, calendar, shared, junkId }: ReaderProps) {
+export function Reader({ thread, labels, touch, acts, download, onAct, onCreateLabel, onBack, me, identity, onQuickSend, onCompose, calendar, shared, junkId, folder, mine, onBlock, onAccept, onFilter }: ReaderProps) {
   const [menu, setMenu] = useState<Point | null>(null);
   const [labelAt, setLabelAt] = useState<Point | null>(null);
   const [orig, setOrig] = useState(false);
@@ -270,11 +276,30 @@ export function Reader({ thread, labels, touch, acts, download, onAct, onCreateL
     else drafts.current.delete(id);
   };
   const close = () => setMenu(null);
+  const target = blockTarget(emails, mine);
+  const mayBlock = canBlock(folder, target, shared);
   const items = last && (
     <>
       <button type="button" className="pop-item" onClick={() => { close(); onAct({ type: 'seen', on: false }, ids); onBack(); }}>
         <Icon name="mail" size={16} className="ico" /> {t.act.unread}
       </button>
+      {mayBlock && (
+        <>
+          <div className="um-sep" />
+          {folder === 'junk' ? (
+            <button type="button" className="pop-item" onClick={() => { close(); onAccept(target!, thread.id); }}>
+              <Icon name="check" size={16} className="ico" /> {t.block.accept}
+            </button>
+          ) : (
+            <button type="button" className="pop-item" onClick={() => { close(); onBlock(target!, thread.id); }}>
+              <Icon name="ban" size={16} className="ico" /> {t.block.block}
+            </button>
+          )}
+          <button type="button" className="pop-item" onClick={() => { close(); onFilter(target!); }}>
+            <Icon name="filter" size={16} className="ico" /> {t.block.similar}
+          </button>
+        </>
+      )}
       <div className="um-sep" />
       <button type="button" className="pop-item" onClick={() => { close(); const f = fileName(last.subject); void download(last.blobId, f, 'message/rfc822').then((b) => { saveBlob(b, f); setFailed(false); }, () => setFailed(true)); }}>
         <Icon name="download" size={16} className="ico" /> {t.reader.downloadEml}

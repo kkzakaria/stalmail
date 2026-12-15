@@ -7,21 +7,30 @@ import type { Label } from './bits';
 import { Icon } from './icons';
 import { LabelMenu } from './LabelMenu';
 import { Popover, Sheet, type Point } from './Popover';
+import { blockTarget, canBlock } from '../app/block';
 
-export function RowMenu({ item, labels, acts, touch, at, onClose, onOpen, onSelect, onAct, onCreateLabel }: {
+export function RowMenu({ item, labels, acts, touch, at, folder, mine, shared, onClose, onOpen, onSelect, onAct, onCreateLabel, onBlock, onAccept, onFilter }: {
   item: ListItem;
   labels: Label[];
   acts: ViewActions;
   touch: boolean;
   at: Point;
+  folder: string | null;
+  mine: string[];
+  shared: boolean;
   onClose: () => void;
   onOpen: (threadId: string) => void;
   onSelect: (threadId: string) => void;
   onAct: (a: Action, threadIds: string[]) => void;
   onCreateLabel: (name: string, color: string, threadIds: string[]) => void;
+  onBlock: (target: string, threadId: string) => void;
+  onAccept: (target: string, threadId: string) => void;
+  onFilter: (target: string) => void;
 }) {
   const [tab, setTab] = useState<'actions' | 'labels'>('actions');
   const ids = [item.threadId];
+  const target = blockTarget([item], mine); // seul l'email de tête est connu
+  const mayBlock = canBlock(folder, target, shared);
   const flagged = !!item.keywords.$flagged;
   const active = labels.filter((l) => item.mailboxIds[l.id]).map((l) => l.id);
   const run = (f: () => void) => () => {
@@ -60,6 +69,23 @@ export function RowMenu({ item, labels, acts, touch, at, onClose, onOpen, onSele
           <div className="um-sep" />
           <div className="ph">{t.labels.apply}</div>
           {labelMenu}
+        </>
+      )}
+      {mayBlock && (
+        <>
+          <div className="um-sep" />
+          {folder === 'junk' ? (
+            <button type="button" className="pop-item" onClick={run(() => onAccept(target!, item.threadId))}>
+              <Icon name="check" size={16} className="ico" /> {t.block.accept}
+            </button>
+          ) : (
+            <button type="button" className="pop-item" onClick={run(() => onBlock(target!, item.threadId))}>
+              <Icon name="ban" size={16} className="ico" /> {t.block.block}
+            </button>
+          )}
+          <button type="button" className="pop-item" onClick={run(() => onFilter(target!))}>
+            <Icon name="filter" size={16} className="ico" /> {t.block.similar}
+          </button>
         </>
       )}
       <div className="um-sep" />
