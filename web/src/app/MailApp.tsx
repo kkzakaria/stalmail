@@ -582,6 +582,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             onVacationChange={() => undefined} // Task 7 : rappel en tête de liste
             editRule={null}
             onEditRuleDone={() => undefined} // Task 6 : éditeur de règle
+            ensureArchive={store.ensureArchive}
             onToast={(msg) => show(msg)}
             theme={theme}
             onTheme={(v) => {

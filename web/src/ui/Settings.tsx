@@ -573,6 +573,7 @@ export interface SettingsProps {
   onVacationChange: (v: Vacation) => void;
   editRule: RuleForm | null;
   onEditRuleDone: () => void;
+  ensureArchive: () => Promise<string>;
   onToast: (msg: string) => void;
   theme: Theme;
   onTheme: (v: Theme) => void;
@@ -615,7 +616,7 @@ export function Settings(p: SettingsProps) {
       case 'labels':
         return <Labels labels={p.labels} ops={p.labelOps} />;
       case 'filters':
-        return p.filters ? <FiltersPanel api={p.filters} mailboxes={p.mailboxes} labels={p.labels} onToast={p.onToast} onVacationChange={p.onVacationChange} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} /> : <Loading />;
+        return p.filters ? <FiltersPanel api={p.filters} mailboxes={p.mailboxes} labels={p.labels} onToast={p.onToast} onVacationChange={p.onVacationChange} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} ensureArchive={p.ensureArchive} /> : <Loading />;
       case 'privacy':
         return <Privacy />;
       case 'appearance':

@@ -2,14 +2,15 @@
 // Chaque carte charge ses données seule : une erreur de chargement ne remplace que sa carte.
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  checkVacation, conflict, normalizeEntry, ruleToForm, summarize,
+  checkVacation, conflict, formToRule, nextPosition, normalizeEntry, ruleToForm, summarize,
   type FiltersApi, type MailRule, type RuleForm, type SenderEntry, type SenderKind, type Vacation,
 } from '../jmap/filters';
-import type { Mailbox } from '../jmap/mail';
+import { rolesOf, type Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import type { Label } from './bits';
 import { Icon } from './icons';
 import { ConfirmModal } from './Modal';
+import { RuleEditor } from './RuleEditor';
 import { Card, Row, Switch } from './Settings';
 
 interface Loaded<T> { data: T | null; failed: boolean }
@@ -192,7 +193,27 @@ function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
 
 // --- Règles ---
 
-function Rules({ api, mailboxes, labels }: { api: FiltersApi; mailboxes: Mailbox[]; labels: Label[] }) {
+const EMPTY_RULE: RuleForm = { name: '', field: 'from', op: 'is', values: [], moveTo: null, labels: [], seen: false, flag: false };
+
+function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone }: {
+  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; ensureArchive: () => Promise<string>; editRule: RuleForm | null; onEditRuleDone: () => void;
+}) {
+  // id null : création (éventuellement préremplie par editRule)
+  const [editing, setEditing] = useState<{ id: string | null; form: RuleForm } | null>(editRule ? { id: null, form: editRule } : null);
+  useEffect(() => { if (editRule) setEditing({ id: null, form: editRule }); }, [editRule]);
+  const closeEditor = () => { setEditing(null); onEditRuleDone(); };
+  const save = async (f: RuleForm) => {
+    const rule = formToRule(f);
+    if (editing!.id) {
+      await api.updateRule(editing!.id, rule);
+      setRules(rules.data!.map((x) => (x.id === editing!.id ? { ...x, ...rule } : x)));
+    } else {
+      const position = nextPosition(rules.data!);
+      const id = await api.createRule({ ...rule, position });
+      setRules([...rules.data!, { ...rule, id, position, isEnabled: true }]);
+    }
+    closeEditor();
+  };
   const [rules, setRules] = useLoad(() => api.rules(), api);
   const [del, setDel] = useState<MailRule | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -233,6 +254,9 @@ function Rules({ api, mailboxes, labels }: { api: FiltersApi; mailboxes: Mailbox
                       </div>
                       <div className="set-row-desc">{form ? summarize(form, boxName) : t.filters.foreignDesc}</div>
                     </div>
+                    {form && (
+                      <button type="button" className="btn-soft" aria-label={t.filters.ruleEdit(r.name)} title={t.filters.ruleEdit(r.name)} onClick={() => setEditing({ id: r.id, form })}>{t.filters.edit}</button>
+                    )}
                     <Switch on={r.isEnabled} label={t.filters.ruleToggle(r.name)} onChange={(v) => void toggle(r, v)} />
                     <button type="button" className="icon-btn sm" aria-label={t.filters.ruleDelete(r.name)} title={t.filters.ruleDelete(r.name)} onClick={() => setDel(r)}>
                       <Icon name="trash2" size={16} />
@@ -242,9 +266,18 @@ function Rules({ api, mailboxes, labels }: { api: FiltersApi; mailboxes: Mailbox
               })}
             </div>
             {err && <Problem>{err}</Problem>}
+            <div className="set-block-add" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-soft" onClick={() => setEditing({ id: null, form: EMPTY_RULE })}>{t.filters.newRule}</button>
+            </div>
           </>
         )}
       </Section>
+      {editing && rules.data && (
+        <RuleEditor
+          initial={editing.form} mailboxes={mailboxes} labels={labels} roles={rolesOf(mailboxes)}
+          title={editing.id ? t.filters.editRule : t.filters.newRule} onSave={save} ensureArchive={ensureArchive} onClose={closeEditor}
+        />
+      )}
       {del && (
         <ConfirmModal icon="trash2" title={t.filters.deleteTitle} text={t.filters.deleteText(del.name)} cancel={t.filters.cancel} confirm={t.filters.delete} onCancel={() => setDel(null)} onConfirm={() => void destroy(del)} />
       )}
@@ -254,7 +287,7 @@ function Rules({ api, mailboxes, labels }: { api: FiltersApi; mailboxes: Mailbox
 
 export function FiltersPanel(p: {
   api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string) => void;
-  onVacationChange: (v: Vacation) => void; editRule: RuleForm | null; onEditRuleDone: () => void; // éditeur : Task 6
+  onVacationChange: (v: Vacation) => void; editRule: RuleForm | null; onEditRuleDone: () => void; ensureArchive: () => Promise<string>;
 }) {
   const [sieve] = useLoad(() => p.api.foreignSieve(), p.api);
   const [vacation] = useLoad(() => p.api.vacation(), p.api);
@@ -271,7 +304,7 @@ export function FiltersPanel(p: {
       <Section title={t.filters.vacation} state={vacation}>
         {(v) => <VacationForm api={p.api} initial={v} onToast={p.onToast} onChange={p.onVacationChange} />}
       </Section>
-      <Rules api={p.api} mailboxes={p.mailboxes} labels={p.labels} />
+      <Rules api={p.api} mailboxes={p.mailboxes} labels={p.labels} ensureArchive={p.ensureArchive} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} />
       <SenderCard api={p.api} kind="blocked" own={blocked} setOwn={setBlocked} other={safe} setOther={setSafe} onToast={p.onToast} />
       <SenderCard api={p.api} kind="safe" own={safe} setOwn={setSafe} other={blocked} setOther={setBlocked} onToast={p.onToast} />
     </>

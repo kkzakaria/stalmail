@@ -1,6 +1,7 @@
 // Modèle et conversions pures : expéditeurs bloqués/sûrs, règles simples, réponse automatique.
 import { result, type Client, type Invocation } from './client';
 import { setResult } from './mail';
+import { t } from '../strings';
 export const STALWART = 'urn:stalwart:jmap';
 export const VACATION = 'urn:ietf:params:jmap:vacationresponse';
 export const SIEVE = 'urn:ietf:params:jmap:sieve';
@@ -110,17 +111,16 @@ export function formToRule(f: RuleForm): Pick<MailRule, 'name' | 'conditions' | 
 }
 
 export function summarize(f: RuleForm, boxName: (id: string) => string | null): string {
-  const who = { from: "l'expéditeur", to: 'un destinataire', subject: "l'objet" }[f.field];
-  const op = f.field === 'subject' && f.op === 'is' ? 'est exactement'
-    : { is: 'est', contains: 'contient', domain: 'est du domaine' }[f.op];
-  const box = (id: string) => `« ${boxName(id) ?? 'dossier supprimé'} »`;
+  const L = t.filters.summary;
+  const op = f.field === 'subject' && f.op === 'is' ? L.op.exactly : L.op[f.op];
+  const box = (id: string) => `« ${boxName(id) ?? L.deleted} »`;
   const acts = [
-    f.moveTo && `ranger dans ${box(f.moveTo)}`,
-    ...f.labels.map((id) => `ajouter l'étiquette ${box(id)}`),
-    f.seen && 'marquer comme lu',
-    f.flag && 'ajouter aux favoris',
+    f.moveTo && L.moveTo(box(f.moveTo)),
+    ...f.labels.map((id) => L.label(box(id))),
+    f.seen && L.seen,
+    f.flag && L.flag,
   ].filter(Boolean);
-  return `Si ${who} ${op} ${f.values.join(' ou ')} alors ${acts.join(', ')}`;
+  return `${t.filters.editor.if} ${L.who[f.field]} ${op} ${f.values.join(` ${L.or} `)} ${L.then} ${acts.join(', ')}`;
 }
 
 export const nextPosition = (rules: MailRule[]): number =>

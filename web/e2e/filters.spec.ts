@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { env, expectInbox, jmap, signIn, uploadBlob } from './helpers';
+import { emailsBySubject, env, expectInbox, jmap, sendMail, signIn, uploadBlob } from './helpers';
 
 // Les scénarios suivants (règles, rappel de la liste) dépendent d'un état propre : nettoyage avant et après.
 async function clean() {
@@ -113,4 +113,52 @@ test('règle créée ailleurs : lecture seule, désactivation sans perte', async
   expect(after.isEnabled).toBe(false);
   expect(after.conditions).toEqual(before.conditions);
   expect(after.actions).toEqual(before.actions);
+});
+
+test('règle : objet contient → étiquette + lu, puis modification', async ({ page }) => {
+  const ts = Date.now(), word = `regle-e2e-${ts}`, label = `Étiq ${ts}`;
+  const created = await jmap([['Mailbox/set', { create: { l: { name: label, isSubscribed: true } } }, 's']]);
+  const labelId = created[0][1].created.l.id;
+  try {
+    await openFilters(page);
+    const c = card(page, 'Règles');
+    await c.getByRole('button', { name: 'Nouvelle règle' }).click();
+    const d = page.getByRole('dialog', { name: 'Nouvelle règle' });
+    await d.getByLabel('Si', { exact: true }).selectOption('subject');
+    await d.getByLabel('Opérateur').selectOption('contains');
+    await d.getByLabel('Valeurs').fill(word);
+    await d.getByRole('checkbox', { name: label }).check();
+    await d.getByRole('checkbox', { name: 'Marquer comme lu' }).check();
+    await d.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(c.getByText(new RegExp(`l'objet contient ${word} alors ajouter l'étiquette « ${label} », marquer comme lu`))).toBeVisible();
+
+    sendMail(env('E2E_ALICE_EMAIL'), `${word} test`);
+    await expect.poll(async () => {
+      const m = await emailsBySubject(`${word} test`);
+      return m.length === 1 && !!m[0].keywords.$seen && !!m[0].mailboxIds[labelId];
+    }, { timeout: 30_000 }).toBe(true);
+
+    await c.getByRole('button', { name: /^Modifier/ }).click();
+    const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+    await expect(e.getByLabel('Valeurs')).toHaveValue(word);
+    await expect(e.getByRole('checkbox', { name: label })).toBeChecked();
+    await e.getByRole('checkbox', { name: 'Marquer comme lu' }).uncheck();
+    await e.getByRole('checkbox', { name: 'Ajouter aux favoris' }).check();
+    await e.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(c.getByText(/ajouter aux favoris/)).toBeVisible();
+  } finally {
+    await jmap([['Mailbox/set', { destroy: [labelId], onDestroyRemoveEmails: true }, 'd']]);
+  }
+});
+
+test('règle : une action au moins, valeurs validées', async ({ page }) => {
+  await openFilters(page);
+  await card(page, 'Règles').getByRole('button', { name: 'Nouvelle règle' }).click();
+  const d = page.getByRole('dialog', { name: 'Nouvelle règle' });
+  await d.getByLabel('Valeurs').fill('pas-une-adresse');
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d.getByText(/adresse invalide/i)).toBeVisible();
+  await d.getByLabel('Valeurs').fill('a@b.fr');
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d.getByText('Choisissez au moins une action.')).toBeVisible();
 });
