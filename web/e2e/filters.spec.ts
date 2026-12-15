@@ -1,0 +1,116 @@
+import { expect, test, type Page } from '@playwright/test';
+import { env, expectInbox, jmap, signIn, uploadBlob } from './helpers';
+
+// Les scénarios suivants (règles, rappel de la liste) dépendent d'un état propre : nettoyage avant et après.
+async function clean() {
+  for (const o of ['x:BlockedSender', 'x:SafeSender', 'x:MailRule']) {
+    const ids = (await jmap([[`${o}/get`, { ids: null }, 'g']]))[0][1].list.map((e: { id: string }) => e.id);
+    if (ids.length) await jmap([[`${o}/set`, { destroy: ids }, 's']]);
+  }
+  const scripts = (await jmap([['SieveScript/get', { ids: null }, 'g']]))[0][1].list.filter((s: { name: string }) => s.name !== 'managed');
+  for (const s of scripts) {
+    if (s.isActive) await jmap([['SieveScript/set', { onSuccessDeactivateScript: true }, 'd']]);
+    await jmap([['SieveScript/set', { destroy: [s.id] }, 'x']]);
+  }
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: false, fromDate: null, toDate: null, subject: null, textBody: null, htmlBody: null } } }, 'v']]);
+}
+
+test.beforeEach(clean);
+test.afterEach(clean);
+
+async function openFilters(page: Page) {
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Tri et alertes/ }).click();
+  await expect(page).toHaveURL(/\/settings\/filters$/);
+}
+const card = (page: Page, name: string) => page.getByRole('region', { name });
+
+test('listes : ajouter, refuser l’invalide, exclusion mutuelle', async ({ page }) => {
+  await openFilters(page);
+  const blocked = card(page, 'Expéditeurs bloqués'), safe = card(page, 'Expéditeurs sûrs');
+  await blocked.getByLabel('Adresse ou @domaine').fill('Promo@Exemple.COM');
+  await blocked.getByRole('button', { name: 'Bloquer' }).click();
+  await expect(blocked.getByText('promo@exemple.com', { exact: true })).toBeVisible();
+
+  await blocked.getByLabel('Adresse ou @domaine').fill('promo');
+  await blocked.getByRole('button', { name: 'Bloquer' }).click();
+  await expect(blocked.getByText('Adresse ou @domaine invalide')).toBeVisible();
+
+  await safe.getByLabel('Adresse ou @domaine').fill('promo@exemple.com');
+  await safe.getByRole('button', { name: 'Ajouter' }).click();
+  await expect(page.getByText(/retiré des expéditeurs bloqués/i)).toBeVisible();
+  await expect(safe.getByText('promo@exemple.com', { exact: true })).toBeVisible();
+  await expect(blocked.getByText('promo@exemple.com', { exact: true })).toHaveCount(0);
+
+  const b = (await jmap([['x:BlockedSender/get', { ids: null }, 'g']]))[0][1].list;
+  const s = (await jmap([['x:SafeSender/get', { ids: null }, 'g']]))[0][1].list;
+  expect(b).toEqual([]);
+  expect(s.map((e: { address: string }) => e.address)).toEqual(['promo@exemple.com']);
+});
+
+test('réponse automatique : enregistrée, fin avant début refusée', async ({ page }) => {
+  await openFilters(page);
+  const c = card(page, 'Réponse automatique');
+  await c.getByRole('switch', { name: 'Répondre automatiquement' }).click();
+  await c.getByLabel('Début').fill('2026-12-22');
+  await c.getByLabel('Fin').fill('2026-12-20');
+  await c.getByLabel('Objet').fill('Absent jusqu’au 5 janvier');
+  await c.getByLabel('Message').fill('Je suis absent.');
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(c.getByText('La date de fin précède celle de début.')).toBeVisible();
+  const v0 = (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0];
+  expect(v0.isEnabled).toBe(false);
+
+  await c.getByLabel('Fin').fill('2027-01-05');
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Réponse automatique enregistrée')).toBeVisible();
+  const v = (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0];
+  expect(v).toMatchObject({ isEnabled: true, subject: 'Absent jusqu’au 5 janvier', textBody: 'Je suis absent.' });
+  const d = (s: string) => new Date(s);
+  expect([d(v.fromDate).getFullYear(), d(v.fromDate).getMonth(), d(v.fromDate).getDate()]).toEqual([2026, 11, 22]);
+  expect([d(v.toDate).getFullYear(), d(v.toDate).getMonth(), d(v.toDate).getDate(), d(v.toDate).getHours()]).toEqual([2027, 0, 5, 23]);
+});
+
+test('carte indisponible : les autres cartes restent utilisables', async ({ page }) => {
+  await page.route((u) => /\/jmap\/?$/.test(u.pathname), async (route) => {
+    if (route.request().method() !== 'POST' || !route.request().postData()?.includes('x:MailRule/get')) return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    body.methodResponses = body.methodResponses.map((m: [string, unknown, string]) => (m[0] === 'x:MailRule/get' ? ['error', { type: 'forbidden' }, m[2]] : m));
+    await route.fulfill({ response: res, json: body });
+  });
+  await openFilters(page);
+  await expect(card(page, 'Règles').getByText(/indisponible/)).toBeVisible();
+  const blocked = card(page, 'Expéditeurs bloqués');
+  await blocked.getByLabel('Adresse ou @domaine').fill('a@b.fr');
+  await blocked.getByRole('button', { name: 'Bloquer' }).click();
+  await expect(blocked.getByText('a@b.fr', { exact: true })).toBeVisible();
+});
+
+test('script Sieve personnel : avertissement', async ({ page }) => {
+  const blobId = await uploadBlob('application/sieve', 'keep;\n');
+  const r = await jmap([['SieveScript/set', { create: { s: { name: 'perso', blobId } }, onSuccessActivateScript: '#s' }, 'c']]);
+  expect(r[0][1].created?.s).toBeTruthy();
+  await openFilters(page);
+  await expect(page.getByText(/script Sieve personnel/i)).toBeVisible();
+});
+
+test('règle créée ailleurs : lecture seule, désactivation sans perte', async ({ page }) => {
+  const r = await jmap([['x:MailRule/set', { create: { n: { name: 'Pièces jointes', isEnabled: true, position: 0, conditions: { matchAll: { '0': { '@type': 'HasAttachment' } } }, actions: { addKeywords: { perso: true } } } } }, 'c']]);
+  const id = r[0][1].created.n.id;
+  const get = async () => (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
+  const before = await get();
+  await openFilters(page);
+  const c = card(page, 'Règles');
+  await expect(c.getByText('Créée ailleurs')).toBeVisible();
+  await expect(c.getByRole('button', { name: /Modifier/ })).toHaveCount(0);
+  await c.getByRole('switch', { name: /Pièces jointes/ }).click();
+  await expect(c.getByRole('switch', { name: /Pièces jointes/ })).toHaveAttribute('aria-checked', 'false');
+  const after = await get();
+  expect(after.isEnabled).toBe(false);
+  expect(after.conditions).toEqual(before.conditions);
+  expect(after.actions).toEqual(before.actions);
+});

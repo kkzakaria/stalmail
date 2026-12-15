@@ -76,7 +76,7 @@ export async function jmap(calls: Call[], as?: { email: string; password: string
   const r = await fetch(`${api}/jmap/`, {
     method: 'POST',
     headers: { Authorization: auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', 'urn:ietf:params:jmap:contacts', 'urn:ietf:params:jmap:calendars', 'urn:ietf:params:jmap:calendars:parse'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
+    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', 'urn:ietf:params:jmap:contacts', 'urn:ietf:params:jmap:calendars', 'urn:ietf:params:jmap:calendars:parse', 'urn:stalwart:jmap', 'urn:ietf:params:jmap:vacationresponse', 'urn:ietf:params:jmap:sieve'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
   });
   return (await r.json()).methodResponses;
 }
@@ -93,4 +93,14 @@ export async function emailsBySubject(subject: string): Promise<ServerEmail[]> {
 export async function roleId(role: string): Promise<string | undefined> {
   const r = await jmap([['Mailbox/query', { filter: { role } }, 'q']]);
   return r[0][1].ids[0];
+}
+
+// Téléverse un blob (compte principal d'alice, Basic) et renvoie son blobId.
+export async function uploadBlob(type: string, content: string): Promise<string> {
+  const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:18080';
+  const auth = 'Basic ' + Buffer.from(`${env('E2E_ALICE_EMAIL')}:${env('E2E_ALICE_PASSWORD')}`).toString('base64');
+  const session = await (await fetch(`${api}/jmap/session`, { headers: { Authorization: auth } })).json();
+  const accountId = session.primaryAccounts['urn:ietf:params:jmap:mail'];
+  const r = await fetch(`${api}/jmap/upload/${accountId}/`, { method: 'POST', headers: { Authorization: auth, 'Content-Type': type }, body: content });
+  return (await r.json()).blobId;
 }

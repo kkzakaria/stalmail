@@ -24,6 +24,7 @@ import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
+import { createFiltersApi } from '../jmap/filters';
 import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
 import { rememberAccount } from './account';
@@ -111,6 +112,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const username = session?.username ?? '';
   const renderAccount = session?.accountId;
   const account = session?.accounts.find((a) => a.id === session.accountId);
+  const filtersApi = useMemo(() => createFiltersApi(client), [client]);
   const shared = !!session && session.accountId !== session.primaryAccountId;
   // Couleurs d'étiquettes propres au compte actif (identifiants de boîtes communs d'un compte à l'autre).
   const colorScope = shared ? session.accountId : undefined;
@@ -575,6 +577,11 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             onSaveIdentity={saveIdentity}
             labels={labels}
             labelOps={labelOps}
+            filters={shared ? null : filtersApi}
+            mailboxes={s.mailboxes}
+            onVacationChange={() => undefined} // Task 7 : rappel en tête de liste
+            editRule={null}
+            onEditRuleDone={() => undefined} // Task 6 : éditeur de règle
             onToast={(msg) => show(msg)}
             theme={theme}
             onTheme={(v) => {

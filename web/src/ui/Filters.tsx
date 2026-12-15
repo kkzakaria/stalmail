@@ -1,0 +1,279 @@
+// Rubrique « Tri et alertes » (spec §5.2) : réponse automatique, règles, expéditeurs bloqués et sûrs.
+// Chaque carte charge ses données seule : une erreur de chargement ne remplace que sa carte.
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  checkVacation, conflict, normalizeEntry, ruleToForm, summarize,
+  type FiltersApi, type MailRule, type RuleForm, type SenderEntry, type SenderKind, type Vacation,
+} from '../jmap/filters';
+import type { Mailbox } from '../jmap/mail';
+import { t } from '../strings';
+import type { Label } from './bits';
+import { Icon } from './icons';
+import { ConfirmModal } from './Modal';
+import { Card, Row, Switch } from './Settings';
+
+interface Loaded<T> { data: T | null; failed: boolean }
+
+function useLoad<T>(load: () => Promise<T>, dep: unknown): [Loaded<T>, (v: T) => void] {
+  const [s, setS] = useState<Loaded<T>>({ data: null, failed: false });
+  useEffect(() => {
+    let off = false;
+    load().then(
+      (data) => !off && setS({ data, failed: false }),
+      () => !off && setS({ data: null, failed: true }),
+    );
+    return () => { off = true; };
+  }, [dep]); // eslint-disable-line react-hooks/exhaustive-deps
+  return [s, (data) => setS({ data, failed: false })];
+}
+
+// Carte titrée (région nommée) ; chargement en cours ou échec : phrase à la place du contenu.
+function Section<T>({ title, state, children, last }: { title: string; state: Loaded<T>; children: (data: T) => ReactNode; last?: boolean }) {
+  return (
+    <section aria-label={title}>
+      <Card title={title} last={last}>
+        {state.failed ? <Row title={t.filters.unavailable} /> : state.data == null ? <Row title={t.filters.loading} /> : children(state.data)}
+      </Card>
+    </section>
+  );
+}
+
+const Problem = ({ children }: { children: ReactNode }) => <div className="set-row-desc" role="alert" style={{ padding: '0 16px 12px', color: '#d6493b' }}>{children}</div>;
+
+// --- Réponse automatique ---
+
+// Jour local → instant UTC (00:00 pour le début, 23:59:59 pour la fin du jour local).
+function toUtc(day: string, end: boolean): string | null {
+  if (!day) return null;
+  const [y, m, d] = day.split('-').map(Number);
+  return (end ? new Date(y, m - 1, d, 23, 59, 59) : new Date(y, m - 1, d)).toISOString().replace(/\.\d+Z$/, 'Z');
+}
+function toDay(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; initial: Vacation; onToast: (m: string) => void; onChange: (v: Vacation) => void }) {
+  const [on, setOn] = useState(initial.isEnabled);
+  const [from, setFrom] = useState(toDay(initial.fromDate));
+  const [to, setTo] = useState(toDay(initial.toDate));
+  const [subject, setSubject] = useState(initial.subject ?? '');
+  const [text, setText] = useState(initial.textBody ?? '');
+  const [html, setHtml] = useState(initial.htmlBody != null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    const v: Vacation = { isEnabled: on, fromDate: toUtc(from, false), toDate: toUtc(to, true), subject: subject.trim() || null, textBody: text || null, htmlBody: null };
+    if (checkVacation(v)) return setErr(t.filters.endBeforeStart);
+    setErr(null);
+    setBusy(true);
+    try {
+      await api.setVacation(v);
+      setHtml(false);
+      onChange(v);
+      onToast(t.filters.saved);
+    } catch {
+      setErr(t.filters.saveFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Row title={t.filters.vacationEnable} desc={t.filters.vacationEnableDesc}>
+        <Switch on={on} label={t.filters.vacationEnable} onChange={setOn} />
+      </Row>
+      <Row title={t.filters.datesDesc}>
+        <label>{t.filters.from} <input type="date" className="set-input" style={{ minWidth: 0 }} value={from} onChange={(e) => setFrom(e.target.value)} /></label>{' '}
+        <label>{t.filters.to} <input type="date" className="set-input" style={{ minWidth: 0 }} value={to} onChange={(e) => setTo(e.target.value)} /></label>
+      </Row>
+      <Row stacked title={t.filters.subject}>
+        <input className="set-input" aria-label={t.filters.subject} value={subject} onChange={(e) => setSubject(e.target.value)} />
+      </Row>
+      <Row stacked title={t.filters.message} desc={html ? t.filters.htmlReplaced : undefined}>
+        <textarea className="set-textarea" aria-label={t.filters.message} value={text} onChange={(e) => setText(e.target.value)} />
+      </Row>
+      {err && <Problem>{err}</Problem>}
+      <div className="set-block-add" style={{ justifyContent: 'flex-end' }}>
+        <button type="button" className="btn-primary" disabled={busy} onClick={() => void save()}>{t.filters.save}</button>
+      </div>
+    </>
+  );
+}
+
+// --- Listes d'expéditeurs ---
+
+const OTHER: Record<SenderKind, SenderKind> = { blocked: 'safe', safe: 'blocked' };
+
+function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
+  api: FiltersApi; kind: SenderKind; own: Loaded<SenderEntry[]>; setOwn: (v: SenderEntry[]) => void;
+  other: Loaded<SenderEntry[]>; setOther: (v: SenderEntry[]) => void; onToast: (m: string) => void;
+}) {
+  const [input, setInput] = useState('');
+  const [err, setErr] = useState<{ msg: string; cover?: SenderEntry } | null>(null);
+  const L = t.filters;
+  const add = async (list: SenderEntry[], otherList: SenderEntry[]) => {
+    const address = normalizeEntry(input);
+    if (!address) return setErr({ msg: L.invalidEntry });
+    if (list.some((e) => e.address === address)) return setErr({ msg: L.duplicate });
+    const c = conflict(address, otherList);
+    if (c && 'coveredBy' in c) return setErr({ msg: L.covered(c.coveredBy.address), cover: c.coveredBy });
+    try {
+      if (c) {
+        const e = await api.swapSender(kind, address, c.same.id);
+        setOther(otherList.filter((x) => x.id !== c.same.id));
+        setOwn([...list, e]);
+        onToast(L.movedFrom(OTHER[kind]));
+      } else {
+        setOwn([...list, await api.addSender(kind, address)]);
+      }
+      setInput('');
+      setErr(null);
+    } catch {
+      setErr({ msg: L.saveFailed });
+    }
+  };
+  const drop = async (id: string) => {
+    try {
+      await api.removeSender(kind, id);
+      setOwn(own.data!.filter((e) => e.id !== id));
+      setErr(null);
+    } catch {
+      setErr({ msg: L.saveFailed });
+    }
+  };
+  const uncover = async (e: SenderEntry) => {
+    try {
+      await api.removeSender(OTHER[kind], e.id);
+      const rest = other.data!.filter((x) => x.id !== e.id);
+      setOther(rest);
+      await add(own.data!, rest);
+    } catch {
+      setErr({ msg: L.saveFailed });
+    }
+  };
+  const blocked = kind === 'blocked';
+  return (
+    <Section title={blocked ? L.blocked : L.safe} state={own} last={!blocked}>
+      {(list) => (
+        <>
+          <div className="set-blocked-list">
+            {!list.length && <div className="set-empty">{blocked ? L.blockedEmpty : L.safeEmpty}</div>}
+            {list.map((e) => (
+              <div className="set-blocked" key={e.id}>
+                <span className="sb-mail">{e.address}</span>
+                <button type="button" className="icon-btn sm" aria-label={L.remove(e.address)} title={L.remove(e.address)} onClick={() => void drop(e.id)}>
+                  <Icon name="x" size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="set-block-add">
+            <input
+              className="set-input" aria-label={L.entry} placeholder={L.entryPlaceholder} value={input}
+              onChange={(e) => { setInput(e.target.value); setErr(null); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') void add(list, other.data ?? []); }}
+            />
+            <button type="button" className="btn-soft" disabled={!input.trim()} onClick={() => void add(list, other.data ?? [])}>{blocked ? L.block : L.add}</button>
+          </div>
+          {err && (
+            <Problem>
+              {err.msg}{' '}
+              {err.cover && <button type="button" className="btn-soft" onClick={() => void uncover(err.cover!)}>{L.removeDomain(err.cover.address)}</button>}
+            </Problem>
+          )}
+          <div className="set-row-desc" style={{ padding: '0 16px 12px' }}>{blocked ? L.blockedDesc : L.safeDesc}</div>
+        </>
+      )}
+    </Section>
+  );
+}
+
+// --- Règles ---
+
+function Rules({ api, mailboxes, labels }: { api: FiltersApi; mailboxes: Mailbox[]; labels: Label[] }) {
+  const [rules, setRules] = useLoad(() => api.rules(), api);
+  const [del, setDel] = useState<MailRule | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const boxName = (id: string) => mailboxes.find((m) => m.id === id)?.name ?? labels.find((l) => l.id === id)?.name ?? null;
+  const toggle = async (r: MailRule, isEnabled: boolean) => {
+    try {
+      await api.updateRule(r.id, { isEnabled }); // le patch ne porte que l'activation : rien d'autre n'est réécrit
+      setRules(rules.data!.map((x) => (x.id === r.id ? { ...x, isEnabled } : x)));
+      setErr(null);
+    } catch {
+      setErr(t.filters.saveFailed);
+    }
+  };
+  const destroy = async (r: MailRule) => {
+    setDel(null);
+    try {
+      await api.destroyRule(r.id);
+      setRules(rules.data!.filter((x) => x.id !== r.id));
+      setErr(null);
+    } catch {
+      setErr(t.filters.saveFailed);
+    }
+  };
+  return (
+    <>
+      <Section title={t.filters.rules} state={rules}>
+        {(list) => (
+          <>
+            <div className="set-blocked-list">
+              {!list.length && <div className="set-empty">{t.filters.rulesEmpty}</div>}
+              {list.map((r) => {
+                const form: RuleForm | null = ruleToForm(r);
+                return (
+                  <div className="set-blocked" key={r.id}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="set-row-title">
+                        {r.name} {!form && <span className="set-badge">{t.filters.foreign}</span>}
+                      </div>
+                      <div className="set-row-desc">{form ? summarize(form, boxName) : t.filters.foreignDesc}</div>
+                    </div>
+                    <Switch on={r.isEnabled} label={t.filters.ruleToggle(r.name)} onChange={(v) => void toggle(r, v)} />
+                    <button type="button" className="icon-btn sm" aria-label={t.filters.ruleDelete(r.name)} title={t.filters.ruleDelete(r.name)} onClick={() => setDel(r)}>
+                      <Icon name="trash2" size={16} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            {err && <Problem>{err}</Problem>}
+          </>
+        )}
+      </Section>
+      {del && (
+        <ConfirmModal icon="trash2" title={t.filters.deleteTitle} text={t.filters.deleteText(del.name)} cancel={t.filters.cancel} confirm={t.filters.delete} onCancel={() => setDel(null)} onConfirm={() => void destroy(del)} />
+      )}
+    </>
+  );
+}
+
+export function FiltersPanel(p: {
+  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string) => void;
+  onVacationChange: (v: Vacation) => void; editRule: RuleForm | null; onEditRuleDone: () => void; // éditeur : Task 6
+}) {
+  const [sieve] = useLoad(() => p.api.foreignSieve(), p.api);
+  const [vacation] = useLoad(() => p.api.vacation(), p.api);
+  const [blocked, setBlocked] = useLoad(() => p.api.senders('blocked'), p.api);
+  const [safe, setSafe] = useLoad(() => p.api.senders('safe'), p.api);
+  return (
+    <>
+      {sieve.data && (
+        <div className="set-note" role="note" style={{ marginBottom: 16 }}>
+          <Icon name="alert" size={16} />
+          <span>{t.filters.sieveWarning}</span>
+        </div>
+      )}
+      <Section title={t.filters.vacation} state={vacation}>
+        {(v) => <VacationForm api={p.api} initial={v} onToast={p.onToast} onChange={p.onVacationChange} />}
+      </Section>
+      <Rules api={p.api} mailboxes={p.mailboxes} labels={p.labels} />
+      <SenderCard api={p.api} kind="blocked" own={blocked} setOwn={setBlocked} other={safe} setOther={setSafe} onToast={p.onToast} />
+      <SenderCard api={p.api} kind="safe" own={safe} setOwn={setSafe} other={blocked} setOther={setBlocked} onToast={p.onToast} />
+    </>
+  );
+}
