@@ -167,6 +167,33 @@ describe('result', () => {
   });
 });
 
+describe('caps', () => {
+  it('ajoute la capacité à using et vise le compte principal même si un compte partagé est choisi', async () => {
+    const MAIL = { 'urn:ietf:params:jmap:mail': {} };
+    const SHARED = { ...SESSION, accounts: { acc1: { name: 'a', isPersonal: true, accountCapabilities: MAIL }, grp: { name: 'g', accountCapabilities: MAIL } } };
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SHARED) : json({ methodResponses: [] })));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T']), fetch: s.fetch });
+    await c.loadSession();
+    c.setAccount('grp');
+    await c.request([['x:BlockedSender/get', { ids: null }, 'b']], { caps: ['urn:stalwart:jmap'] });
+    const body = s.seen.at(-1)!.body as { using: string[]; methodCalls: Invocation[] };
+    expect(body.using).toContain('urn:stalwart:jmap');
+    expect(body.methodCalls[0][1]).toMatchObject({ accountId: 'acc1' });
+  });
+  it('download { primary: true } : télécharge sur le compte principal', async () => {
+    const MAIL = { 'urn:ietf:params:jmap:mail': {} };
+    const SHARED = { ...SESSION, accounts: { acc1: { name: 'a', isPersonal: true, accountCapabilities: MAIL }, grp: { name: 'g', accountCapabilities: MAIL } } };
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SHARED) : new Response('x')));
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T']), fetch: s.fetch });
+    await c.loadSession();
+    c.setAccount('grp');
+    await c.download('B', 'script.siv', 'application/sieve', { primary: true });
+    expect(s.seen.at(-1)!.url).toContain('/download/acc1/B/');
+    await c.download('B', 'script.siv', 'application/sieve');
+    expect(s.seen.at(-1)!.url).toContain('/download/grp/B/');
+  });
+});
+
 describe('download', () => {
   it('remplit le gabarit downloadUrl (encodé) sur l’origine du webmail, avec le Bearer', async () => {
     const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : new Response('blob!')));

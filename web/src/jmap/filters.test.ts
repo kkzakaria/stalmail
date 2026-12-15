@@ -1,6 +1,7 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
+import { JmapError, type Invocation } from './client';
 import {
-  checkVacation, conflict, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition,
+  checkVacation, conflict, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition,
   normalizeEntry, ruleToForm, senderOf, summarize, vacationState,
   type MailRule, type RuleForm, type Vacation,
 } from './filters';
@@ -83,4 +84,61 @@ test('includesManaged', () => {
   expect(includesManaged('include :personal "managed";')).toBe(true);
   expect(includesManaged('include :global "managed";')).toBe(false);
   expect(includesManaged('# include "managed";')).toBe(false);
+});
+
+// --- createFiltersApi : faux client ---
+type Call = [string, Record<string, unknown>, string];
+function fake(respond: (calls: Call[]) => Invocation[] = () => [], blob?: () => Promise<Blob>) {
+  const sent: { calls: Call[]; opts: unknown }[] = [];
+  const request = vi.fn(async (calls: Invocation[], opts?: unknown) => (sent.push({ calls: calls as Call[], opts }), respond(calls as Call[])));
+  const download = vi.fn(blob ?? (async () => new Blob([''])));
+  return { api: createFiltersApi({ request, download } as never), sent, download };
+}
+
+test('addSender : create {address}, renvoie { id, address }', async () => {
+  const f = fake((c) => [['x:BlockedSender/set', { created: { n: { id: 'b1' } } }, c[0][2]]]);
+  expect(await f.api.addSender('blocked', 'a@x.fr')).toEqual({ id: 'b1', address: 'a@x.fr' });
+  expect(f.sent[0].calls[0][0]).toBe('x:BlockedSender/set');
+  expect(f.sent[0].calls[0][1]).toEqual({ create: { n: { address: 'a@x.fr' } } });
+  expect(f.sent[0].opts).toMatchObject({ caps: ['urn:stalwart:jmap'] });
+});
+test('addSender : notCreated → JmapError', async () => {
+  const f = fake((c) => [['x:SafeSender/set', { notCreated: { n: { type: 'invalidProperties' } } }, c[0][2]]]);
+  await expect(f.api.addSender('safe', 'a@x.fr')).rejects.toBeInstanceOf(JmapError);
+});
+test('swapSender : retrait de l’autre liste et ajout dans une seule requête', async () => {
+  const f = fake((c) => [['x:SafeSender/set', {}, c[0][2]], ['x:BlockedSender/set', { created: { n: { id: 'b2' } } }, c[1][2]]]);
+  expect(await f.api.swapSender('blocked', 'a@x.fr', 's1')).toEqual({ id: 'b2', address: 'a@x.fr' });
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0].calls[0].slice(0, 2)).toEqual(['x:SafeSender/set', { destroy: ['s1'] }]);
+  expect(f.sent[0].calls[1].slice(0, 2)).toEqual(['x:BlockedSender/set', { create: { n: { address: 'a@x.fr' } } }]);
+});
+test('setVacation : n’envoie que les champs donnés', async () => {
+  const f = fake((c) => [['VacationResponse/set', {}, c[0][2]]]);
+  await f.api.setVacation({ isEnabled: false });
+  expect(f.sent[0].calls[0][0]).toBe('VacationResponse/set');
+  expect(f.sent[0].calls[0][1]).toEqual({ update: { singleton: { isEnabled: false } } });
+});
+test('updateRule : seul le patch est envoyé', async () => {
+  const f = fake((c) => [['x:MailRule/set', {}, c[0][2]]]);
+  await f.api.updateRule('r', { isEnabled: false });
+  expect(f.sent[0].calls).toHaveLength(1);
+  expect(f.sent[0].calls[0][1]).toEqual({ update: { r: { isEnabled: false } } });
+});
+test('rules : triées par position', async () => {
+  const f = fake((c) => [['x:MailRule/get', { list: [{ id: 'a', position: 10 }, { id: 'b', position: 0 }] }, c[0][2]]]);
+  expect((await f.api.rules()).map((r) => r.position)).toEqual([0, 10]);
+});
+const sieve = (list: unknown[]) => (c: Call[]): Invocation[] => [['SieveScript/get', { list }, c[0][2]]];
+test('foreignSieve', async () => {
+  expect(await fake(sieve([{ name: 'managed', isActive: true }])).api.foreignSieve()).toBe(false);
+  const perso = [{ name: 'perso', isActive: true, blobId: 'b' }];
+  expect(await fake(sieve(perso), async () => new Blob(['keep;'])).api.foreignSieve()).toBe(true);
+  expect(await fake(sieve(perso), async () => new Blob(['include "managed";\nkeep;'])).api.foreignSieve()).toBe(false);
+  expect(await fake(sieve(perso), async () => { throw new Error('x'); }).api.foreignSieve()).toBe(true);
+  const f = fake(() => { throw new Error('x'); });
+  expect(await f.api.foreignSieve()).toBe(false);
+  const g = fake(sieve(perso), async () => new Blob(['keep;']));
+  await g.api.foreignSieve();
+  expect(g.download).toHaveBeenCalledWith('b', 'script.siv', 'application/sieve', { primary: true });
 });

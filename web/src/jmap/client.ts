@@ -104,14 +104,15 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
 
   // contacts / calendars: true → compte principal (ils ne suivent pas les boîtes partagées) et capacité correspondante.
   // noAccount: true → aucun accountId injecté (PushSubscription/get|set, RFC 8620 §7.2).
-  async function request(calls: Invocation[], opts: { contacts?: boolean; calendars?: boolean; noAccount?: boolean } = {}): Promise<Invocation[]> {
+  // caps: capacités ajoutées à using ; elles portent sur le compte principal (tri et alertes), qui est alors visé.
+  async function request(calls: Invocation[], opts: { contacts?: boolean; calendars?: boolean; noAccount?: boolean; caps?: string[] } = {}): Promise<Invocation[]> {
     const s = session ?? (await loadSession());
-    const accountId = opts.contacts || opts.calendars ? s.primaryAccountId : s.accountId;
+    const accountId = opts.contacts || opts.calendars || opts.caps ? s.primaryAccountId : s.accountId;
     const res = await authed(s.apiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', ...(opts.contacts ? [CONTACTS] : []), ...(opts.calendars ? [CALENDARS, `${CALENDARS}:parse`] : [])],
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', ...(opts.contacts ? [CONTACTS] : []), ...(opts.calendars ? [CALENDARS, `${CALENDARS}:parse`] : []), ...(opts.caps ?? [])],
         methodCalls: calls.map(([m, args, id]) => [m, opts.noAccount ? args : { accountId, ...args }, id]),
       }),
     });
@@ -120,9 +121,10 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
   }
 
   // Pieces jointes, images cid:, source du message (spec §7.2) : gabarit downloadUrl, avec le Bearer.
-  async function download(blobId: string, name: string, type: string): Promise<Blob> {
+  // primary: true → compte principal (scripts Sieve), non le compte actif.
+  async function download(blobId: string, name: string, type: string, opts: { primary?: boolean } = {}): Promise<Blob> {
     const s = session ?? (await loadSession());
-    const fill: Record<string, string> = { accountId: s.accountId, blobId, name, type };
+    const fill: Record<string, string> = { accountId: opts.primary ? s.primaryAccountId : s.accountId, blobId, name, type };
     const url = s.downloadUrl.replace(/\{(accountId|blobId|name|type)\}/g, (_, k: string) => encodeURIComponent(fill[k]));
     const res = await authed(url);
     if (!res.ok) throw new JmapError('download', `HTTP ${res.status}`);

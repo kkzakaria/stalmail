@@ -1,4 +1,6 @@
 // Modèle et conversions pures : expéditeurs bloqués/sûrs, règles simples, réponse automatique.
+import { result, type Client, type Invocation } from './client';
+import { setResult } from './mail';
 export const STALWART = 'urn:stalwart:jmap';
 export const VACATION = 'urn:ietf:params:jmap:vacationresponse';
 export const SIEVE = 'urn:ietf:params:jmap:sieve';
@@ -139,3 +141,89 @@ export const checkVacation = (v: Vacation): 'endBeforeStart' | null =>
 // ponytail: ignore les commentaires /* */ ; faux positif sans gravité
 export const includesManaged = (script: string): boolean =>
   /^\s*include\s+(:personal\s+|:once\s+)*"managed"\s*;/m.test(script);
+
+// --- Appels JMAP (compte principal) ---
+
+export interface FiltersApi {
+  senders(kind: SenderKind): Promise<SenderEntry[]>;
+  addSender(kind: SenderKind, address: string): Promise<SenderEntry>;
+  removeSender(kind: SenderKind, id: string): Promise<void>;
+  rules(): Promise<MailRule[]>;
+  createRule(r: Pick<MailRule, 'name' | 'conditions' | 'actions' | 'position'>): Promise<string>;
+  updateRule(id: string, patch: Partial<Pick<MailRule, 'name' | 'conditions' | 'actions' | 'isEnabled'>>): Promise<void>;
+  destroyRule(id: string): Promise<void>;
+  swapSender(to: SenderKind, address: string, removeId: string): Promise<SenderEntry>;
+  vacation(): Promise<Vacation>;
+  setVacation(patch: Partial<Vacation>): Promise<void>;
+  foreignSieve(): Promise<boolean>;
+}
+
+const OBJECT: Record<SenderKind, string> = { blocked: 'x:BlockedSender', safe: 'x:SafeSender' };
+
+export function createFiltersApi(client: Pick<Client, 'request' | 'download'>): FiltersApi {
+  const call = (calls: Invocation[], caps: string[]) => client.request(calls, { caps });
+  const stalwart = (calls: Invocation[]) => call(calls, [STALWART]);
+
+  async function list<T>(method: string, caps: string[]): Promise<T[]> {
+    return result<{ list: T[] }>(await call([[method, { ids: null }, 'g']], caps), 'g').list;
+  }
+
+  return {
+    senders: (kind) => list<SenderEntry>(`${OBJECT[kind]}/get`, [STALWART]),
+    async addSender(kind, address) {
+      const r = setResult(await stalwart([[`${OBJECT[kind]}/set`, { create: { n: { address } } }, 'c']]), 'c');
+      return { id: r.created!.n.id, address };
+    },
+    async removeSender(kind, id) {
+      setResult(await stalwart([[`${OBJECT[kind]}/set`, { destroy: [id] }, 'd']]), 'd');
+    },
+    async rules() {
+      const all = await list<MailRule>('x:MailRule/get', [STALWART]);
+      return all.sort((a, b) => a.position - b.position); // tri stable : ordre reçu à position égale
+    },
+    async createRule(rule) {
+      return setResult(await stalwart([['x:MailRule/set', { create: { n: { ...rule, isEnabled: true } } }, 'c']]), 'c').created!.n.id;
+    },
+    async updateRule(id, patch) {
+      setResult(await stalwart([['x:MailRule/set', { update: { [id]: patch } }, 'u']]), 'u');
+    },
+    async destroyRule(id) {
+      setResult(await stalwart([['x:MailRule/set', { destroy: [id] }, 'd']]), 'd');
+    },
+    async swapSender(to, address, removeId) {
+      const from = to === 'blocked' ? 'safe' : 'blocked';
+      const r = await stalwart([
+        [`${OBJECT[from]}/set`, { destroy: [removeId] }, 'd'],
+        [`${OBJECT[to]}/set`, { create: { n: { address } } }, 'c'],
+      ]);
+      setResult(r, 'd');
+      return { id: setResult(r, 'c').created!.n.id, address };
+    },
+    async vacation() {
+      const r = await call([['VacationResponse/get', { ids: ['singleton'] }, 'g']], [VACATION]);
+      const v = result<{ list: Partial<Vacation>[] }>(r, 'g').list[0] ?? {};
+      return {
+        isEnabled: !!v.isEnabled, fromDate: v.fromDate ?? null, toDate: v.toDate ?? null,
+        subject: v.subject ?? null, textBody: v.textBody ?? null, htmlBody: v.htmlBody ?? null,
+      };
+    },
+    async setVacation(patch) {
+      setResult(await call([['VacationResponse/set', { update: { singleton: patch } }, 'u']], [VACATION]), 'u');
+    },
+    async foreignSieve() {
+      let scripts: { name: string; isActive: boolean; blobId?: string }[];
+      try {
+        scripts = await list('SieveScript/get', [SIEVE]);
+      } catch {
+        return false; // Sieve indisponible : rien à signaler
+      }
+      const other = scripts.find((s) => s.isActive && s.name !== 'managed');
+      if (!other) return false;
+      try {
+        return !includesManaged(await (await client.download(other.blobId!, 'script.siv', 'application/sieve', { primary: true })).text());
+      } catch {
+        return true; // script étranger illisible : on le suppose en conflit (spec §5.1)
+      }
+    },
+  };
+}
