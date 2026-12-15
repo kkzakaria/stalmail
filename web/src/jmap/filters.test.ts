@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { JmapError, type Invocation } from './client';
 import {
   checkVacation, conflict, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition,
-  normalizeEntry, ruleToForm, senderOf, summarize, vacationState,
+  normalizeEntry, parseValues, ruleToForm, senderOf, summarize, vacationState,
   type MailRule, type RuleForm, type Vacation,
 } from './filters';
 
@@ -48,6 +48,8 @@ test('ruleToForm : null hors sous-ensemble', () => {
     { actions: { moveTo: { f: true, h: true } } },
     { actions: { addKeywords: { $seen: true, perso: true } } },
     { actions: { stopProcessing: true } },
+    { conditions: { matchAll: { '0': { '@type': 'From', operator: 'is', values: { 'a@b.fr,c@d.fr': true } } } } },
+    { conditions: { matchAll: { '0': { '@type': 'From', operator: 'is', values: { 'a@b.fr': true }, caseSensitive: true } } } },
     { conditions: { matchAll: { '0': null } } },
     { conditions: { matchAll: { '0': 'x' } } },
     { conditions: { matchAll: { '0': { '@type': 'constructor', operator: 'is', values: { a: true } } } } },
@@ -141,4 +143,19 @@ test('foreignSieve', async () => {
   const g = fake(sieve(perso), async () => new Blob(['keep;']));
   await g.api.foreignSieve();
   expect(g.download).toHaveBeenCalledWith('b', 'script.siv', 'application/sieve', { primary: true });
+});
+
+test('parseValues', () => {
+  expect(parseValues(' A@B.fr , ,c@d.fr', 'from', 'is')).toEqual({ values: ['a@b.fr', 'c@d.fr'] });
+  expect(parseValues('@x.fr', 'from', 'is')).toHaveProperty('error');
+  expect(parseValues('x', 'from', 'is')).toHaveProperty('error');
+  expect(parseValues('Ex.FR', 'to', 'domain')).toEqual({ values: ['ex.fr'] });
+  expect(parseValues('@', 'from', 'domain')).toHaveProperty('error');
+  expect(parseValues('a@x.fr', 'from', 'domain')).toHaveProperty('error');
+  expect(parseValues('Promo, SOLDES', 'from', 'contains')).toEqual({ values: ['promo', 'soldes'] });
+  expect(parseValues('Promo, SOLDES', 'subject', 'contains')).toEqual({ values: ['Promo', 'SOLDES'] });
+  expect(parseValues(' , ,', 'subject', 'contains')).toHaveProperty('error');
+  const n = (k: number) => Array.from({ length: k }, (_, i) => `v${i}`).join(',');
+  expect(parseValues(n(64), 'subject', 'contains')).toHaveProperty('values');
+  expect(parseValues(n(65), 'subject', 'contains')).toHaveProperty('error');
 });

@@ -84,8 +84,9 @@ export function ruleToForm(r: MailRule): RuleForm | null {
   const field = FIELD[type];
   const op = t.operator as string;
   if (!(field === 'subject' ? ['contains', 'is'] : ['is', 'contains', 'domain']).includes(op)) return null;
+  if (Object.keys(t).some((k) => !['@type', 'operator', 'values'].includes(k))) return null;
   const values = keysOf(t.values);
-  if (!values.length) return null;
+  if (!values.length || values.some((v) => v.includes(','))) return null; // la virgule sépare les valeurs dans l'éditeur : on ne peut pas la représenter
 
   for (const k of Object.keys(a)) if (!['moveTo', 'copyTo', 'addKeywords'].includes(k) && !empty(a[k])) return null;
   const move = keysOf(a.moveTo), labels = keysOf(a.copyTo), kw = keysOf(a.addKeywords);
@@ -95,6 +96,23 @@ export function ruleToForm(r: MailRule): RuleForm | null {
     name: r.name, field, op: op as Op, values, moveTo: move[0] ?? null, labels,
     seen: kw.includes(KEYWORDS.seen), flag: kw.includes(KEYWORDS.flag),
   };
+}
+
+// Valeurs saisies (séparées par des virgules) normalisées, ou message d'erreur
+export function parseValues(raw: string, field: Field, op: Op): { values: string[] } | { error: string } {
+  const values = raw.split(',').map((v) => v.trim()).filter(Boolean);
+  if (!values.length) return { error: t.filters.editor.needValue };
+  if (values.length > 64) return { error: t.filters.editor.tooMany };
+  if (field === 'subject') return { values };
+  if (op === 'is') {
+    const bad = values.find((v) => !normalizeEntry(v) || v.startsWith('@'));
+    return bad ? { error: t.filters.editor.badAddress(bad) } : { values: values.map((v) => v.toLowerCase()) };
+  }
+  if (op === 'domain') {
+    const bad = values.find((v) => v.includes('@') || /\s/.test(v));
+    return bad ? { error: t.filters.editor.badDomain(bad) } : { values: values.map((v) => v.toLowerCase()) };
+  }
+  return { values: values.map((v) => v.toLowerCase()) };
 }
 
 export function formToRule(f: RuleForm): Pick<MailRule, 'name' | 'conditions' | 'actions'> {

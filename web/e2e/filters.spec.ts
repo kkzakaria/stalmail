@@ -51,6 +51,17 @@ test('listes : ajouter, refuser l’invalide, exclusion mutuelle', async ({ page
   expect(s.map((e: { address: string }) => e.address)).toEqual(['promo@exemple.com']);
 });
 
+test('listes : deux retraits de suite, les deux entrées disparaissent', async ({ page }) => {
+  await jmap([['x:BlockedSender/set', { create: { a: { address: 'un@exemple.com' }, b: { address: 'deux@exemple.com' } } }, 's']]);
+  await openFilters(page);
+  const blocked = card(page, 'Expéditeurs bloqués');
+  await expect(blocked.getByText('un@exemple.com', { exact: true })).toBeVisible();
+  await blocked.getByRole('button', { name: 'Retirer un@exemple.com' }).click();
+  await blocked.getByRole('button', { name: 'Retirer deux@exemple.com' }).click(); // sans attendre le premier retour
+  await expect(blocked.getByText('@exemple.com')).toHaveCount(0);
+  await expect.poll(async () => (await jmap([['x:BlockedSender/get', { ids: null }, 'g']]))[0][1].list).toEqual([]);
+});
+
 test('réponse automatique : enregistrée, fin avant début refusée', async ({ page }) => {
   await openFilters(page);
   const c = card(page, 'Réponse automatique');
@@ -185,6 +196,7 @@ test('bloquer depuis un message : pas de choix de domaine pour son propre domain
   const d = page.getByRole('dialog', { name: 'Bloquer l’expéditeur' });
   await expect(d.getByRole('radio', { name: /cette adresse/i })).toBeChecked();
   await expect(d.getByRole('radio', { name: /tout le domaine/i })).toHaveCount(0);
+  await expect(d.getByText(/prochains messages .* Indésirables.*cette conversation/)).toBeVisible();
   await d.getByRole('button', { name: 'Bloquer', exact: true }).click();
   await expect(page.getByRole('status').getByText('Expéditeur bloqué')).toBeVisible();
   await expect(row(page, subject)).toHaveCount(0);

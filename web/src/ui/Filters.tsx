@@ -15,7 +15,9 @@ import { Card, Row, Switch } from './Settings';
 
 interface Loaded<T> { data: T | null; failed: boolean }
 
-function useLoad<T>(load: () => Promise<T>, dep: unknown): [Loaded<T>, (v: T) => void] {
+type Setter<T> = (v: T | ((prev: T) => T)) => void;
+
+function useLoad<T>(load: () => Promise<T>, dep: unknown): [Loaded<T>, (v: T | ((prev: T) => T)) => void] {
   const [s, setS] = useState<Loaded<T>>({ data: null, failed: false });
   useEffect(() => {
     let off = false;
@@ -25,7 +27,7 @@ function useLoad<T>(load: () => Promise<T>, dep: unknown): [Loaded<T>, (v: T) =>
     );
     return () => { off = true; };
   }, [dep]); // eslint-disable-line react-hooks/exhaustive-deps
-  return [s, (data) => setS({ data, failed: false })];
+  return [s, (v) => setS((p) => ({ data: typeof v === 'function' ? (v as (prev: T) => T)(p.data as T) : v, failed: false }))];
 }
 
 // Carte titrée (région nommée) ; chargement en cours ou échec : phrase à la place du contenu.
@@ -108,37 +110,43 @@ function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; in
 const OTHER: Record<SenderKind, SenderKind> = { blocked: 'safe', safe: 'blocked' };
 
 function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
-  api: FiltersApi; kind: SenderKind; own: Loaded<SenderEntry[]>; setOwn: (v: SenderEntry[]) => void;
-  other: Loaded<SenderEntry[]>; setOther: (v: SenderEntry[]) => void; onToast: (m: string) => void;
+  api: FiltersApi; kind: SenderKind; own: Loaded<SenderEntry[]>; setOwn: Setter<SenderEntry[]>;
+  other: Loaded<SenderEntry[]>; setOther: Setter<SenderEntry[]>; onToast: (m: string) => void;
 }) {
   const [input, setInput] = useState('');
   const [err, setErr] = useState<{ msg: string; cover?: SenderEntry } | null>(null);
+  const [busy, setBusy] = useState(false);
   const L = t.filters;
   const add = async (list: SenderEntry[], otherList: SenderEntry[]) => {
+    if (busy) return;
     const address = normalizeEntry(input);
     if (!address) return setErr({ msg: L.invalidEntry });
     if (list.some((e) => e.address === address)) return setErr({ msg: L.duplicate });
     const c = conflict(address, otherList);
     if (c && 'coveredBy' in c) return setErr({ msg: L.covered(c.coveredBy.address), cover: c.coveredBy });
+    setBusy(true);
     try {
       if (c) {
         const e = await api.swapSender(kind, address, c.same.id);
-        setOther(otherList.filter((x) => x.id !== c.same.id));
-        setOwn([...list, e]);
+        setOther((p) => p.filter((x) => x.id !== c.same.id));
+        setOwn((p) => [...p, e]);
         onToast(L.movedFrom(OTHER[kind]));
       } else {
-        setOwn([...list, await api.addSender(kind, address)]);
+        const e = await api.addSender(kind, address);
+        setOwn((p) => [...p, e]);
       }
       setInput('');
       setErr(null);
     } catch {
       setErr({ msg: L.saveFailed });
+    } finally {
+      setBusy(false);
     }
   };
   const drop = async (id: string) => {
     try {
       await api.removeSender(kind, id);
-      setOwn(own.data!.filter((e) => e.id !== id));
+      setOwn((p) => p.filter((e) => e.id !== id));
       setErr(null);
     } catch {
       setErr({ msg: L.saveFailed });
@@ -148,7 +156,7 @@ function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
     try {
       await api.removeSender(OTHER[kind], e.id);
       const rest = other.data!.filter((x) => x.id !== e.id);
-      setOther(rest);
+      setOther((p) => p.filter((x) => x.id !== e.id));
       await add(own.data!, rest);
     } catch {
       setErr({ msg: L.saveFailed });
@@ -174,10 +182,11 @@ function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
             <input
               className="set-input" aria-label={L.entry} placeholder={L.entryPlaceholder} value={input}
               onChange={(e) => { setInput(e.target.value); setErr(null); }}
-              onKeyDown={(e) => { if (e.key === 'Enter') void add(list, other.data ?? []); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && other.data) void add(list, other.data); }}
             />
-            <button type="button" className="btn-soft" disabled={!input.trim()} onClick={() => void add(list, other.data ?? [])}>{blocked ? L.block : L.add}</button>
+            <button type="button" className="btn-soft" disabled={!input.trim() || !other.data || busy} onClick={() => void add(list, other.data!)}>{blocked ? L.block : L.add}</button>
           </div>
+          {!other.data && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{L.otherNotLoaded}</div>}
           {err && (
             <Problem>
               {err.msg}{' '}
@@ -207,11 +216,11 @@ function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone
     const rule = formToRule(f);
     if (editing!.id) {
       await api.updateRule(editing!.id, rule);
-      setRules(rules.data!.map((x) => (x.id === editing!.id ? { ...x, ...rule } : x)));
+      setRules((p) => p.map((x) => (x.id === editing!.id ? { ...x, ...rule } : x)));
     } else {
       const position = nextPosition(rules.data!);
       const id = await api.createRule({ ...rule, position });
-      setRules([...rules.data!, { ...rule, id, position, isEnabled: true }]);
+      setRules((p) => [...p, { ...rule, id, position, isEnabled: true }]);
     }
     closeEditor();
   };
@@ -222,7 +231,7 @@ function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone
   const toggle = async (r: MailRule, isEnabled: boolean) => {
     try {
       await api.updateRule(r.id, { isEnabled }); // le patch ne porte que l'activation : rien d'autre n'est réécrit
-      setRules(rules.data!.map((x) => (x.id === r.id ? { ...x, isEnabled } : x)));
+      setRules((p) => p.map((x) => (x.id === r.id ? { ...x, isEnabled } : x)));
       setErr(null);
     } catch {
       setErr(t.filters.saveFailed);
@@ -232,7 +241,7 @@ function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone
     setDel(null);
     try {
       await api.destroyRule(r.id);
-      setRules(rules.data!.filter((x) => x.id !== r.id));
+      setRules((p) => p.filter((x) => x.id !== r.id));
       setErr(null);
     } catch {
       setErr(t.filters.saveFailed);

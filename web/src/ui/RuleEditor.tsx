@@ -1,7 +1,7 @@
 // Éditeur de règle (spec §5.3) : « Si <champ> <opérateur> <valeurs> alors <actions> », une seule condition.
 import { useRef, useState } from 'react';
 import { useFocusTrap } from '../app/useFocusTrap';
-import { normalizeEntry, summarize, type Field, type Op, type RuleForm } from '../jmap/filters';
+import { parseValues, summarize, type Field, type Op, type RuleForm } from '../jmap/filters';
 import type { Mailbox, Roles } from '../jmap/mail';
 import { t } from '../strings';
 import type { Label } from './bits';
@@ -10,23 +10,6 @@ const L = t.filters;
 export const ARCHIVE_PENDING = '__archive'; // « Archivés » pas encore créée : l'id vient d'ensureArchive à l'enregistrement
 const OPS: Record<Field, Op[]> = { from: ['is', 'contains', 'domain'], to: ['is', 'contains', 'domain'], subject: ['contains', 'is'] };
 const opName = (f: Field, o: Op) => (f === 'subject' && o === 'is' ? L.summary.op.exactly : L.summary.op[o]);
-
-// Valeurs normalisées, ou message d'erreur
-function parseValues(raw: string, field: Field, op: Op): { values: string[] } | { error: string } {
-  const values = raw.split(',').map((v) => v.trim()).filter(Boolean);
-  if (!values.length) return { error: L.editor.needValue };
-  if (values.length > 64) return { error: L.editor.tooMany };
-  if (field === 'subject') return { values };
-  if (op === 'is') {
-    const bad = values.find((v) => !normalizeEntry(v) || v.startsWith('@'));
-    return bad ? { error: L.editor.badAddress(bad) } : { values: values.map((v) => v.toLowerCase()) };
-  }
-  if (op === 'domain') {
-    const bad = values.find((v) => v.includes('@') || /\s/.test(v));
-    return bad ? { error: L.editor.badDomain(bad) } : { values: values.map((v) => v.toLowerCase()) };
-  }
-  return { values: values.map((v) => v.toLowerCase()) };
-}
 
 export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, ensureArchive, onClose }: {
   initial: RuleForm; mailboxes: Mailbox[]; labels: Label[]; roles: Roles; title: string;
@@ -49,7 +32,8 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
   const boxName = (id: string) =>
     id === ARCHIVE_PENDING ? t.folders.archive : mailboxes.find((m) => m.id === id)?.name ?? labels.find((l) => l.id === id)?.name ?? null;
   const draft = (values: string[]): RuleForm => ({ name, field, op, values, moveTo: moveTo || null, labels: lbls, seen, flag });
-  const shown = touched ? name : summarize(draft(raw.split(',').map((v) => v.trim()).filter(Boolean)), boxName).slice(0, 60);
+  const summary = summarize(draft(raw.split(',').map((v) => v.trim()).filter(Boolean)), boxName).slice(0, 60);
+  const shown = touched ? name : summary;
 
   const folders: { id: string; name: string }[] = [
     { id: roles.archive ?? ARCHIVE_PENDING, name: t.folders.archive },
@@ -68,7 +52,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
     setBusy(true);
     try {
       const target = moveTo === ARCHIVE_PENDING ? await ensureArchive() : moveTo; // l'id renvoyé : `mailboxes` n'est pas encore à jour
-      await onSave({ ...draft(v.values), name: shown.trim() || shown, moveTo: target || null });
+      await onSave({ ...draft(v.values), name: (touched ? name.trim() : '') || summary, moveTo: target || null });
     } catch {
       setErr(L.saveFailed);
       setBusy(false);
