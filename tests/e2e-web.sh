@@ -57,10 +57,13 @@ bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_AD
   tid=$(echo "$q" | stalwart_api | jq -r ".methodResponses[1][1].list[] | select(.key.senderDomain and .key.rcpt) | .id")
   T=$tid jq -cn "[[\"x:MtaInboundThrottle/set\",{update:{(env.T):{enable:false}}},\"s\"]]" | stalwart_api | jq -e ".methodResponses[0][1].updated" >/dev/null'
 # Chaque test se connecte (/api/auth, /auth/token : requêtes anonymes), tous depuis la même IP : la limite anonyme par IP
-# de Stalwart (x:Http.rateLimitAnonymous, 100 par minute) renverrait des 429. Relevée pour l'installation de test seulement.
+# de Stalwart (x:Http.rateLimitAnonymous, 100 par minute) renverrait des 429. De même, la suite enchaîne pour alice
+# webmail et vérifications JMAP (Basic, deux requêtes par appel) : plus de 1000 requêtes par minute autour de
+# filters.spec, limite par compte (x:Http.rateLimitAuthenticated) → 429 au webmail des tests suivants.
+# Les deux relevées pour l'installation de test seulement ; le produit garde les valeurs par défaut.
 bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; API_AUTH=$STALWART_ADMIN
-  R=$(jq -cn "[[\"x:Http/get\",{ids:[\"singleton\"]},\"g\"]]" | stalwart_api | jq -ce ".methodResponses[0][1].list[0].rateLimitAnonymous") \
-    jq -cn "[[\"x:Http/set\",{update:{singleton:{rateLimitAnonymous:(env.R | fromjson | .count = 100000)}}},\"s\"]]" \
+  R=$(jq -cn "[[\"x:Http/get\",{ids:[\"singleton\"]},\"g\"]]" | stalwart_api | jq -ce ".methodResponses[0][1].list[0] | {rateLimitAnonymous, rateLimitAuthenticated}") \
+    jq -cn "[[\"x:Http/set\",{update:{singleton:(env.R | fromjson | map_values(.count = 100000))}},\"s\"]]" \
     | stalwart_api | jq -e ".methodResponses[0][1].updated" >/dev/null'
 docker compose -p "$COMPOSE_PROJECT_NAME" up -d --force-recreate --wait stalwart >/dev/null # restart n'attend pas la santé
 E2E_ALICE_PASSWORD=$(bash -c 'source ./install.sh; env_get ADMIN_EMAIL_PASSWORD')
