@@ -42,6 +42,12 @@ Documentation officielle (`sieve/mail-rules`, `ref/object/sieve-user-interpreter
   du domaine du compte ajoutées, celles d'origine gardées. Les avis de non-remise reviennent donc à l'utilisateur.
   Pas de SRS : la copie passe DMARC chez le destinataire grâce à la signature DKIM d'origine ; un message sans
   signature valide d'un domaine à DMARC strict peut être refusé à l'arrivée (limite connue, documentée par Stalwart).
+- **Avis de non-remise** : ils reviennent chez l'utilisateur (enveloppe réécrite) ; **non vérifié** : un avis est-il
+  lui-même retransféré par la règle globale (boucle possible si la destination est morte) ? Essai obligatoire avant
+  le code (plan, Task 0). S'il l'est, la règle de transfert reçoit une seconde exception (expéditeur
+  `mailer-daemon@…` ou en-tête `Auto-Submitted`, forme exacte fixée par l'essai) qui fait partie de la forme reconnue.
+- **Forme renvoyée** : le serveur réordonne les clés (`{"percent":50,"@type":"SpamScore"}`) et renvoie toutes les
+  actions (`reply: null`, `stopProcessing: false`…) : la reconnaissance compare champ par champ, jamais par texte.
 - **Ordre** : sans `stopProcessing`, les règles suivantes s'appliquent aussi, même avec `keepCopy: false`.
 - **Adresse externe** : règle acceptée ; l'envoi passe par la file normale (vu dans les journaux du test : échec
   « No MX » attendu sur un domaine `.invalid`, avis de non-remise). La livraison réelle chez un fournisseur externe
@@ -110,21 +116,28 @@ Entre « Réponse automatique » et « Règles » :
   liste des règles, en lecture seule (« créée ailleurs » : sans condition, elles sortent du sous-ensemble de §5.2).
 - La règle de transfert global **n'apparaît pas** dans la liste « Règles » (la carte la représente).
 - Création : `position` inférieure à toutes les autres (la plus petite moins 10, sans descendre sous 0 ; si la plus
-  petite est déjà 0, 0 — l'ordre ne change rien sans `stopProcessing`, §2). Mise à jour : patch des seuls champs
-  changés (`isEnabled`, `actions/redirect` en patch JMAP ; la forme reconnue n'a pas d'autre action). Interrupteur
+  petite est déjà 0, 0 — l'ordre ne change rien sans `stopProcessing`, §2 ; limite acceptée : une règle « créée
+  ailleurs » en position 0 avec `stopProcessing` peut empêcher le transfert global). Mise à jour : `isEnabled` et
+  `actions` entier (`{ redirect }` : la forme reconnue n'a pas d'autre action, rien n'est écrasé). Interrupteur
   coupé sans règle existante : rien n'est créé. Interrupteur coupé avec une règle : elle est désactivée et gardée,
   l'adresse reste affichée.
-- **Validation** : une seule adresse complète (pas de `@domaine`), même validation que les destinataires ; refus si
+- **Validation** : une seule adresse complète (pas de `@domaine`), même expression que les destinataires
+  (`EMAIL_RE` de `compose.ts`) ; refus si
   c'est l'une des adresses de l'utilisateur (identités, la même liste que « Bloquer l'expéditeur » en 1.5.0) —
-  « inutile et sans effet ». Tant que cette liste n'est pas chargée, « Enregistrer » est désactivé.
+  « inutile et sans effet ». Tant que cette liste n'est pas chargée, **activer** est impossible (désactiver reste
+  permis).
 - **Confirmation** à l'activation (ou au changement d'adresse) : « Tous vos messages seront transférés à <adresse>. »
-  Si « Garder une copie » est décoché : « Ils ne seront plus gardés dans cette boîte. » Réactiver avec la même
+  Si « Garder une copie » est décoché : « Ils ne seront plus gardés dans cette boîte, sauf ceux qu'une règle range. »
+  Réactiver avec la même
   adresse redemande la confirmation. Si un script Sieve personnel empêche les règles de s'appliquer (avertissement de
-  la 1.5.0, `foreignSieve`), la confirmation reprend la même phrase : sinon l'utilisateur croirait tout transféré
-  alors que rien ne part.
+  la 1.5.0, `foreignSieve`), la confirmation reprend la même phrase : l'enregistrement remplacera ce script, et
+  l'utilisateur doit le savoir avant.
 - **Rappel** en haut de la liste des messages tant que le transfert global est actif, même emplacement que celui de
   la réponse automatique : « Vos messages sont transférés à <adresse> — Désactiver ». « Désactiver » n'envoie que
-  `isEnabled: false`, sans confirmation (geste sans risque). Si la réponse automatique est aussi active, les deux rappels s'affichent l'un sous l'autre.
+  `isEnabled: false`, sans confirmation (geste sans risque). Si d'autres règles actives transfèrent (une règle de
+  l'éditeur peut tout attraper, par exemple « l'expéditeur contient @ »), un second rappel le dit : « N règles
+  transfèrent certains de vos messages — Voir » (ouvre « Tri et alertes ») ; c'est ce qui tient l'anti-objectif
+  « compte piraté qui exfiltre sans qu'on le voie ». Si la réponse automatique est aussi active, les deux rappels s'affichent l'un sous l'autre.
   Lu au démarrage du compte principal et après chaque enregistrement, comme la réponse automatique.
 
 ### 5.2 Action « transférer à » dans l'éditeur de règle (`RuleEditor.tsx`)
@@ -151,8 +164,9 @@ Entre « Réponse automatique » et « Règles » :
 - `install.sh` (nouvelle fonction `sieve_limits_ensure`, sur le modèle de `rsvp_url_ensure`, appelée au même
   endroit, rc 2 → `ReloadSettings`) : `maxRedirects` ≥ **5** et `maxOutMessages` ≥ **10**. Ne fait que relever :
   une valeur plus haute posée par l'administrateur est gardée ; un champ absent de la réponse vaut la valeur par
-  défaut (1 et 3). Installation et mise à jour. Un échec (lecture ou écriture) n'arrête **pas** la mise à jour : simple
-  avertissement (réglage non vital ; le serveur refuse alors lui-même les règles au-delà de son plafond, §5.3).
+  défaut (1 et 3). Installation et mise à jour. Un échec (lecture ou écriture) **arrête** l'installation ou la mise à
+  jour, comme les autres réglages de `stalwart_hardening` : sans plafond relevé, le serveur accepterait plusieurs
+  règles mais perdrait les transferts au-delà du premier sans rien dire (§2).
 - Le webmail compte les **adresses de transfert des règles actives**, toutes règles confondues (transfert global et
   règles « créées ailleurs » compris ; une règle à N adresses compte N), sur une liste **relue** (`x:MailRule/get`)
   juste avant chaque geste qui ajoute un transfert actif : création ou modification qui en ajoute un, activation
@@ -186,7 +200,8 @@ Entre « Réponse automatique » et « Règles » :
   - reconnaissance de la règle de transfert global (et départage par `position`) ;
   - refus d'une adresse de l'utilisateur, d'un `@domaine`, de plus de 5 transferts actifs ;
   - `sieve_limits_ensure` : valeurs par défaut (ou champs absents) → relevées (rc 2) ; déjà ≥ → rien (rc 0) ; plus
-    hautes → gardées ; écriture refusée → rc 1, et l'appelant continue avec un avertissement ;
+    hautes → gardées ; écriture refusée → rc 1, et l'appelant s'arrête ;
+  - reconnaissance de la forme sur la réponse **réelle** du serveur (clés réordonnées, actions à `null`) ;
   - plafond : comptage des adresses (règle à 2 adresses « créée ailleurs » comprise), désactivation permise au-dessus ;
   - « garder une copie » décoché : les autres actions ne sont pas écrites.
 - **Bout en bout** (`web/e2e/`, alice et bob ; `tests/e2e-web.sh` passe par `install.sh`, donc le plafond relevé
@@ -197,8 +212,10 @@ Entre « Réponse automatique » et « Règles » :
   - transfert global vers une adresse locale + règle « l'objet contient X → transférer à » une **autre** adresse
     locale → les deux reçoivent le même message (prouve le plafond relevé) ;
   - une règle de transfert créée par l'API sans exception spam s'affiche en lecture seule.
-- Spam non transféré : couvert par l'essai et le test unitaire de forme (l'exception est toujours écrite) ; pas d'e2e
-  GTUBE si l'envoi sur le port 25 n'est pas déjà disponible dans les aides de test.
+- Spam non transféré : e2e avec un message GTUBE envoyé sans authentification sur le port 25 de l'installation de test
+  (comme l'essai) : il arrive dans Indésirables chez alice et pas chez la cible.
+- Une règle de transfert créée par l'API **sans** exception spam s'affiche en lecture seule, comme une règle à deux
+  adresses.
 
 ## 7. Version et livraison
 
