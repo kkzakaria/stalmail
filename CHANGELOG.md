@@ -5,7 +5,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
-## [1.5.0] - 2026-12-15
+## [1.5.0] - 2026-12-16
 
 ### Ajouté
 - Webmail : rubrique « Tri et alertes » dans les réglages : règles de tri (Sieve), expéditeurs bloqués ou toujours acceptés, réponse automatique avec dates facultatives.
