@@ -1,0 +1,288 @@
+import { expect, test, type Page } from '@playwright/test';
+import { emailsBySubject, env, expectInbox, jmap, roleId, row, sendMail, signIn, uploadBlob } from './helpers';
+
+// Les scénarios suivants (règles, rappel de la liste) dépendent d'un état propre : nettoyage avant et après.
+async function clean() {
+  for (const o of ['x:BlockedSender', 'x:SafeSender', 'x:MailRule']) {
+    const ids = (await jmap([[`${o}/get`, { ids: null }, 'g']]))[0][1].list.map((e: { id: string }) => e.id);
+    if (ids.length) await jmap([[`${o}/set`, { destroy: ids }, 's']]);
+  }
+  const scripts = (await jmap([['SieveScript/get', { ids: null }, 'g']]))[0][1].list.filter((s: { name: string }) => s.name !== 'managed');
+  for (const s of scripts) {
+    if (s.isActive) await jmap([['SieveScript/set', { onSuccessDeactivateScript: true }, 'd']]);
+    await jmap([['SieveScript/set', { destroy: [s.id] }, 'x']]);
+  }
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: false, fromDate: null, toDate: null, subject: null, textBody: null, htmlBody: null } } }, 'v']]);
+}
+
+test.beforeEach(clean);
+test.afterEach(clean);
+
+async function openFilters(page: Page) {
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Tri et alertes/ }).click();
+  await expect(page).toHaveURL(/\/settings\/filters$/);
+}
+const card = (page: Page, name: string) => page.getByRole('region', { name });
+
+test('listes : ajouter, refuser l’invalide, exclusion mutuelle', async ({ page }) => {
+  await openFilters(page);
+  const blocked = card(page, 'Expéditeurs bloqués'), safe = card(page, 'Expéditeurs sûrs');
+  await blocked.getByLabel('Adresse ou @domaine').fill('Promo@Exemple.COM');
+  await blocked.getByRole('button', { name: 'Bloquer' }).click();
+  await expect(blocked.getByText('promo@exemple.com', { exact: true })).toBeVisible();
+
+  await blocked.getByLabel('Adresse ou @domaine').fill('promo');
+  await blocked.getByRole('button', { name: 'Bloquer' }).click();
+  await expect(blocked.getByText('Adresse ou @domaine invalide')).toBeVisible();
+
+  await safe.getByLabel('Adresse ou @domaine').fill('promo@exemple.com');
+  await safe.getByRole('button', { name: 'Ajouter' }).click();
+  await expect(page.getByText(/retiré des expéditeurs bloqués/i)).toBeVisible();
+  await expect(safe.getByText('promo@exemple.com', { exact: true })).toBeVisible();
+  await expect(blocked.getByText('promo@exemple.com', { exact: true })).toHaveCount(0);
+
+  const b = (await jmap([['x:BlockedSender/get', { ids: null }, 'g']]))[0][1].list;
+  const s = (await jmap([['x:SafeSender/get', { ids: null }, 'g']]))[0][1].list;
+  expect(b).toEqual([]);
+  expect(s.map((e: { address: string }) => e.address)).toEqual(['promo@exemple.com']);
+});
+
+test('listes : deux retraits de suite, les deux entrées disparaissent', async ({ page }) => {
+  await jmap([['x:BlockedSender/set', { create: { a: { address: 'un@exemple.com' }, b: { address: 'deux@exemple.com' } } }, 's']]);
+  await openFilters(page);
+  const blocked = card(page, 'Expéditeurs bloqués');
+  await expect(blocked.getByText('un@exemple.com', { exact: true })).toBeVisible();
+  await blocked.getByRole('button', { name: 'Retirer un@exemple.com' }).click();
+  await blocked.getByRole('button', { name: 'Retirer deux@exemple.com' }).click(); // sans attendre le premier retour
+  await expect(blocked.getByText('@exemple.com')).toHaveCount(0);
+  await expect.poll(async () => (await jmap([['x:BlockedSender/get', { ids: null }, 'g']]))[0][1].list).toEqual([]);
+});
+
+test('réponse automatique : enregistrée, fin avant début refusée', async ({ page }) => {
+  await openFilters(page);
+  const c = card(page, 'Réponse automatique');
+  await c.getByRole('switch', { name: 'Répondre automatiquement' }).click();
+  await c.getByLabel('Début').fill('2026-12-22');
+  await c.getByLabel('Fin').fill('2026-12-20');
+  await c.getByLabel('Objet').fill('Absent jusqu’au 5 janvier');
+  await c.getByLabel('Message').fill('Je suis absent.');
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(c.getByText('La date de fin précède celle de début.')).toBeVisible();
+  const v0 = (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0];
+  expect(v0.isEnabled).toBe(false);
+
+  await c.getByLabel('Fin').fill('2027-01-05');
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Réponse automatique enregistrée')).toBeVisible();
+  const v = (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0];
+  expect(v).toMatchObject({ isEnabled: true, subject: 'Absent jusqu’au 5 janvier', textBody: 'Je suis absent.' });
+  const d = (s: string) => new Date(s);
+  expect([d(v.fromDate).getFullYear(), d(v.fromDate).getMonth(), d(v.fromDate).getDate()]).toEqual([2026, 11, 22]);
+  expect([d(v.toDate).getFullYear(), d(v.toDate).getMonth(), d(v.toDate).getDate(), d(v.toDate).getHours()]).toEqual([2027, 0, 5, 23]);
+});
+
+test('carte indisponible : les autres cartes restent utilisables', async ({ page }) => {
+  await page.route((u) => /\/jmap\/?$/.test(u.pathname), async (route) => {
+    if (route.request().method() !== 'POST' || !route.request().postData()?.includes('x:MailRule/get')) return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    body.methodResponses = body.methodResponses.map((m: [string, unknown, string]) => (m[0] === 'x:MailRule/get' ? ['error', { type: 'forbidden' }, m[2]] : m));
+    await route.fulfill({ response: res, json: body });
+  });
+  await openFilters(page);
+  await expect(card(page, 'Règles').getByText(/indisponible/)).toBeVisible();
+  const blocked = card(page, 'Expéditeurs bloqués');
+  await blocked.getByLabel('Adresse ou @domaine').fill('a@b.fr');
+  await blocked.getByRole('button', { name: 'Bloquer' }).click();
+  await expect(blocked.getByText('a@b.fr', { exact: true })).toBeVisible();
+});
+
+test('script Sieve personnel : avertissement', async ({ page }) => {
+  const blobId = await uploadBlob('application/sieve', 'keep;\n');
+  const r = await jmap([['SieveScript/set', { create: { s: { name: 'perso', blobId } }, onSuccessActivateScript: '#s' }, 'c']]);
+  expect(r[0][1].created?.s).toBeTruthy();
+  await openFilters(page);
+  await expect(page.getByText(/script Sieve personnel/i)).toBeVisible();
+});
+
+test('règle créée ailleurs : lecture seule, désactivation sans perte', async ({ page }) => {
+  const r = await jmap([['x:MailRule/set', { create: { n: { name: 'Pièces jointes', isEnabled: true, position: 0, conditions: { matchAll: { '0': { '@type': 'HasAttachment' } } }, actions: { addKeywords: { perso: true } } } } }, 'c']]);
+  const id = r[0][1].created.n.id;
+  const get = async () => (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
+  const before = await get();
+  await openFilters(page);
+  const c = card(page, 'Règles');
+  await expect(c.getByText('Créée ailleurs')).toBeVisible();
+  await expect(c.getByRole('button', { name: /Modifier/ })).toHaveCount(0);
+  await c.getByRole('switch', { name: /Pièces jointes/ }).click();
+  await expect(c.getByRole('switch', { name: /Pièces jointes/ })).toHaveAttribute('aria-checked', 'false');
+  const after = await get();
+  expect(after.isEnabled).toBe(false);
+  expect(after.conditions).toEqual(before.conditions);
+  expect(after.actions).toEqual(before.actions);
+});
+
+test('règle : objet contient → étiquette + lu, puis modification', async ({ page }) => {
+  const ts = Date.now(), word = `regle-e2e-${ts}`, label = `Étiq ${ts}`;
+  const created = await jmap([['Mailbox/set', { create: { l: { name: label, isSubscribed: true } } }, 's']]);
+  const labelId = created[0][1].created.l.id;
+  try {
+    await openFilters(page);
+    const c = card(page, 'Règles');
+    await c.getByRole('button', { name: 'Nouvelle règle' }).click();
+    const d = page.getByRole('dialog', { name: 'Nouvelle règle' });
+    await d.getByLabel('Si', { exact: true }).selectOption('subject');
+    await d.getByLabel('Opérateur').selectOption('contains');
+    await d.getByLabel('Valeurs').fill(word);
+    await d.getByRole('checkbox', { name: label }).check();
+    await d.getByRole('checkbox', { name: 'Marquer comme lu' }).check();
+    await d.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(c.getByText(new RegExp(`l'objet contient ${word} alors ajouter l'étiquette « ${label} », marquer comme lu`))).toBeVisible();
+
+    sendMail(env('E2E_ALICE_EMAIL'), `${word} test`);
+    await expect.poll(async () => {
+      const m = await emailsBySubject(`${word} test`);
+      return m.length === 1 && !!m[0].keywords.$seen && !!m[0].mailboxIds[labelId];
+    }, { timeout: 30_000 }).toBe(true);
+
+    await c.getByRole('button', { name: /^Modifier/ }).click();
+    const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+    await expect(e.getByLabel('Valeurs')).toHaveValue(word);
+    await expect(e.getByRole('checkbox', { name: label })).toBeChecked();
+    await e.getByRole('checkbox', { name: 'Marquer comme lu' }).uncheck();
+    await e.getByRole('checkbox', { name: 'Ajouter aux favoris' }).check();
+    await e.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(c.getByText(/ajouter aux favoris/)).toBeVisible();
+  } finally {
+    await jmap([['Mailbox/set', { destroy: [labelId], onDestroyRemoveEmails: true }, 'd']]);
+  }
+});
+
+test('règle : une action au moins, valeurs validées', async ({ page }) => {
+  await openFilters(page);
+  await card(page, 'Règles').getByRole('button', { name: 'Nouvelle règle' }).click();
+  const d = page.getByRole('dialog', { name: 'Nouvelle règle' });
+  await d.getByLabel('Valeurs').fill('pas-une-adresse');
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d.getByText(/adresse invalide/i)).toBeVisible();
+  await d.getByLabel('Valeurs').fill('a@b.fr');
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d.getByText('Choisissez au moins une action.')).toBeVisible();
+});
+
+// --- Actions sur un message (bloquer, toujours accepter, filtrer) ---
+
+const bob = () => ({ email: env('E2E_BOB_EMAIL'), password: env('E2E_BOB_PASSWORD') });
+const list = async (o: string) => (await jmap([[`${o}/get`, { ids: null }, 'g']]))[0][1].list.map((e: { address: string }) => e.address);
+
+async function openMessage(page: Page, subject: string) {
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await row(page, subject).click();
+  await expect(page.getByRole('region', { name: subject })).toBeVisible();
+}
+const more = (page: Page) => page.getByRole('button', { name: 'Plus d’actions' }).click();
+
+test('bloquer depuis un message : pas de choix de domaine pour son propre domaine, puis envoi suivant en Indésirables', async ({ page }) => {
+  const ts = Date.now(), subject = `bloc-e2e-${ts}`;
+  sendMail(env('E2E_ALICE_EMAIL'), subject, {}, bob());
+  await openMessage(page, subject);
+  await more(page);
+  await page.getByRole('button', { name: 'Bloquer l’expéditeur' }).click();
+  const d = page.getByRole('dialog', { name: 'Bloquer l’expéditeur' });
+  await expect(d.getByRole('radio', { name: /cette adresse/i })).toBeChecked();
+  await expect(d.getByRole('radio', { name: /tout le domaine/i })).toHaveCount(0);
+  await expect(d.getByText(/prochains messages .* Indésirables.*cette conversation/)).toBeVisible();
+  await d.getByRole('button', { name: 'Bloquer', exact: true }).click();
+  await expect(page.getByRole('status').getByText('Expéditeur bloqué')).toBeVisible();
+  await expect(row(page, subject)).toHaveCount(0);
+  expect(await list('x:BlockedSender')).toEqual([env('E2E_BOB_EMAIL')]);
+
+  const next = `bloc-suite-e2e-${ts}`;
+  sendMail(env('E2E_ALICE_EMAIL'), next, {}, bob());
+  const junk = await roleId('junk');
+  await expect.poll(async () => {
+    const m = await emailsBySubject(next);
+    return m.length === 1 && !!m[0].mailboxIds[junk!] && !!m[0].keywords.$junk;
+  }, { timeout: 30_000 }).toBe(true);
+});
+
+test('bloquer puis Annuler : liste vide, message revenu en boîte de réception', async ({ page }) => {
+  const subject = `annul-e2e-${Date.now()}`;
+  sendMail(env('E2E_ALICE_EMAIL'), subject, {}, bob());
+  await openMessage(page, subject);
+  await more(page);
+  await page.getByRole('button', { name: 'Bloquer l’expéditeur' }).click();
+  await page.getByRole('dialog', { name: 'Bloquer l’expéditeur' }).getByRole('button', { name: 'Bloquer', exact: true }).click();
+  await page.getByRole('status').getByRole('button', { name: 'Annuler' }).click();
+  await expect.poll(async () => (await jmap([['x:BlockedSender/get', { ids: null }, 'g']]))[0][1].list).toEqual([]);
+  const inbox = await roleId('inbox');
+  await expect.poll(async () => {
+    const m = await emailsBySubject(subject);
+    return m.length === 1 && !!m[0].mailboxIds[inbox!] && !m[0].keywords.$junk;
+  }, { timeout: 20_000 }).toBe(true);
+});
+
+test('toujours accepter : de Indésirables vers la boîte de réception, bob devient sûr', async ({ page }) => {
+  const subject = `accept-e2e-${Date.now()}`;
+  await jmap([['x:BlockedSender/set', { create: { b: { address: env('E2E_BOB_EMAIL') } } }, 'c']]);
+  sendMail(env('E2E_ALICE_EMAIL'), subject, {}, bob());
+  const junk = await roleId('junk');
+  await expect.poll(async () => (await emailsBySubject(subject)).some((m) => m.mailboxIds[junk!]), { timeout: 30_000 }).toBe(true);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.getByRole('navigation').getByText('Indésirables').first().click();
+  await row(page, subject).click();
+  await more(page);
+  await page.getByRole('button', { name: 'Toujours accepter cet expéditeur' }).click();
+  await expect(page.getByRole('status').getByText('Expéditeur accepté')).toBeVisible();
+  expect(await list('x:SafeSender')).toEqual([env('E2E_BOB_EMAIL')]);
+  expect(await list('x:BlockedSender')).toEqual([]);
+  const inbox = await roleId('inbox');
+  await expect.poll(async () => (await emailsBySubject(subject)).some((m) => m.mailboxIds[inbox!]), { timeout: 20_000 }).toBe(true);
+});
+
+test('filtrer les messages similaires : éditeur prérempli avec l’expéditeur', async ({ page }) => {
+  const subject = `filtre-e2e-${Date.now()}`;
+  sendMail(env('E2E_ALICE_EMAIL'), subject, {}, bob());
+  await openMessage(page, subject);
+  await more(page);
+  await page.getByRole('button', { name: 'Filtrer les messages similaires' }).click();
+  await expect(page).toHaveURL(/\/settings\/filters$/);
+  const d = page.getByRole('dialog', { name: 'Nouvelle règle' });
+  await expect(d.getByLabel('Valeurs')).toHaveValue(env('E2E_BOB_EMAIL'));
+});
+
+test('bandeau : réponse automatique active, désactivable, ou programmée', async ({ page }) => {
+  await openFilters(page);
+  const c = card(page, 'Réponse automatique');
+  await c.getByRole('switch', { name: 'Répondre automatiquement' }).click();
+  await c.getByLabel('Objet').fill('Absent');
+  await c.getByLabel('Message').fill('Je suis absent.');
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Réponse automatique enregistrée')).toBeVisible();
+  await page.getByRole('button', { name: 'Fermer les réglages' }).click();
+  const banner = page.getByRole('status').filter({ hasText: 'Réponse automatique active' });
+  await expect(banner).toBeVisible();
+  await banner.getByRole('button', { name: 'Désactiver' }).click();
+  await expect(banner).toHaveCount(0);
+  const v = (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0];
+  expect(v.isEnabled).toBe(false);
+  expect(v.textBody).toBe('Je suis absent.');
+
+  // Début à J+2 : programmée
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Tri et alertes/ }).click();
+  await c.getByRole('switch', { name: 'Répondre automatiquement' }).click();
+  const d = new Date(Date.now() + 2 * 86_400_000);
+  await c.getByLabel('Début').fill(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Réponse automatique enregistrée')).toBeVisible();
+  await page.getByRole('button', { name: 'Fermer les réglages' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Réponse automatique programmée à partir du' })).toBeVisible();
+});

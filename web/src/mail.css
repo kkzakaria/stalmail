@@ -1684,6 +1684,7 @@ form.aa-card{padding:34px 36px 30px}
 
 /* note IA */
 .set-note { display: flex; gap: 10px; padding: 13px 15px; background: var(--accent-softer); border: 1px solid color-mix(in oklab, var(--accent) 24%, var(--line)); border-radius: var(--r-md); font-size: 12.5px; color: var(--ink-2); line-height: 1.5; }
+.set-badge { margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--surface-3); color: var(--muted); font-size: 11px; font-weight: 600; }
 .set-note svg { color: var(--accent); flex: none; margin-top: 1px; }
 
 /* étiquettes */
@@ -2257,3 +2258,5 @@ button.ctg-custom .ico{color:var(--muted);flex:none}
 button.ct-row-tx{border:none;background:none;padding:0;text-align:left;font-family:inherit;color:inherit;cursor:pointer}
 button.ct-pick{border:none;background:none;padding:0}
 .ct-fav{display:inline-flex;color:#e8b23a;flex:none}
+
+.vac-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; font-size: 13px; background: var(--hover, rgba(127,127,127,.1)); border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); }

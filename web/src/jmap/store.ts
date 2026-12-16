@@ -2,6 +2,7 @@
 // Synchronisation par /changes ; actions optimistes ; « Annuler » renvoie le correctif inverse, calculé sur l'état relu avant l'action.
 import { useSyncExternalStore } from 'react';
 import { JmapError, result, type Client, type Invocation } from './client';
+import { matchesSender } from './filters';
 import {
   applyPatch,
   inView,
@@ -213,8 +214,9 @@ export function createStore(client: Pick<Client, 'request'>) {
   }
 
   // Une seule création à la fois : des actions concurrentes partagent la même requête.
-  async function ensureArchive() {
-    if (roles().archive) return;
+  async function ensureArchive(): Promise<string> {
+    const have = roles().archive;
+    if (have) return have;
     archiving ??= (async () => {
       const r = await client.request([
         ['Mailbox/set', { create: { ar: { name: 'Archive', role: 'archive' } } }, 's'],
@@ -226,9 +228,11 @@ export function createStore(client: Pick<Client, 'request'>) {
       set({ mailboxes: mb.list });
     })().finally(() => (archiving = null));
     await archiving;
+    return roles().archive!;
   }
 
-  async function act(a: Action, threadIds: string[]): Promise<Undo | null> {
+  // `only` : l'action ne touche que les messages de cet expéditeur, jamais ceux de l'utilisateur (`except`).
+  async function act(a: Action, threadIds: string[], only?: { from: string; except: string[] }): Promise<Undo | null> {
     const { emailIds, leads } = targets(threadIds);
     if (!emailIds.length) return null;
     const g = gen;
@@ -240,7 +244,7 @@ export function createStore(client: Pick<Client, 'request'>) {
     };
     pending++;
     actions++;
-    optimistic(a, threadIds, leads);
+    if (!only) optimistic(a, threadIds, leads); // avec `only`, le push met la liste à jour
     try {
       if (a.type === 'destroy') {
         // Seulement les emails du dossier affiché : un brouillon de réponse ne détruit pas le message reçu du même fil.
@@ -257,10 +261,16 @@ export function createStore(client: Pick<Client, 'request'>) {
       }
       if (a.type === 'archive' || (a.type === 'label' && !a.on)) await ensureArchive();
       const rl = roles();
-      const r = await client.request([['Email/get', { ids: emailIds, properties: ['mailboxIds', 'keywords'] }, 'g']]);
+      const props = only ? ['mailboxIds', 'keywords', 'from'] : ['mailboxIds', 'keywords'];
+      const r = await client.request([['Email/get', { ids: emailIds, properties: props }, 'g']]);
       const update: Record<string, Patch> = {};
       const snapshot: Record<string, Patch> = {};
-      for (const e of result<{ list: EmailState[] }>(r, 'g').list) {
+      const mine = only?.except.map((x) => x.toLowerCase());
+      for (const e of result<{ list: (EmailState & { from?: Address[] | null })[] }>(r, 'g').list) {
+        if (only) {
+          const senders = e.from ?? [];
+          if (!senders.some((f) => matchesSender(only.from, f.email)) || senders.some((f) => mine!.includes(f.email.toLowerCase()))) continue;
+        }
         const p = patchFor(a, e, rl, leads.has(e.id));
         if (!p) continue;
         update[e.id] = p;
@@ -452,6 +462,7 @@ export function createStore(client: Pick<Client, 'request'>) {
     openThread,
     closeThread,
     act,
+    ensureArchive,
     createLabel,
     renameLabel,
     deleteLabel,

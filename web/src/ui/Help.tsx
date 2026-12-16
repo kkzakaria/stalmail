@@ -29,7 +29,7 @@ export function filterHelp(q: string) {
   };
 }
 
-export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: () => void }) {
+export function Help({ onClose, onOpenNav, onOpenFilters }: { onClose: () => void; onOpenNav: () => void; onOpenFilters: () => void }) {
   const [q, setQ] = useState('');
   // À l'ouverture, le focus va à la recherche (spec §7.5 : focus déplacé à l'ouverture d'une vue).
   const search = useRef<HTMLInputElement>(null);
@@ -69,7 +69,7 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
               </button>
             )}
           </div>
-          {!groups.length && !gestures.length && (
+          {!groups.length && !gestures.length && !fold(`${t.help.filters} ${t.help.filtersDesc}`).includes(fold(q.trim())) && (
             <div className="set-card" role="status">
               <div className="set-card-body">
                 <div className="set-row">
@@ -94,6 +94,19 @@ export function Help({ onClose, onOpenNav }: { onClose: () => void; onOpenNav: (
               </div>
             </div>
           ))}
+          {(!q.trim() || fold(`${t.help.filters} ${t.help.filtersDesc}`).includes(fold(q.trim()))) && (
+            <div className="set-card">
+              <div className="set-card-h">{t.help.filters}</div>
+              <div className="set-card-body">
+                <div className="set-row">
+                  <div className="set-row-k">
+                    <div className="set-row-desc">{t.help.filtersDesc}</div>
+                  </div>
+                  <button type="button" className="btn-soft" onClick={onOpenFilters}>{t.help.filtersOpen}</button>
+                </div>
+              </div>
+            </div>
+          )}
           {gestures.length > 0 && (
             <div className="set-card">
               <div className="set-card-h">{t.help.gestures}</div>

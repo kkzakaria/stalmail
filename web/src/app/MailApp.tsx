@@ -24,6 +24,9 @@ import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
+import { createFiltersApi, matchesSender, vacationState, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
+import { BlockModal } from '../ui/BlockModal';
+import { applySender, canBlockDomain, StillListed } from './block';
 import { Settings } from '../ui/Settings';
 import { Sidebar } from '../ui/Sidebar';
 import { rememberAccount } from './account';
@@ -79,6 +82,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const [alerts, setAlerts] = useState<{ key: string; msg: string; open: () => void }[]>([]);
   const [compose, setCompose] = useState<{ key: number; init: ComposeInit } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
+  const [addresses, setAddresses] = useState<string[]>([]); // adresses de toutes les identités du compte
   const [canSend, setCanSend] = useState(true); // faux sur une boîte partagée sans identité d'envoi
   const canSendRef = useRef(true);
   canSendRef.current = canSend;
@@ -111,7 +115,39 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
   const username = session?.username ?? '';
   const renderAccount = session?.accountId;
   const account = session?.accounts.find((a) => a.id === session.accountId);
+  const filtersApi = useMemo(() => createFiltersApi(client), [client]);
   const shared = !!session && session.accountId !== session.primaryAccountId;
+  // Réponse automatique (compte principal seulement) : relue au démarrage, après enregistrement, à la reconnexion et au retour d'onglet.
+  const [vacation, setVacation] = useState<Vacation | null>(null);
+  const readVacation = useCallback(() => {
+    if (shared || !client.session()) return;
+    void filtersApi.vacation().then(setVacation, () => undefined); // échec : le bandeau garde son état
+  }, [shared, client, filtersApi]);
+  const vacationRef = useRef(readVacation);
+  vacationRef.current = readVacation;
+  useEffect(() => {
+    if (shared) return setVacation(null);
+    const on = () => document.visibilityState === 'visible' && vacationRef.current();
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, [shared]);
+  const vstate = vacation && !shared ? vacationState(vacation, new Date()) : null;
+  const stopVacation = async () => {
+    try {
+      await filtersApi.setVacation({ isEnabled: false });
+      setVacation((v) => (v ? { ...v, isEnabled: false } : v));
+      show(t.filters.vacationOff);
+    } catch {
+      show(t.filters.vacationOffFailed);
+    }
+  };
+  // Adresses de l'utilisateur (identités + identifiant de connexion), minuscules : leurs messages ne sont jamais déplacés.
+  // Vide tant que les identités ne sont pas chargées : les actions sont alors masquées.
+  const mine = useMemo(() => (addresses.length ? [...new Set([...addresses, username.toLowerCase()])].filter(Boolean) : []), [addresses, username]);
+  const direct = useRef(false); // « Toujours accepter » direct en cours : pas de double clic
+  const folder = route.name === 'folder' ? route.folder : null;
+  const [sender, setSender] = useState<{ kind: 'block' | 'accept'; target: string; threadId: string; warn: boolean; mine: string[] } | null>(null);
+  const [editRule, setEditRule] = useState<RuleForm | null>(null);
   // Couleurs d'étiquettes propres au compte actif (identifiants de boîtes communs d'un compte à l'autre).
   const colorScope = shared ? session.accountId : undefined;
   useEffect(() => setColors(loadLabelColors(colorScope)), [colorScope]);
@@ -154,13 +190,14 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       if (cancelled || !client.session()) return;
       void contacts.load(); // un échec n'affecte pas le courrier (état 'error')
       void calendar.load(); // idem ; sans le scope calendars : état 'off'
+      vacationRef.current();
       // Service worker, abonnement Web Push renouvelé (clé VAPID de la session) ; rien sans le scope calendars.
       if (client.session()!.calendars) stopReminders = startReminders(client);
       const types = `Email,Mailbox,ContactCard${client.session()!.calendars ? ',Calendar,CalendarEvent,CalendarAlert' : ''}`;
       push = startPush({
         types, url: () => client.session()?.eventSourceUrl ?? '', authed: client.authed,
         onChange: () => { void store.sync(); void contacts.sync(); void calendar.sync(); },
-        onReconnect: () => updates.current?.check(),
+        onReconnect: () => { updates.current?.check(); vacationRef.current(); },
         onCalendarAlert: (a) => {
           const ev = calendar.getState().events.find((e) => e.id === a.calendarEventId);
           void notifyAlert(a, ev, () => openAlert(a), (title, body) => {
@@ -258,6 +295,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
         if (identityLoad.current !== load) return null;
         const i = pickIdentity(list, client.session()?.username ?? '');
         setIdentity(i);
+        setAddresses(list.map((x) => x.email.toLowerCase()));
         setCanSend(!!i);
         return i;
       },
@@ -299,6 +337,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     calendar.reset();
     identityLoad.current = null;
     setIdentity(null);
+    setAddresses([]);
     setCanSend(true);
     navigate({ name: 'folder', folder: 'inbox' });
     setBoot((b) => b + 1);
@@ -392,6 +431,50 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     },
     [threadId, closeThread, mv, store, labels, show],
   );
+
+  // Bloquer / toujours accepter : liste + déplacement des seuls messages de l'expéditeur, Annuler défait les deux.
+  const applyToSender = async (list: SenderKind, entry: string, id: string, mine: string[]) => {
+    setSender(null);
+    const wholeThread = s.thread?.id === id && s.thread.emails.every((e) => e.from?.[0] && matchesSender(entry, e.from[0].email));
+    try {
+      const r = await applySender(list, entry, id, mine, filtersApi, (a, ids, only) => store.act(a, ids, only));
+      if (r.kind === 'covered') return show(t.filters.covered(r.domain));
+      if (threadId === id && wholeThread) closeThread();
+      mv.clearChecks();
+      show(list === 'blocked' ? t.block.blocked : t.block.accepted, { label: t.toast.undo, run: () => void r.undo().catch(() => show(t.toast.undoFailed)) });
+    } catch (e) {
+      if (e instanceof StillListed) show(t.block.stillListed);
+      else if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
+    }
+  };
+  // L'avertissement Sieve ne vaut que si un script personnel est actif ; sans lui, « accepter » agit sans confirmation.
+  const askSender = async (kind: 'block' | 'accept', target: string, id: string) => {
+    if (direct.current) return;
+    direct.current = true;
+    try {
+      // Adresses relues au clic (jamais depuis la fermeture du rendu) : un déplacement ne doit pas toucher un message de l'utilisateur.
+      let own: string[];
+      try {
+        own = [...new Set([...(await loadIdentities(client)).map((x) => x.email.toLowerCase()), username.toLowerCase()])].filter(Boolean);
+      } catch {
+        return show(t.toast.failed);
+      }
+      if (!own.length) return show(t.toast.failed);
+      const warn = await filtersApi.foreignSieve().catch(() => false);
+      if (kind === 'accept' && !warn) return await applyToSender('safe', target, id, own);
+      setSender({ kind, target, threadId: id, warn, mine: own });
+    } finally {
+      direct.current = false;
+    }
+  };
+  // Identités non chargées (échec au démarrage) : relance à l'ouverture d'un menu ou d'une conversation.
+  useEffect(() => {
+    if (s.status === 'ready' && !addresses.length && (rowMenu || threadId)) void ensureIdentity();
+  }, [rowMenu, threadId, addresses.length, s.status, ensureIdentity]);
+  const similar = (target: string) => {
+    setEditRule({ name: '', field: 'from', op: 'is', values: [target], moveTo: null, labels: [], seen: false, flag: false });
+    navigate({ name: 'settings', section: 'filters' });
+  };
 
   const destroy = async (ids: string[]) => {
     setConfirm(null);
@@ -575,6 +658,12 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             onSaveIdentity={saveIdentity}
             labels={labels}
             labelOps={labelOps}
+            filters={shared ? null : filtersApi}
+            mailboxes={s.mailboxes}
+            onVacationChange={setVacation}
+            editRule={editRule}
+            onEditRuleDone={() => setEditRule(null)}
+            ensureArchive={store.ensureArchive}
             onToast={(msg) => show(msg)}
             theme={theme}
             onTheme={(v) => {
@@ -590,7 +679,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             onRelogin={onLogout}
           />
         ) : route.name === 'help' ? (
-          <Help onClose={leave} onOpenNav={() => setNavOpen(true)} />
+          <Help onClose={leave} onOpenNav={() => setNavOpen(true)} onOpenFilters={() => navigate({ name: 'settings', section: 'filters' })} />
         ) : route.name === 'contacts' ? (
           <ContactsView store={contacts} state={cs} me={client.session()?.username ?? ''} fetchRecent={(emails) => client.request(recentCalls(emails)).then((r) => exactRecent(result<{ list: RecentMail[] }>(r, 'g').list, emails))} tab={route.tab} id={route.id} onCompose={(to) => newMessage(to)} onToast={(msg) => show(msg)} onOpenNav={() => setNavOpen(true)} />
         ) : route.name === 'agenda' ? (
@@ -631,8 +720,14 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
               onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
               onOpenNav={() => setNavOpen(true)}
               onOpenUserMenu={() => setUserSheet(true)}
+              banner={vstate && (
+                <div className="vac-banner" role="status">
+                  <span>{vstate.kind === 'active' ? t.filters.bannerActive : t.filters.bannerScheduled(new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' }).format(vstate.from))}</span>
+                  <button type="button" className="btn-soft" onClick={() => void stopVacation()}>{t.filters.bannerOff}</button>
+                </div>
+              )}
             />
-            <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} calendar={calendar} shared={shared} junkId={rolesOf(s.mailboxes).junk} />
+            <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} calendar={calendar} shared={shared} junkId={rolesOf(s.mailboxes).junk} folder={folder} mine={mine} onBlock={(tg, id) => void askSender('block', tg, id)} onAccept={(tg, id) => void askSender('accept', tg, id)} onFilter={similar} />
           </>
         )}
         {compose ? (
@@ -673,11 +768,17 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
           acts={acts}
           touch={touch}
           at={rowMenu.at}
+          folder={folder}
+          mine={mine}
+          shared={shared}
           onClose={() => setRowMenu(null)}
           onOpen={openThread}
           onSelect={(id) => mv.toggleCheck(id, order, false)}
           onAct={onAct}
           onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
+          onBlock={(tg, id) => void askSender('block', tg, id)}
+          onAccept={(tg, id) => void askSender('accept', tg, id)}
+          onFilter={similar}
         />
       )}
       <div className="toast-wrap" role="status" aria-live="polite">
@@ -708,6 +809,12 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
           </div>
         )}
       </div>
+      {sender?.kind === 'block' && (
+        <BlockModal target={sender.target} domainOk={canBlockDomain(sender.target, sender.mine)} warn={sender.warn} onCancel={() => setSender(null)} onConfirm={(entry) => void applyToSender('blocked', entry, sender.threadId, sender.mine)} />
+      )}
+      {sender?.kind === 'accept' && (
+        <ConfirmModal icon="check" title={t.block.acceptTitle} text={`${t.block.acceptText(sender.target)} ${t.filters.sieveWarning}`} cancel={t.block.cancel} confirm={t.block.acceptConfirm} primary onCancel={() => setSender(null)} onConfirm={() => void applyToSender('safe', sender.target, sender.threadId, sender.mine)} />
+      )}
       {confirm?.kind === 'logout' && (
         <ConfirmModal icon="logout" title={t.logout.title} text={t.logout.text} cancel={t.logout.cancel} confirm={t.logout.confirm} onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); void disableReminders(client).finally(onLogout); }} />
       )}

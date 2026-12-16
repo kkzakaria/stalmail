@@ -469,7 +469,7 @@ nouvel onglet. Passage à react-router si les routes se multiplient (V2).
 | Notifications (bureau, son) | `localStorage` + API `Notification` |
 | Confidentialité (blocage images) | `localStorage` ; mot de passe/2FA → lien vers l'espace compte Stalwart (`https://MAIL_HOSTNAME:ADMIN_PORT/account/`, lu dans `/config.json` servi par Caddy) |
 
-« Tri et alertes » (expéditeurs bloqués via Sieve) : V1.1.
+« Tri et alertes » (règles, expéditeurs bloqués, réponse automatique) : voir `2026-12-15-tri-et-alertes-design.md`.
 
 Écarts au prototype (plan 4c) : « Intelligence » retirée (pas d'IA) ; police de l'interface livrée au plan 4d (polices
 auto-hébergées) ; « Couleur du compte », « Fuseau horaire », « Envoyer puis archiver », « Accusés de lecture »,

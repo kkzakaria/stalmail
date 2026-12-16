@@ -45,13 +45,13 @@ export interface MailOptions { html?: string; messageId?: string; inReplyTo?: st
 
 // Soumission authentifiée (465, comme un vrai client) : un envoi anonyme depuis un domaine fictif est classé en « Indésirables » par le filtre anti-spam.
 // Message-ID et Date toujours présents, comme un vrai client : Stalwart écarte une réponse sans Message-ID rattachée à un fil.
-// Le mot de passe passe par l'environnement du processus, jamais par argv.
-export function sendMail(to: string, subject: string, opts: MailOptions = {}) {
+// `as` : expéditeur et compte SMTP (alice par défaut). Adresse et mot de passe passent par l'environnement du processus, jamais par argv.
+export function sendMail(to: string, subject: string, opts: MailOptions = {}, as?: { email: string; password: string }) {
   execFileSync('python3', ['-c', [
     'import email.utils, json, os, smtplib, ssl, sys',
     'from email.message import EmailMessage',
     'o = json.loads(sys.argv[3])',
-    'm = EmailMessage(); m["From"] = os.environ["E2E_ALICE_EMAIL"]; m["To"] = sys.argv[1]; m["Subject"] = sys.argv[2]',
+    'm = EmailMessage(); m["From"] = os.environ["E2E_FROM_EMAIL"]; m["To"] = sys.argv[1]; m["Subject"] = sys.argv[2]',
     'm["Date"] = email.utils.formatdate(localtime=True)',
     'm["Message-ID"] = "<" + o["messageId"] + ">" if o.get("messageId") else email.utils.make_msgid(domain="e2e.test")',
     'if o.get("inReplyTo"): m["In-Reply-To"] = "<" + o["inReplyTo"] + ">"; m["References"] = "<" + o["inReplyTo"] + ">"',
@@ -60,9 +60,12 @@ export function sendMail(to: string, subject: string, opts: MailOptions = {}) {
     'if o.get("attachment"): a = o["attachment"]; m.add_attachment(a["content"].encode(), maintype="application", subtype="octet-stream", filename=a["name"])',
     'c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE',
     's = smtplib.SMTP_SSL("127.0.0.1", 465, timeout=10, context=c)',
-    's.user = os.environ["E2E_ALICE_EMAIL"]; s.password = os.environ["E2E_ALICE_PASSWORD"]; s.auth("PLAIN", s.auth_plain)',
+    's.user = os.environ["E2E_FROM_EMAIL"]; s.password = os.environ["E2E_FROM_PASSWORD"]; s.auth("PLAIN", s.auth_plain)',
     's.send_message(m); s.quit()',
-  ].join('\n'), to, subject, JSON.stringify(opts)], { stdio: 'pipe' });
+  ].join('\n'), to, subject, JSON.stringify(opts)], {
+    stdio: 'pipe',
+    env: { ...process.env, E2E_FROM_EMAIL: as?.email ?? env('E2E_ALICE_EMAIL'), E2E_FROM_PASSWORD: as?.password ?? env('E2E_ALICE_PASSWORD') },
+  });
 }
 
 // Vérifications côté serveur : JMAP en Basic (alice par défaut, ou `as`) sur l'API locale publiée par install.sh.
@@ -76,7 +79,7 @@ export async function jmap(calls: Call[], as?: { email: string; password: string
   const r = await fetch(`${api}/jmap/`, {
     method: 'POST',
     headers: { Authorization: auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', 'urn:ietf:params:jmap:contacts', 'urn:ietf:params:jmap:calendars', 'urn:ietf:params:jmap:calendars:parse'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
+    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', 'urn:ietf:params:jmap:contacts', 'urn:ietf:params:jmap:calendars', 'urn:ietf:params:jmap:calendars:parse', 'urn:stalwart:jmap', 'urn:ietf:params:jmap:vacationresponse', 'urn:ietf:params:jmap:sieve'], methodCalls: calls.map(([m, a, id]) => [m, { accountId, ...a }, id]) }),
   });
   return (await r.json()).methodResponses;
 }
@@ -93,4 +96,14 @@ export async function emailsBySubject(subject: string): Promise<ServerEmail[]> {
 export async function roleId(role: string): Promise<string | undefined> {
   const r = await jmap([['Mailbox/query', { filter: { role } }, 'q']]);
   return r[0][1].ids[0];
+}
+
+// Téléverse un blob (compte principal d'alice, Basic) et renvoie son blobId.
+export async function uploadBlob(type: string, content: string): Promise<string> {
+  const api = process.env.E2E_API_URL ?? 'http://127.0.0.1:18080';
+  const auth = 'Basic ' + Buffer.from(`${env('E2E_ALICE_EMAIL')}:${env('E2E_ALICE_PASSWORD')}`).toString('base64');
+  const session = await (await fetch(`${api}/jmap/session`, { headers: { Authorization: auth } })).json();
+  const accountId = session.primaryAccounts['urn:ietf:params:jmap:mail'];
+  const r = await fetch(`${api}/jmap/upload/${accountId}/`, { method: 'POST', headers: { Authorization: auth, 'Content-Type': type }, body: content });
+  return (await r.json()).blobId;
 }

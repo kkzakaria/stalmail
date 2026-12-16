@@ -7,17 +7,21 @@ import { ACCENTS, DENSITIES, FONTS, LIST_WIDTH, setPrefs, usePrefs, type Font } 
 import type { Theme } from '../app/theme';
 import { sendDelay, setSendDelay } from '../app/useSend';
 import { htmlToText, parseRecipients } from '../jmap/compose';
+import type { FiltersApi, RuleForm, Vacation } from '../jmap/filters';
+import type { Mailbox } from '../jmap/mail';
 import { fromOf, type Identity, type IdentityPatch } from '../jmap/send';
 import { t } from '../strings';
 import { isHelpCause, type HelpCause } from './agenda/PushHelp';
 import { Avatar, colorFor, PALETTE, type Label } from './bits';
 import { Icon } from './icons';
+import { FiltersPanel } from './Filters';
 import { sanitizeEmailHtml } from './sanitize';
 
 export const SECTIONS = [
   { id: 'profile', icon: 'user', group: 'account' },
   { id: 'compose', icon: 'signature', group: 'account' },
   { id: 'labels', icon: 'tag', group: 'account' },
+  { id: 'filters', icon: 'filter', group: 'account' },
   { id: 'privacy', icon: 'lock', group: 'account' },
   { id: 'appearance', icon: 'sun', group: 'device' },
   { id: 'notifications', icon: 'bell', group: 'device' },
@@ -564,6 +568,12 @@ export interface SettingsProps {
   onSaveIdentity: Save;
   labels: Label[];
   labelOps: LabelOps;
+  filters: FiltersApi | null; // null : compte partagé actif, rubrique masquée
+  mailboxes: Mailbox[];
+  onVacationChange: (v: Vacation) => void;
+  editRule: RuleForm | null;
+  onEditRuleDone: () => void;
+  ensureArchive: () => Promise<string>;
   onToast: (msg: string) => void;
   theme: Theme;
   onTheme: (v: Theme) => void;
@@ -577,7 +587,8 @@ export interface SettingsProps {
 }
 
 export function Settings(p: SettingsProps) {
-  const cat = sectionOf(p.section);
+  const sections = SECTIONS.filter((s) => s.id !== 'filters' || p.filters);
+  const cat = sections.find((s) => s.id === p.section)?.id ?? SECTIONS[0].id;
   const [drill, setDrill] = useState(false); // mobile : panneau ouvert
   // Focus amené sur le titre de la section affichée (ouverture, changement de section, passage liste → panneau),
   // et rendu à la catégorie au retour à la liste sur mobile (spec §7.5).
@@ -604,6 +615,8 @@ export function Settings(p: SettingsProps) {
         return id ? <Compose key={id.id} identity={id} onSave={p.onSaveIdentity} onToast={p.onToast} /> : <Loading />;
       case 'labels':
         return <Labels labels={p.labels} ops={p.labelOps} />;
+      case 'filters':
+        return p.filters ? <FiltersPanel api={p.filters} mailboxes={p.mailboxes} labels={p.labels} onToast={p.onToast} onVacationChange={p.onVacationChange} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} ensureArchive={p.ensureArchive} /> : <Loading />;
       case 'privacy':
         return <Privacy />;
       case 'appearance':
@@ -639,9 +652,9 @@ export function Settings(p: SettingsProps) {
       </div>
       <div className="set-body" data-drill={drill ? 'true' : 'false'}>
         <nav className="set-nav scroll" aria-label={t.settings.title}>
-          {SECTIONS.map((s, i) => (
+          {sections.map((s, i) => (
             <div key={s.id} style={{ display: 'contents' }}>
-              {(i === 0 || SECTIONS[i - 1].group !== s.group) && (
+              {(i === 0 || sections[i - 1].group !== s.group) && (
                 <div className={'set-nav-group' + (i === 0 ? ' first' : '')}>{s.group === 'account' ? t.settings.groupAccount : t.settings.groupDevice}</div>
               )}
               <button

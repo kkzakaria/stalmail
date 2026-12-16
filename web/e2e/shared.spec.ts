@@ -48,3 +48,24 @@ test('compte de groupe : bascule, arrivée en direct, envoi au nom du groupe, ga
   await expect(account).toContainText(env('E2E_ALICE_EMAIL'));
   await expect(row(page, inbound)).toHaveCount(0);
 });
+
+test('boîte partagée : ni blocage ni filtre dans le menu Plus, ni « Tri et alertes » dans les réglages', async ({ page }) => {
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.evaluate(() => localStorage.setItem('stalmail.sendDelay', '0'));
+  const subject = `partage ${Date.now()}`;
+  const account = page.getByRole('button', { name: 'Menu du compte' });
+  await account.click();
+  await page.getByRole('button', { name: `Passer au compte ${GROUP}` }).click();
+  await expectInbox(page);
+  sendMail(GROUP, subject, {}, { email: env('E2E_BOB_EMAIL'), password: env('E2E_BOB_PASSWORD') });
+  await row(page, subject).click({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Plus d’actions' }).click();
+  await expect(page.getByRole('button', { name: 'Marquer comme non lu' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Bloquer l’expéditeur' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Filtrer les messages similaires' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await account.click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await expect(page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Tri et alertes/ })).toHaveCount(0);
+});

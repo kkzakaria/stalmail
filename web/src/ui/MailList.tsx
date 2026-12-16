@@ -1,6 +1,6 @@
 // Liste des conversations (portage de design/mail-views.jsx : MailList, Row, squelettes).
 // Accessibilité (spec §7.5) : listbox, options focusables (tabindex itinérant), Entrée ouvre, flèches déplacent le focus.
-import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type UIEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type UIEvent } from 'react';
 import { Virtuoso, type ListProps, type VirtuosoHandle } from 'react-virtuoso';
 import type { ViewActions } from '../app/actions';
 import { listDate } from '../app/format';
@@ -222,6 +222,7 @@ export interface MailListProps {
   onCreateLabel: (name: string, color: string, threadIds: string[]) => void;
   onOpenNav: () => void;
   onOpenUserMenu: () => void;
+  banner?: ReactNode; // rappel au-dessus de la liste (réponse automatique)
 }
 
 // Conteneur des lignes (react-virtuoso) : la liste d'options au sens ARIA, flèches haut/bas.
@@ -470,6 +471,7 @@ export function MailList(p: MailListProps) {
         )}
         {p.refreshing && <div className="list-progress" role="status" aria-label={t.list.refresh}><span /></div>}
       </div>
+      {p.banner}
 
       {hint && !selecting && (
         <div className="swipe-hint">
