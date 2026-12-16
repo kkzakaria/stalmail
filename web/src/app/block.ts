@@ -38,7 +38,7 @@ export async function applySender(kind: SenderKind, entry: string, threadId: str
   const isDomain = entry[0] === '@';
   if (normalizeEntry(entry) !== entry || (isDomain && (kind !== 'blocked' || !canBlockDomain('x' + entry, mine)))) throw new Error('entrée refusée');
   const other: SenderKind = kind === 'blocked' ? 'safe' : 'blocked';
-  const c = conflict(entry, await api.senders(other));
+  const c = conflict(kind, entry, await api.senders(other));
   if (c && 'coveredBy' in c) return { kind: 'covered', domain: c.coveredBy.address };
   const removed = c?.same;
   let added: { id: string } | null = null;

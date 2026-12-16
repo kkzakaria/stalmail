@@ -160,8 +160,10 @@ mise à jour d'activation n'envoie que `isEnabled` (patch JMAP), pour ne rien pe
 destinataires), retrait d'un clic. Entrée invalide ou en double : message sous le champ.
 **Les deux listes s'excluent** (la liste sûre l'emporterait, §2, et « Bloquer » ne ferait rien) : ajouter une entrée
 à une liste retire l'entrée identique de l'autre, et le message de confirmation le dit (« … retiré des expéditeurs
-sûrs »). Une entrée seulement *couverte* par un domaine de l'autre liste (bloquer `a@x.fr` alors que `@x.fr` est
-sûr) : ajout refusé avec l'explication et un lien pour retirer le domaine. « Annuler » restaure les deux listes.
+sûrs »). Bloquer une adresse seulement *couverte* par un domaine sûr (bloquer `a@x.fr` alors que `@x.fr` est
+sûr) : ajout refusé avec l'explication et un lien pour retirer le domaine. L'inverse est accepté : une adresse sûre
+dans un domaine bloqué est une exception valable, puisque la liste sûre l'emporte (et « Toujours accepter » fonctionne
+pour un expéditeur dont le domaine est bloqué). « Annuler » restaure les deux listes.
 
 ### 5.3 Éditeur de règle (fenêtre)
 

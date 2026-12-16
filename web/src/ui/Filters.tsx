@@ -122,7 +122,7 @@ function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
     const address = normalizeEntry(input);
     if (!address) return setErr({ msg: L.invalidEntry });
     if (list.some((e) => e.address === address)) return setErr({ msg: L.duplicate });
-    const c = conflict(address, otherList);
+    const c = conflict(kind, address, otherList);
     if (c && 'coveredBy' in c) return setErr({ msg: L.covered(c.coveredBy.address), cover: c.coveredBy });
     setBusy(true);
     try {

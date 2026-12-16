@@ -78,6 +78,12 @@ describe('applySender', () => {
     expect(await applySender('blocked', 'a@x.fr', 't1', [], f.api, f.act)).toEqual({ kind: 'covered', domain: '@x.fr' });
     expect(f.log).toEqual([]);
   });
+  it('adresse sûre dans un domaine bloqué : acceptée (la liste sûre l’emporte)', async () => {
+    const f = fake([{ id: 'b1', address: '@x.fr' }]);
+    const r = await applySender('safe', 'a@x.fr', 't1', [], f.api, f.act);
+    expect(r.kind).toBe('done');
+    expect(f.log).toEqual(['add safe a@x.fr', 'act inbox t1 a@x.fr ']);
+  });
   it('échec du déplacement : l’entrée est annulée', async () => {
     const f = fake([]);
     await expect(applySender('safe', 'a@x.fr', 't1', [], f.api, async () => { throw new Error('x'); })).rejects.toThrow('x');

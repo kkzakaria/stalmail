@@ -49,10 +49,12 @@ export function matchesSender(entry: string, email: string): boolean {
   return d === e.slice(1) || d.endsWith('.' + e.slice(1));
 }
 
-export function conflict(entry: string, other: SenderEntry[]): { same: SenderEntry } | { coveredBy: SenderEntry } | null {
+// Une entrée couverte par un domaine de l'autre liste n'est refusée que pour un blocage : un domaine sûr
+// l'emporterait (le blocage ne ferait rien), alors qu'une adresse sûre dans un domaine bloqué est une exception valable.
+export function conflict(kind: SenderKind, entry: string, other: SenderEntry[]): { same: SenderEntry } | { coveredBy: SenderEntry } | null {
   const same = other.find((o) => o.address === entry);
   if (same) return { same };
-  const coveredBy = other.find((o) => o.address[0] === '@' && matchesSender(o.address, entry));
+  const coveredBy = kind === 'blocked' && other.find((o) => o.address[0] === '@' && matchesSender(o.address, entry));
   return coveredBy ? { coveredBy } : null;
 }
 

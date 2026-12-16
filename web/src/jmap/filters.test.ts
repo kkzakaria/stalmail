@@ -13,9 +13,10 @@ test('normalizeEntry', () => {
 });
 test('conflict : identique puis couvert par un domaine', () => {
   const safe = [{ id: 's1', address: 'a@x.fr' }, { id: 's2', address: '@y.fr' }];
-  expect(conflict('a@x.fr', safe)).toEqual({ same: safe[0] });
-  expect(conflict('b@mail.y.fr', safe)).toEqual({ coveredBy: safe[1] });
-  expect(conflict('b@x.fr', safe)).toBeNull();
+  expect(conflict('blocked', 'a@x.fr', safe)).toEqual({ same: safe[0] });
+  expect(conflict('blocked', 'b@mail.y.fr', safe)).toEqual({ coveredBy: safe[1] });
+  expect(conflict('blocked', 'b@x.fr', safe)).toBeNull();
+  expect(conflict('safe', 'b@mail.y.fr', safe)).toBeNull(); // sûre dans un domaine bloqué : exception valable
 });
 test('senderOf', () => { expect(senderOf({ name: 'Promo', email: 'Promo@Exemple.COM' })).toBe('promo@exemple.com'); });
 test('matchesSender', () => {
