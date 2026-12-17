@@ -107,6 +107,19 @@ describe('request', () => {
     expect(c.session()).toBeNull();
   });
 
+  it('limite de requêtes simultanées (400 de Stalwart) : rejouée, une autre 400 non', async () => {
+    const busy = () => json({ type: 'urn:ietf:params:jmap:error:limit', status: 400, detail: 'The request exceeds the maximum number of concurrent requests.' }, 400);
+    let n = 0;
+    const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : n++ < 2 ? busy() : json({ methodResponses: [['Identity/get', { list: [] }, 'i']] })));
+    const c = createClient({ origin: ORIGIN, auth: authStub(Array(9).fill('T')), fetch: s.fetch });
+    expect(await c.request([['Identity/get', {}, 'i']])).toEqual([['Identity/get', { list: [] }, 'i']]);
+    expect(n).toBe(3);
+    const bad = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : json({ type: 'urn:ietf:params:jmap:error:notRequest', status: 400 }, 400)));
+    const c2 = createClient({ origin: ORIGIN, auth: authStub(Array(9).fill('T')), fetch: bad.fetch });
+    await expect(c2.request([['Identity/get', {}, 'i']])).rejects.toMatchObject({ type: 'http' });
+    expect(bad.seen.filter((x) => x.url === `${ORIGIN}/jmap/`)).toHaveLength(1);
+  });
+
   it('charge la session une fois, ajoute accountId et le Bearer', async () => {
     const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(SESSION) : json({ methodResponses: [['Mailbox/get', { list: [] }, 'm']] })));
     const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T']), fetch: s.fetch });

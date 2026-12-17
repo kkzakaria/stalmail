@@ -108,16 +108,21 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
   async function request(calls: Invocation[], opts: { contacts?: boolean; calendars?: boolean; noAccount?: boolean; caps?: string[] } = {}): Promise<Invocation[]> {
     const s = session ?? (await loadSession());
     const accountId = opts.contacts || opts.calendars || opts.caps ? s.primaryAccountId : s.accountId;
-    const res = await authed(s.apiUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', ...(opts.contacts ? [CONTACTS] : []), ...(opts.calendars ? [CALENDARS, `${CALENDARS}:parse`] : []), ...(opts.caps ?? [])],
-        methodCalls: calls.map(([m, args, id]) => [m, opts.noAccount ? args : { accountId, ...args }, id]),
-      }),
+    const body = JSON.stringify({
+      using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission', ...(opts.contacts ? [CONTACTS] : []), ...(opts.calendars ? [CALENDARS, `${CALENDARS}:parse`] : []), ...(opts.caps ?? [])],
+      methodCalls: calls.map(([m, args, id]) => [m, opts.noAccount ? args : { accountId, ...args }, id]),
     });
-    if (!res.ok) throw new JmapError('http', `HTTP ${res.status}`);
-    return (await res.json()).methodResponses;
+    // Stalwart refuse au-delà de maxConcurrentRequests (4 par défaut, EventSource compris) par une 400
+    // « …maximum number of concurrent requests » : passagère, rejouée après une courte attente.
+    for (let attempt = 0; ; attempt++) {
+      const res = await authed(s.apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      if (res.ok) return (await res.json()).methodResponses;
+      if (res.status === 400 && attempt < 5 && /concurrent requests/i.test(await res.text())) {
+        await new Promise((r) => setTimeout(r, 100 * 2 ** attempt));
+        continue;
+      }
+      throw new JmapError('http', `HTTP ${res.status}`);
+    }
   }
 
   // Pieces jointes, images cid:, source du message (spec §7.2) : gabarit downloadUrl, avec le Bearer.
