@@ -180,6 +180,8 @@ test('isGuard : champ par champ, tout ordre', () => {
 });
 test('réponses serveur réelles : globalForward et ruleToForm', () => {
   expect(globalForward([GLOBAL])).toEqual({ rule: GLOBAL, to: 'x@external.invalid', keepCopy: true });
+  // « arrêter le traitement » (créée ailleurs) : pas une règle de transfert global, jamais cachée ni réécrite par la carte
+  expect(globalForward([{ ...GLOBAL, actions: { ...GLOBAL.actions, stopProcessing: true } }])).toBeNull();
   expect(ruleToForm(SELECTIVE)).toEqual({ name: 'sel', field: 'subject', op: 'contains', values: ['zzfoo'], moveTo: null, labels: [], seen: false, flag: false, forward: { to: 'x@external.invalid', keepCopy: true } });
   expect(ruleToForm(GLOBAL)).toBeNull(); // pas de condition : c'est le transfert global
 });
