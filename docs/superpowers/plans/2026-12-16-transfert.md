@@ -1,5 +1,7 @@
 # Transfert du courrier (1.6.0) Implementation Plan
 
+> **Note :** aucun avis de non-remise n'est généré (voir la conception 1.6.0 §9).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Transférer tout le courrier (carte « Transfert ») ou certains messages (action « transférer à » de l'éditeur de règle) depuis « Tri et alertes », sans jamais transférer de spam ni perdre un transfert en silence.

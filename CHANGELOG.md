@@ -5,6 +5,22 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-17
+
+### Corrigé
+- Webmail : les rappels de « Tri et alertes » ont chacun leur bouton (« Désactiver la réponse automatique », « Arrêter le transfert ») et proposent « Annuler » après coup.
+- Webmail : une modification non enregistrée est signalée (« Modification non enregistrée ») ; les erreurs d'enregistrement s'affichent en français, la saisie est conservée.
+- Webmail : une étiquette supprimée peut être décochée dans l'éditeur de règle ; une règle modifiée ailleurs entre-temps est détectée au lieu d'être écrasée.
+- Webmail : les messageries grand public étrangères sont reconnues pour les expéditeurs bloqués ou toujours acceptés ; l'échange bloqués ↔ sûrs est plus sûr et annulable ; l'avertissement Sieve est fiable.
+- Webmail : un transfert global actif est prioritaire sur les règles.
+- Assistant d'installation : la bascule attend le délai prévu avant de conclure.
+
+### Modifié
+- Webmail : une requête refusée par la limite de requêtes simultanées de Stalwart est rejouée après une courte attente.
+
+### Migration
+- Rien à faire : `./install.sh upgrade latest`.
+
 ## [1.6.0] - 2026-12-17
 
 ### Ajouté
