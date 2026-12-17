@@ -268,7 +268,7 @@ test('bandeau : réponse automatique active, désactivable, ou programmée', asy
   await page.getByRole('button', { name: 'Fermer les réglages' }).click();
   const banner = page.getByRole('status').filter({ hasText: 'Réponse automatique active' });
   await expect(banner).toBeVisible();
-  await banner.getByRole('button', { name: 'Désactiver' }).click();
+  await banner.getByRole('button', { name: 'Désactiver la réponse automatique', exact: true }).click();
   await expect(banner).toHaveCount(0);
   const v = (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0];
   expect(v.isEnabled).toBe(false);
@@ -570,12 +570,58 @@ test('rappel : transfert global affiché avec la réponse automatique, désactiv
   const banner = page.getByRole('status').filter({ hasText: `Vos messages sont transférés à ${bobMail}` });
   await expect(vac).toBeVisible();
   await expect(banner).toBeVisible();
-  await banner.getByRole('button', { name: 'Désactiver' }).click();
+  await banner.getByRole('button', { name: 'Arrêter le transfert', exact: true }).click();
   await expect(banner).toHaveCount(0);
   await expect(vac).toBeVisible();
   const [r] = await rulesOf();
   expect(r.isEnabled).toBe(false);
   expect(r.actions.redirect.addresses).toEqual({ [bobMail]: true });
+});
+
+const globalRule = (to: string) => ({ name: 'Transfert', isEnabled: true, position: 0, conditions: { matchAll: {}, matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } }, actions: { redirect: { addresses: { [to]: true }, keepCopy: true } } });
+const vacationOf = async () => (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0];
+
+test('rappel : boutons explicites, transfert arrêté puis rétabli par Annuler', async ({ page }) => {
+  const bobMail = env('E2E_BOB_EMAIL'), perfMail = env('E2E_PERF_EMAIL');
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
+  await jmap([['x:MailRule/set', { create: { g: globalRule(bobMail) } }, 'c']]);
+  await expect.poll(async () => (await vacationOf()).isEnabled).toBe(true);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  const vac = page.getByRole('status').filter({ hasText: 'Réponse automatique active' });
+  const banner = page.getByRole('status').filter({ hasText: `Vos messages sont transférés à ${bobMail}` });
+  await expect(vac.getByRole('button', { name: 'Désactiver la réponse automatique', exact: true })).toBeVisible();
+  await banner.getByRole('button', { name: 'Arrêter le transfert', exact: true }).click();
+  const toast = page.locator('.toast');
+  await expect(toast).toContainText('Transfert arrêté');
+  await expect(banner).toHaveCount(0);
+  await expect(vac).toBeVisible();
+  // l'adresse change entre l'arrêt et « Annuler » : seul l'interrupteur est réécrit
+  const [r] = await rulesOf();
+  await jmap([['x:MailRule/set', { update: { [r.id]: { 'actions/redirect/addresses': { [perfMail]: true } } } }, 'u']]);
+  await toast.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: `Vos messages sont transférés à ${perfMail}` })).toBeVisible();
+  const [after] = await rulesOf();
+  expect(after.isEnabled).toBe(true);
+  expect(after.actions.redirect.addresses).toEqual({ [perfMail]: true });
+  expect((await vacationOf()).isEnabled).toBe(true);
+});
+
+test('rappel : réponse automatique désactivée puis rétablie par Annuler', async ({ page }) => {
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  const vac = page.getByRole('status').filter({ hasText: 'Réponse automatique active' });
+  await vac.getByRole('button', { name: 'Désactiver la réponse automatique', exact: true }).click();
+  const toast = page.locator('.toast');
+  await expect(toast).toContainText('Réponse automatique désactivée');
+  await expect(vac).toHaveCount(0);
+  await jmap([['VacationResponse/set', { update: { singleton: { textBody: 'Texte modifié.' } } }, 'v']]);
+  await toast.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(vac).toBeVisible();
+  const v = await vacationOf();
+  expect(v.isEnabled).toBe(true);
+  expect(v.textBody).toBe('Texte modifié.');
 });
 
 test('rappel : une règle qui transfère, « Voir » ouvre Tri et alertes', async ({ page }) => {
