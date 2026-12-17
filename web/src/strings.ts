@@ -86,7 +86,7 @@ export const t = {
     gestures: 'Gestes tactiles',
     version: (v: string) => `stalmail · version ${v}`,
     filters: 'Tri et alertes',
-    filtersDesc: 'Règles de tri, expéditeurs bloqués ou toujours acceptés, réponse automatique.',
+    filtersDesc: 'Règles de tri, expéditeurs bloqués ou toujours acceptés, réponse automatique, transfert du courrier (jamais celui classé indésirable ; certains messages peuvent être refusés par la boîte de destination).',
     filtersOpen: 'Ouvrir les réglages Tri et alertes',
     // Raccourcis réellement câblés (useShortcuts, MailList, Composer).
     groups: [
@@ -254,6 +254,12 @@ export const t = {
       noKeepNote: 'Ils ne seront plus gardés dans cette boîte, sauf ceux qu’une règle range.',
       forbidden: 'Votre administrateur n’a pas autorisé le transfert pour ce compte.',
       saved: 'Transfert enregistré',
+      banner: (to: string) => `Vos messages sont transférés à ${to}`,
+      bannerOff: 'Désactiver',
+      bannerSee: 'Voir',
+      bannerRules: (n: number) => (n === 1 ? '1 règle transfère certains de vos messages' : `${n} règles transfèrent certains de vos messages`),
+      off: 'Transfert désactivé',
+      offFailed: 'Impossible de désactiver le transfert',
     },
   },
   block: {
