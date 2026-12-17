@@ -1,7 +1,8 @@
 import { expect, test, vi } from 'vitest';
+import { t } from '../strings';
 import { JmapError, type Invocation } from './client';
 import {
-  canAddForward, checkVacation, conflict, forwardCount, forwardRuleCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition, SPAM_GUARD,
+  canAddForward, checkVacation, ForwardMaxError, forwardError, conflict, forwardCount, forwardRuleCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition, SPAM_GUARD,
   normalizeEntry, parseValues, ruleToForm, senderOf, summarize, vacationState,
   type MailRule, type RuleForm, type Vacation,
 } from './filters';
@@ -247,4 +248,17 @@ test('summarize : transfert', () => {
   const f = { ...fwd(false), moveTo: null, labels: [], seen: false };
   expect(summarize({ ...f, forward: { to: 'a@b.fr', keepCopy: true } }, name)).toMatch(/ alors transférer à a@b\.fr$/);
   expect(summarize(f, name)).toMatch(/ alors transférer à a@b\.fr, sans garder de copie$/);
+});
+
+test('forwardError : liste fermée, détail technique seulement en console', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  expect(forwardError(new ForwardMaxError())).toBe(t.filters.forward.max);
+  expect(forwardError(new JmapError('forbidden', 'x'))).toBe(t.filters.forward.forbidden);
+  expect(warn).not.toHaveBeenCalled();
+  for (const e of [new JmapError('http', 'HTTP 400'), new JmapError('invalidProperties', 'Adresse refusée'), new Error('boom')]) {
+    warn.mockClear();
+    expect(forwardError(e)).toBe(t.filters.saveFailed);
+    expect(warn).toHaveBeenCalledWith(e);
+  }
+  warn.mockRestore();
 });

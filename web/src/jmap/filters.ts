@@ -1,5 +1,5 @@
 // Modèle et conversions pures : expéditeurs bloqués/sûrs, règles simples, réponse automatique.
-import { result, type Client, type Invocation } from './client';
+import { JmapError, result, type Client, type Invocation } from './client';
 import { setResult } from './mail';
 import { t } from '../strings';
 import { EMAIL_RE } from './compose';
@@ -187,6 +187,16 @@ export const nextPosition = (rules: MailRule[]): number =>
   rules.length ? Math.max(...rules.map((r) => r.position)) + 10 : 0;
 
 // --- Transfert global et plafond ---
+
+export class ForwardMaxError extends Error {}
+
+// Erreur d'une action de transfert, en liste fermée : le détail technique (HTTP, description du serveur) reste en console.
+export function forwardError(e: unknown): string {
+  if (e instanceof ForwardMaxError) return t.filters.forward.max;
+  if (e instanceof JmapError && e.type === 'forbidden') return t.filters.forward.forbidden;
+  console.warn(e);
+  return t.filters.saveFailed;
+}
 
 export interface GlobalForward { rule: MailRule; to: string; keepCopy: boolean }
 

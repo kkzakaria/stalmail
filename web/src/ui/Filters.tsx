@@ -2,16 +2,15 @@
 // Chaque carte charge ses données seule : une erreur de chargement ne remplace que sa carte.
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  canAddForward, checkVacation, conflict, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, ruleToForm, summarize,
+  canAddForward, checkVacation, conflict, ForwardMaxError, forwardError, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, ruleToForm, summarize,
   type FiltersApi, type GlobalForward, type MailRule, type RuleForm, type SenderEntry, type SenderKind, type Vacation,
 } from '../jmap/filters';
-import { JmapError } from '../jmap/client';
 import { rolesOf, type Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import type { Label } from './bits';
 import { Icon } from './icons';
 import { ConfirmModal } from './Modal';
-import { forwardError, RuleEditor } from './RuleEditor';
+import { RuleEditor } from './RuleEditor';
 import { Card, Row, Switch } from './Settings';
 
 interface Loaded<T> { data: T | null; failed: boolean }
@@ -60,6 +59,7 @@ function toDay(iso: string | null): string {
 
 function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; initial: Vacation; onToast: (m: string) => void; onChange: (v: Vacation) => void }) {
   const [on, setOn] = useState(initial.isEnabled);
+  const [saved, setSaved] = useState(initial.isEnabled);
   const [from, setFrom] = useState(toDay(initial.fromDate));
   const [to, setTo] = useState(toDay(initial.toDate));
   const [subject, setSubject] = useState(initial.subject ?? '');
@@ -75,6 +75,7 @@ function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; in
     try {
       await api.setVacation(v);
       setHtml(false);
+      setSaved(on);
       onChange(v);
       onToast(t.filters.saved);
     } catch {
@@ -88,6 +89,7 @@ function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; in
       <Row title={t.filters.vacationEnable} desc={t.filters.vacationEnableDesc}>
         <Switch on={on} label={t.filters.vacationEnable} onChange={setOn} />
       </Row>
+      {on !== saved && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{t.filters.unsaved}</div>}
       <Row title={t.filters.datesDesc}>
         <label>{t.filters.from} <input type="date" className="set-input" style={{ minWidth: 0 }} value={from} onChange={(e) => setFrom(e.target.value)} /></label>{' '}
         <label>{t.filters.to} <input type="date" className="set-input" style={{ minWidth: 0 }} value={to} onChange={(e) => setTo(e.target.value)} /></label>
@@ -115,12 +117,13 @@ function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChan
   const L = t.filters.forward;
   const g = globalForward(rules);
   const [on, setOn] = useState(!!g?.rule.isEnabled);
+  const [saved, setSaved] = useState(on); // état enregistré de l'interrupteur
   const [to, setTo] = useState(g?.to ?? '');
   const [keep, setKeep] = useState(g?.keepCopy ?? true);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null); // adresse à confirmer
-  const done = (next: MailRule[]) => { setRules(next); onChange(globalForward(next)); onToast(L.saved); };
+  const done = (next: MailRule[]) => { setRules(next); setSaved(!!globalForward(next)?.rule.isEnabled); onChange(globalForward(next)); onToast(L.saved); };
   const save = async () => {
     if (busy) return;
     setErr(null);
@@ -179,12 +182,14 @@ function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChan
       <Row title={L.enable} desc={L.enableDesc}>
         <Switch on={on} label={L.enable} onChange={setOn} />
       </Row>
+      {on !== saved && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{t.filters.unsaved}</div>}
       <Row stacked title={L.to}>
         <input className="set-input" type="email" aria-label={L.to} value={to} onChange={(e) => { setTo(e.target.value); setErr(null); }} />
       </Row>
       <Row title={L.keep}>
         <Switch on={keep} label={L.keep} onChange={setKeep} />
       </Row>
+      {!keep && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{L.lossNote}</div>}
       <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{L.spamNote} {L.refusedNote}</div>
       {err && <Problem>{err}</Problem>}
       <div className="set-block-add" style={{ justifyContent: 'flex-end' }}>
@@ -316,7 +321,7 @@ function Rules({ api, rules, setRules, mine, mailboxes, labels, ensureArchive, e
     if (f.forward && !editing!.form.forward && wasActive) {
       base = await api.rules();
       setRules(base);
-      if (!canAddForward(base.filter((x) => x.id !== editing!.id), 1)) throw new JmapError('forwardMax', t.filters.forward.max);
+      if (!canAddForward(base.filter((x) => x.id !== editing!.id), 1)) throw new ForwardMaxError();
     }
     if (editing!.id) {
       await api.updateRule(editing!.id, rule);

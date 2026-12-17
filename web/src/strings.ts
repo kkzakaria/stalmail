@@ -153,6 +153,7 @@ export const t = {
     loading: 'Chargement…',
     saveFailed: 'Enregistrement impossible. Votre saisie est conservée, réessayez.',
     save: 'Enregistrer',
+    unsaved: 'Modification non enregistrée — cliquez sur Enregistrer.',
     saved: 'Réponse automatique enregistrée',
     vacation: 'Réponse automatique',
     bannerActive: 'Réponse automatique active',

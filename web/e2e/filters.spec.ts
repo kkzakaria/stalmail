@@ -406,10 +406,7 @@ test('transfert : au plus 5 transferts actifs', async ({ page }) => {
 test('transfert : droit retiré (forbidden), saisie gardée', async ({ page }) => {
   await page.route((u) => /\/jmap\/?$/.test(u.pathname), async (route) => {
     if (route.request().method() !== 'POST' || !route.request().postData()?.includes('x:MailRule/set')) return route.continue();
-    const res = await route.fetch();
-    const body = await res.json();
-    body.methodResponses = body.methodResponses.map((m: [string, Record<string, unknown>, string]) => (m[0] === 'x:MailRule/set' ? [m[0], { ...m[1], created: null, notCreated: { n: { type: 'forbidden' } } }, m[2]] : m));
-    await route.fulfill({ response: res, json: body });
+    await route.fulfill({ json: { methodResponses: [['x:MailRule/set', { created: null, notCreated: { n: { type: 'forbidden' } } }, route.request().postDataJSON().methodCalls[0][2]]], sessionState: 's' } });
   });
   await openFilters(page);
   await fillForward(page, env('E2E_BOB_EMAIL'));
@@ -417,6 +414,58 @@ test('transfert : droit retiré (forbidden), saisie gardée', async ({ page }) =
   await page.getByRole('alertdialog').getByRole('button', { name: 'Transférer' }).click();
   await expect(fwd(page).getByText(/administrateur/)).toBeVisible();
   await expect(fwd(page).getByLabel('À', { exact: true })).toHaveValue(env('E2E_BOB_EMAIL'));
+  expect(await rulesOf()).toEqual([]);
+});
+
+test('transfert : échec HTTP affiché en français', async ({ page }) => {
+  await page.route((u) => /\/jmap\/?$/.test(u.pathname), async (route) => {
+    if (route.request().method() !== 'POST' || !route.request().postData()?.includes('x:MailRule/set')) return route.continue();
+    await route.fulfill({ status: 400, contentType: 'text/plain', body: 'bad request' });
+  });
+  await openFilters(page);
+  await fillForward(page, env('E2E_BOB_EMAIL'));
+  await fwd(page).getByRole('button', { name: 'Enregistrer' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Transférer' }).click();
+  await expect(fwd(page).getByText('Enregistrement impossible. Votre saisie est conservée, réessayez.')).toBeVisible();
+  await expect(page.getByText(/HTTP 400/)).toHaveCount(0);
+  expect(await rulesOf()).toEqual([]);
+});
+
+const UNSAVED = 'Modification non enregistrée — cliquez sur Enregistrer.';
+
+test('réponse automatique : note non enregistrée tant que l’interrupteur diffère', async ({ page }) => {
+  await openFilters(page);
+  const c = card(page, 'Réponse automatique');
+  const sw = c.getByRole('switch', { name: 'Répondre automatiquement' });
+  await sw.click();
+  await expect(c.getByText(UNSAVED)).toBeVisible();
+  await sw.click();
+  await expect(c.getByText(UNSAVED)).toHaveCount(0);
+  await sw.click();
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Réponse automatique enregistrée')).toBeVisible();
+  await expect(c.getByText(UNSAVED)).toHaveCount(0);
+});
+
+test('transfert : note non enregistrée tant que l’interrupteur diffère', async ({ page }) => {
+  await openFilters(page);
+  const c = fwd(page);
+  const sw = c.getByRole('switch', { name: 'Transférer tous mes messages' });
+  await sw.click();
+  await expect(c.getByText(UNSAVED)).toBeVisible();
+  await sw.click();
+  await expect(c.getByText(UNSAVED)).toHaveCount(0);
+  await enableForward(page, env('E2E_BOB_EMAIL'));
+  await expect(c.getByText(UNSAVED)).toHaveCount(0);
+});
+
+test('transfert : note de perte sur la carte sans copie', async ({ page }) => {
+  await openFilters(page);
+  const c = fwd(page);
+  const loss = c.getByText('Si un transfert échoue (adresse erronée, boîte refusée), le message sera perdu sans avertissement.');
+  await expect(loss).toHaveCount(0);
+  await c.getByRole('switch', { name: 'Garder une copie dans cette boîte' }).click();
+  await expect(loss).toBeVisible();
 });
 
 // --- Action « transférer à » dans l'éditeur de règle ---
