@@ -86,7 +86,7 @@ export const t = {
     gestures: 'Gestes tactiles',
     version: (v: string) => `stalmail · version ${v}`,
     filters: 'Tri et alertes',
-    filtersDesc: 'Règles de tri, expéditeurs bloqués ou toujours acceptés, réponse automatique, transfert du courrier (jamais celui classé indésirable ; certains messages peuvent être refusés par la boîte de destination).',
+    filtersDesc: 'Règles de tri, expéditeurs bloqués ou toujours acceptés, réponse automatique, transfert du courrier (jamais celui classé indésirable ; certains messages peuvent être refusés par la boîte de destination, sans que vous en soyez averti).',
     filtersOpen: 'Ouvrir les réglages Tri et alertes',
     // Raccourcis réellement câblés (useShortcuts, MailList, Composer).
     groups: [
@@ -241,11 +241,12 @@ export const t = {
       title: 'Transfert',
       ruleName: 'Transfert',
       enable: 'Transférer tous mes messages',
-      enableDesc: 'Chaque message reçu est aussi envoyé à cette adresse.',
+      enableDesc: 'Chaque message reçu est envoyé à cette adresse, avec ou sans copie dans cette boîte.',
       to: 'À',
       keep: 'Garder une copie dans cette boîte',
       spamNote: 'Les messages classés indésirables ne sont pas transférés.',
-      refusedNote: 'Certains messages peuvent être refusés par la boîte de destination.',
+      refusedNote: 'Certains messages peuvent être refusés par la boîte de destination, sans que vous en soyez averti.',
+      lossNote: 'Si un transfert échoue (adresse erronée, boîte refusée), le message sera perdu sans avertissement.',
       noMine: 'Vos adresses ne sont pas encore chargées : réessayez dans un instant.',
       max: 'Au plus 5 transferts actifs : au-delà, le serveur n’enverrait pas les suivants.',
       confirmTitle: 'Transférer tous vos messages ?',

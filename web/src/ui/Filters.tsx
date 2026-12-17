@@ -151,11 +151,13 @@ function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChan
     }
   };
   const apply = async (addr: string) => {
+    if (busy) return;
     setConfirm(null);
     setBusy(true);
     try {
       const fresh = await api.rules();
       const cur = globalForward(fresh);
+      if ((!cur || !cur.rule.isEnabled) && !canAddForward(fresh.filter((r) => r.id !== cur?.rule.id), 1)) return setErr(L.max);
       const actions = { redirect: { addresses: { [addr]: true }, keepCopy: keep } };
       if (cur) {
         await api.updateRule(cur.rule.id, { isEnabled: true, actions });
@@ -191,7 +193,7 @@ function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChan
       {confirm && (
         <ConfirmModal
           icon="send" title={L.confirmTitle} cancel={t.filters.cancel} confirm={L.confirm} primary
-          text={[L.all(confirm), keep ? '' : L.noKeepNote, foreignSieve ? t.filters.sieveWarning : ''].filter(Boolean).join(' ')}
+          text={[L.all(confirm), keep ? '' : L.noKeepNote, keep ? '' : L.lossNote, foreignSieve ? t.filters.sieveWarning : ''].filter(Boolean).join(' ')}
           onCancel={() => setConfirm(null)} onConfirm={() => void apply(confirm)}
         />
       )}

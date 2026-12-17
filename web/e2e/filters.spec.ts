@@ -587,17 +587,18 @@ test('rappel : une règle qui transfère, « Voir » ouvre Tri et alertes', asyn
   await expect(page).toHaveURL(/\/settings\/filters$/);
 });
 
-test('rappel : aucun rappel sur un compte partagé, relus au retour sur le compte principal', async ({ page }) => {
+test('rappel : masqué sur un compte partagé, relu au retour sur le compte principal', async ({ page }) => {
   const bobMail = env('E2E_BOB_EMAIL'), group = 'equipe@example.test';
+  await jmap([['x:MailRule/set', { create: { g: { name: 'Transfert', isEnabled: true, position: 0, conditions: { matchAll: {}, matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } }, actions: { redirect: { addresses: { [bobMail]: true }, keepCopy: true } } } } }, 'c']]);
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
   await expectInbox(page);
+  const banner = page.getByRole('status').filter({ hasText: `Vos messages sont transférés à ${bobMail}` });
+  await expect(banner).toBeVisible();
   const account = page.getByRole('button', { name: 'Menu du compte' });
   await account.click();
   await page.getByRole('button', { name: `Passer au compte ${group}` }).click();
   await expect(account).toContainText(group);
-  await jmap([['x:MailRule/set', { create: { g: { name: 'Transfert', isEnabled: true, position: 0, conditions: { matchAll: {}, matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } }, actions: { redirect: { addresses: { [bobMail]: true }, keepCopy: true } } } } }, 'c']]);
   await expectInbox(page);
-  const banner = page.getByRole('status').filter({ hasText: `Vos messages sont transférés à ${bobMail}` });
   await expect(banner).toHaveCount(0);
   await account.click();
   await page.getByRole('button', { name: `Passer au compte ${env('E2E_ALICE_EMAIL')}` }).click();

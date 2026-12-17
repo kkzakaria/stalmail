@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import { JmapError, type Invocation } from './client';
 import {
-  canAddForward, checkVacation, conflict, forwardCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition, SPAM_GUARD,
+  canAddForward, checkVacation, conflict, forwardCount, forwardRuleCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition, SPAM_GUARD,
   normalizeEntry, parseValues, ruleToForm, senderOf, summarize, vacationState,
   type MailRule, type RuleForm, type Vacation,
 } from './filters';
@@ -176,7 +176,7 @@ const asRule = (f: RuleForm, extra: Partial<MailRule> = {}) => ({ id: 'r', posit
 test('isGuard : champ par champ, tout ordre', () => {
   expect(isGuard(GUARD)).toBe(true);
   expect(isGuard({ '0': { '@type': 'SpamScore', percent: 50 } })).toBe(true);
-  for (const bad of [null, {}, { '0': { '@type': 'SpamScore', percent: 60 } }, { '0': { '@type': 'SpamScore', percent: 50, x: 1 } }, { '1': GUARD['0'] }, { '0': GUARD['0'], '1': GUARD['0'] }]) expect(isGuard(bad)).toBe(false);
+  for (const bad of [null, {}, { '0': { '@type': 'SpamScore', percent: 60 } }, { '0': { '@type': 'SpamScore', percent: 50, x: 1 } }, { '0': { '@type': 'X', percent: 50 } }, { '1': GUARD['0'] }, { '0': GUARD['0'], '1': GUARD['0'] }]) expect(isGuard(bad)).toBe(false);
 });
 test('réponses serveur réelles : globalForward et ruleToForm', () => {
   expect(globalForward([GLOBAL])).toEqual({ rule: GLOBAL, to: 'x@external.invalid', keepCopy: true });
@@ -230,6 +230,7 @@ test('forwardCount et canAddForward', () => {
   const rule = (isEnabled: boolean, ...to: string[]) => ({ isEnabled, actions: redir(true, ...to) }) as unknown as MailRule;
   expect(forwardCount([rule(true, 'a@b.fr'), rule(true, 'c@d.fr', 'e@f.fr'), rule(false, 'g@h.fr')])).toBe(3);
   const five = [rule(true, 'a@b.fr', 'b@b.fr', 'c@b.fr', 'd@b.fr', 'e@b.fr')];
+  expect(forwardRuleCount([rule(true, 'a@b.fr'), rule(true, 'c@d.fr', 'e@f.fr'), rule(false, 'g@h.fr'), rule(true)])).toBe(2);
   expect(canAddForward(five, 1)).toBe(false);
   expect(canAddForward(five, 0)).toBe(true);
   expect(canAddForward([...five, rule(true, 'f@b.fr')], 0)).toBe(false); // 6 : au-dessus du plafond

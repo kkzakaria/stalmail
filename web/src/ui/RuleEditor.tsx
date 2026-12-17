@@ -64,7 +64,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onS
     setErr(null);
     setBusy(true);
     try {
-      const target = moveTo === ARCHIVE_PENDING ? await ensureArchive() : moveTo; // l'id renvoyé : `mailboxes` n'est pas encore à jour
+      const target = moveTo === ARCHIVE_PENDING && !noCopy ? await ensureArchive() : moveTo; // l'id renvoyé : `mailboxes` n'est pas encore à jour
       await onSave({ ...draft(v.values), name: (touched ? name.trim() : '') || summary, moveTo: !noCopy && target || null, forward: fwd && 'to' in fwd ? { to: fwd.to, keepCopy: keep } : null });
     } catch (e) {
       setErr(forwardError(e));
@@ -114,6 +114,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onS
               <>
                 <input className="set-input" type="email" aria-label={L.editor.forwardTo} value={fwdTo} onChange={(e) => setFwdTo(e.target.value)} />
                 <label style={{ display: 'block' }}><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> {L.editor.forwardKeep}</label>
+                {!keep && <div className="set-row-desc">{L.forward.lossNote}</div>}
                 {!mine.length && <div className="set-row-desc">{L.forward.noMine}</div>}
               </>
             )}

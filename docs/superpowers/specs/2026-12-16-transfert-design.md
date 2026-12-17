@@ -39,13 +39,12 @@ Documentation officielle (`sieve/mail-rules`, `ref/object/sieve-user-interpreter
 - **Boucles** : la copie porte `X-Forwarded-By` ; alice → bob → alice ne boucle pas (une copie chacun).
 - **Réponse automatique et transfert** ont lieu tous deux pour un même message.
 - **En-têtes de la copie** : expéditeur d'enveloppe réécrit en l'adresse du compte (`Return-Path`), signatures DKIM
-  du domaine du compte ajoutées, celles d'origine gardées. Les avis de non-remise reviennent donc à l'utilisateur.
+  du domaine du compte ajoutées, celles d'origine gardées. Résultat de l'essai : sur un échec de domaine, Stalwart ne
+  génère aucun avis de non-remise ; les refus ne sont pas signalés (voir « Décisions de réalisation »).
   Pas de SRS : la copie passe DMARC chez le destinataire grâce à la signature DKIM d'origine ; un message sans
   signature valide d'un domaine à DMARC strict peut être refusé à l'arrivée (limite connue, documentée par Stalwart).
-- **Avis de non-remise** : ils reviennent chez l'utilisateur (enveloppe réécrite) ; **non vérifié** : un avis est-il
-  lui-même retransféré par la règle globale (boucle possible si la destination est morte) ? Essai obligatoire avant
-  le code (plan, Task 0). S'il l'est, la règle de transfert reçoit une seconde exception (expéditeur
-  `mailer-daemon@…` ou en-tête `Auto-Submitted`, forme exacte fixée par l'essai) qui fait partie de la forme reconnue.
+- **Avis de non-remise** : l'essai (Task 0) n'en a vu aucun sur un échec de domaine ; Stalwart n'en remet pas à
+  l'utilisateur. Aucune boucle observée, donc pas de seconde exception ; un avis d'un serveur distant reste non vérifié.
 - **Forme renvoyée** : le serveur réordonne les clés (`{"percent":50,"@type":"SpamScore"}`) et renvoie toutes les
   actions (`reply: null`, `stopProcessing: false`…) : la reconnaissance compare champ par champ, jamais par texte.
 - **Ordre** : sans `stopProcessing`, les règles suivantes s'appliquent aussi, même avec `keepCopy: false`.
@@ -104,7 +103,7 @@ Entre « Réponse automatique » et « Règles » :
 │ [✓] Garder une copie dans cette boîte                    │
 │ Les messages classés indésirables ne sont pas transférés.│
 │ Certains messages peuvent être refusés par la boîte de   │
-│ destination ; vous recevrez alors un avis de non-remise. │
+│ destination, sans que vous en soyez averti.              │
 │                                          [Enregistrer]   │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -229,3 +228,11 @@ Entre « Réponse automatique » et « Règles » :
 - Comment l'e2e obtient une seconde adresse de destination locale (alias de bob, troisième compte créé par
   `tests/e2e-web.sh`…).
 - Chemin exact, dans la console d'administration, des permissions à désactiver (pour le README).
+
+## 9. Décisions de réalisation
+
+- Pas d'exception pour les avis de non-remise : aucune boucle observée ; un avis émis par un serveur distant reste
+  non vérifié.
+- La carte ne promet aucun avis : un transfert qui échoue n'est signalé à personne.
+- Sans copie gardée, un échec fait perdre le message : la confirmation et l'éditeur de règle l'indiquent.
+- L'e2e « plafond relevé » est envoyé par alice à elle-même.

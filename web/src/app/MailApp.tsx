@@ -24,7 +24,7 @@ import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
-import { createFiltersApi, forwardCount, globalForward, matchesSender, vacationState, type GlobalForward, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
+import { createFiltersApi, forwardRuleCount, globalForward, matchesSender, vacationState, type GlobalForward, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
 import { BlockModal } from '../ui/BlockModal';
 import { applySender, canBlockDomain, StillListed } from './block';
 import { Settings } from '../ui/Settings';
@@ -131,7 +131,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     void filtersApi.rules().then((r) => {
       const g = globalForward(r);
       setForward(g);
-      setOthers(forwardCount(r.filter((x) => x.id !== g?.rule.id)));
+      setOthers(forwardRuleCount(r.filter((x) => x.id !== g?.rule.id)));
     }, () => undefined);
   }, [shared, client, filtersApi]);
   const vacationRef = useRef(() => { readVacation(); readForward(); });
@@ -749,7 +749,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
               onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
               onOpenNav={() => setNavOpen(true)}
               onOpenUserMenu={() => setUserSheet(true)}
-              banner={(vstate || forward?.rule.isEnabled || others > 0) && (
+              banner={(vstate || (!shared && (forward?.rule.isEnabled || others > 0))) && (
                 <>
                   {vstate && (
                     <div className="vac-banner" role="status">
@@ -757,13 +757,13 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
                       <button type="button" className="btn-soft" onClick={() => void stopVacation()}>{t.filters.bannerOff}</button>
                     </div>
                   )}
-                  {forward?.rule.isEnabled && (
+                  {!shared && forward?.rule.isEnabled && (
                     <div className="vac-banner" role="status">
                       <span>{t.filters.forward.banner(forward.to)}</span>
                       <button type="button" className="btn-soft" onClick={() => void stopForward()}>{t.filters.forward.bannerOff}</button>
                     </div>
                   )}
-                  {others > 0 && (
+                  {!shared && others > 0 && (
                     <div className="vac-banner" role="status">
                       <span>{t.filters.forward.bannerRules(others)}</span>
                       <button type="button" className="btn-soft" onClick={() => navigate({ name: 'settings', section: 'filters' })}>{t.filters.forward.bannerSee}</button>

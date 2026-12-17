@@ -212,6 +212,8 @@ export function globalForwardRule(to: string, keepCopy: boolean, rules: MailRule
 
 export const forwardCount = (rules: MailRule[]): number =>
   rules.filter((r) => r.isEnabled).reduce((n, r) => n + keysOf((r.actions?.redirect as { addresses?: unknown } | null)?.addresses).length, 0);
+// règles actives qui transfèrent (le rappel compte des règles, pas des adresses)
+export const forwardRuleCount = (rules: MailRule[]): number => rules.filter((r) => forwardCount([r]) > 0).length;
 export const canAddForward = (rules: MailRule[], added: number): boolean => forwardCount(rules) + added <= FORWARD_MAX;
 
 export function parseForwardTarget(raw: string, mine: string[]): { to: string } | { error: string } {

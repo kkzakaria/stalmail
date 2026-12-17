@@ -130,6 +130,7 @@ Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de
 ### Transfert du courrier
 
 - `install.sh` relève le plafond de transferts du serveur à l'installation et à chaque mise à jour : au plus 5 adresses de transfert et 10 messages sortants (réponse automatique comprise) par message reçu. Une valeur déjà plus haute n'est jamais abaissée.
+- Un transfert qui échoue (adresse erronée, boîte de destination qui refuse) n'est signalé à personne, ni à l'utilisateur ni à l'expéditeur : sans « Garder une copie », le message est perdu.
 - Pour retirer à un compte le droit de transférer, désactivez dans la console d'administration ses trois permissions `jmapSieveScriptCreate`, `jmapSieveScriptUpdate` et `sievePutScript` : une seule ne suffit pas.
 
 ### Corbeille et Indésirables
