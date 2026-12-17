@@ -127,6 +127,11 @@ Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de
 - Les boutons Oui/Non des invitations envoyées mènent à Stalwart sur le port d'administration (8443 par défaut, `https://<nom d'hôte>:<port>/calendar/rsvp`). Si ce port est réservé à votre IP, vos correspondants répondent depuis leur propre agenda.
 - Rappels de l'agenda : ils arrivent par notification, même webmail fermé, une fois les notifications autorisées (Réglages → Notifications). Sur iPhone, ajoutez d'abord le webmail à l'écran d'accueil (Partager → Sur l'écran d'accueil) et ouvrez-le depuis l'icône.
 
+### Transfert du courrier
+
+- `install.sh` relève le plafond de transferts du serveur à l'installation et à chaque mise à jour : au plus 5 adresses de transfert et 10 messages sortants (réponse automatique comprise) par message reçu. Une valeur déjà plus haute n'est jamais abaissée.
+- Pour retirer à un compte le droit de transférer, désactivez dans la console d'administration ses trois permissions `jmapSieveScriptCreate`, `jmapSieveScriptUpdate` et `sievePutScript` : une seule ne suffit pas.
+
 ### Corbeille et Indésirables
 
 Stalwart vide automatiquement ces dossiers après 30 jours (`DataRetention.expungeTrashAfter`, réglable dans l'administration).

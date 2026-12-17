@@ -642,7 +642,7 @@ t "account_locale_ensure : écriture partielle → rc 1" bash -c "$locale_mock"'
 t "stalwart_hardening : langue des comptes impossible → warn, rc 1" bash -c '
   source ./install.sh; set +e
   proxy_listener_ensure() { :; }; ban_periods_ensure() { :; }; log_tracer_ensure() { :; }; oauth_scopes_ensure() { :; }
-  account_locale_ensure() { return 1; }
+  account_locale_ensure() { return 1; }; sieve_limits_ensure() { :; }
   out=$(stalwart_hardening 2>&1); rc=$?
   [[ $rc == 1 && $out == *"réglage impossible : langue des comptes"* ]]'
 # rsvp_url_ensure : liens Oui/Non/Peut-être des invitations vers Stalwart sur le port de l'admin (origine séparée du webmail).
@@ -673,10 +673,53 @@ t "rsvp_url_ensure : écriture refusée → rc 1" bash -c "$rsvp_mock"'
 t "stalwart_hardening : liens RSVP impossibles → warn, rc 1 ; posés → rechargement" bash -c '
   source ./install.sh; set +e
   proxy_listener_ensure() { :; }; ban_periods_ensure() { :; }; log_tracer_ensure() { :; }; oauth_scopes_ensure() { :; }
-  account_locale_ensure() { :; }; rsvp_url_ensure() { return 1; }
+  account_locale_ensure() { :; }; sieve_limits_ensure() { :; }; rsvp_url_ensure() { return 1; }
   out=$(stalwart_hardening 2>&1); rc=$?
   [[ $rc == 1 && $out == *"réglage impossible : liens de réponse aux invitations"* ]] || exit 1
   calls=$(mktemp); rsvp_url_ensure() { return 2; }; stalwart_api() { cat >>"$calls"; }
+  stalwart_hardening >/dev/null 2>&1 && grep -q ReloadSettings "$calls"'
+# sieve_limits_ensure : plafond de transferts Sieve relevé (maxRedirects >= 5, maxOutMessages >= 10), jamais abaissé.
+# Faux stalwart_api : x:SieveUserInterpreter/get renvoie $CUR (objet JSON, champs absents = défauts) ; /set journalisé.
+# shellcheck disable=SC2016
+sieve_mock='
+  source ./install.sh; set +e
+  req=$(mktemp)
+  stalwart_api() { local r; r=$(cat)
+    case $r in
+      *SieveUserInterpreter/get*) [[ -z ${GET_FAIL:-} ]] || return 1
+        jq -cn --argjson c "${CUR:-{\}}" "{methodResponses: [[\"g\", {list: [{id: \"singleton\"} + \$c]}, \"g\"]]}" ;;
+      *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"updated\":${UPDATED-{\"singleton\":null\}}},\"s\"]]}" ;;
+    esac; }'
+# shellcheck disable=SC2016
+t "sieve_limits_ensure : défauts (champs absents) → relevés, rc 2" bash -c "$sieve_mock"'
+  sieve_limits_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][0] == \"x:SieveUserInterpreter/set\" and .[0][1].update == {singleton: {maxRedirects: 5, maxOutMessages: 10}}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "sieve_limits_ensure : 1 / 3 explicites → relevés, rc 2" bash -c "$sieve_mock"'
+  CUR="{\"maxRedirects\":1,\"maxOutMessages\":3}" sieve_limits_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][1].update == {singleton: {maxRedirects: 5, maxOutMessages: 10}}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "sieve_limits_ensure : maxRedirects 8 gardé, seul maxOutMessages relevé, rc 2" bash -c "$sieve_mock"'
+  CUR="{\"maxRedirects\":8,\"maxOutMessages\":3}" sieve_limits_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][1].update == {singleton: {maxOutMessages: 10}}" "$req" >/dev/null'
+# shellcheck disable=SC2016
+t "sieve_limits_ensure : 5 / 10 ou plus → aucune écriture, rc 0" bash -c "$sieve_mock"'
+  CUR="{\"maxRedirects\":5,\"maxOutMessages\":10}" sieve_limits_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]] || exit 1
+  CUR="{\"maxRedirects\":9,\"maxOutMessages\":50}" sieve_limits_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
+# shellcheck disable=SC2016
+t "sieve_limits_ensure : écriture refusée → rc 1" bash -c "$sieve_mock"'
+  UPDATED={} sieve_limits_ensure 2>/dev/null; [[ $? == 1 ]]'
+# shellcheck disable=SC2016
+t "sieve_limits_ensure : lecture en erreur → rc 1, aucune écriture" bash -c "$sieve_mock"'
+  GET_FAIL=1 sieve_limits_ensure 2>/dev/null; [[ $? == 1 && ! -s $req ]]'
+# shellcheck disable=SC2016
+t "stalwart_hardening : plafond de transferts impossible → warn, rc 1 ; relevé → rechargement" bash -c '
+  source ./install.sh; set +e
+  proxy_listener_ensure() { :; }; ban_periods_ensure() { :; }; log_tracer_ensure() { :; }; oauth_scopes_ensure() { :; }
+  account_locale_ensure() { :; }; rsvp_url_ensure() { :; }; sieve_limits_ensure() { return 1; }
+  out=$(stalwart_hardening 2>&1); rc=$?
+  [[ $rc == 1 && $out == *"réglage impossible : plafond de transferts"* ]] || exit 1
+  calls=$(mktemp); sieve_limits_ensure() { return 2; }; stalwart_api() { cat >>"$calls"; }
   stalwart_hardening >/dev/null 2>&1 && grep -q ReloadSettings "$calls"'
 # Étape 1.0.0 → 1.1.0 d'un chemin 0.4.x → latest (STALMAIL_HEALTH_CHECKED vide) : santé jugée par le install.sh en service.
 # shellcheck disable=SC2016
