@@ -202,7 +202,7 @@ function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
 
 // --- Règles ---
 
-const EMPTY_RULE: RuleForm = { name: '', field: 'from', op: 'is', values: [], moveTo: null, labels: [], seen: false, flag: false };
+const EMPTY_RULE: RuleForm = { name: '', field: 'from', op: 'is', values: [], moveTo: null, labels: [], seen: false, flag: false, forward: null };
 
 function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone }: {
   api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; ensureArchive: () => Promise<string>; editRule: RuleForm | null; onEditRuleDone: () => void;

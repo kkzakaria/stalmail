@@ -472,7 +472,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     if (s.status === 'ready' && !addresses.length && (rowMenu || threadId)) void ensureIdentity();
   }, [rowMenu, threadId, addresses.length, s.status, ensureIdentity]);
   const similar = (target: string) => {
-    setEditRule({ name: '', field: 'from', op: 'is', values: [target], moveTo: null, labels: [], seen: false, flag: false });
+    setEditRule({ name: '', field: 'from', op: 'is', values: [target], moveTo: null, labels: [], seen: false, flag: false, forward: null });
     navigate({ name: 'settings', section: 'filters' });
   };
 

@@ -2,6 +2,7 @@
 import { result, type Client, type Invocation } from './client';
 import { setResult } from './mail';
 import { t } from '../strings';
+import { EMAIL_RE } from './compose';
 export const STALWART = 'urn:stalwart:jmap';
 export const VACATION = 'urn:ietf:params:jmap:vacationresponse';
 export const SIEVE = 'urn:ietf:params:jmap:sieve';
@@ -17,6 +18,7 @@ export type Op = 'is' | 'contains' | 'domain';
 export interface RuleForm {
   name: string; field: Field; op: Op; values: string[];
   moveTo: string | null; labels: string[]; seen: boolean; flag: boolean;
+  forward: { to: string; keepCopy: boolean } | null;
 }
 export interface Vacation {
   isEnabled: boolean; fromDate: string | null; toDate: string | null;
@@ -72,11 +74,40 @@ const keysOf = (v: unknown): string[] =>
   v && typeof v === 'object' ? Object.entries(v as Record<string, unknown>).filter(([, x]) => x === true).map(([k]) => k) : [];
 const set = (ids: string[]) => Object.fromEntries(ids.map((k) => [k, true]));
 
+// Exception spam écrite dans toute règle qui transfère (jamais de transfert de pourriel)
+export const SPAM_GUARD = { '0': { '@type': 'SpamScore', percent: 50 } };
+export const FORWARD_MAX = 5;
+
+// Comparaison champ par champ : le serveur réordonne les clés
+export function isGuard(m: unknown): boolean {
+  if (!m || typeof m !== 'object') return false;
+  const e = Object.entries(m as Record<string, unknown>);
+  if (e.length !== 1 || e[0][0] !== '0') return false;
+  const g = e[0][1] as Record<string, unknown> | null;
+  return !!g && typeof g === 'object' && Object.keys(g).length === 2 && g['@type'] === 'SpamScore' && g.percent === 50;
+}
+
+// une seule adresse et keepCopy booléen, sinon null
+function redirectOf(r: unknown): { to: string; keepCopy: boolean } | null {
+  if (!r || typeof r !== 'object') return null;
+  const { addresses, keepCopy, ...rest } = r as Record<string, unknown>;
+  const to = keysOf(addresses);
+  if (Object.keys(rest).length || to.length !== 1 || Object.keys(addresses as object).length !== 1 || typeof keepCopy !== 'boolean') return null;
+  return { to: to[0], keepCopy };
+}
+
 // null = hors du sous-ensemble modifiable (« créée ailleurs »)
 export function ruleToForm(r: MailRule): RuleForm | null {
   const c = r.conditions ?? {}, a = r.actions ?? {};
   if (Object.keys(c).some((k) => !['matchAll', 'matchAny', 'matchNone'].includes(k))) return null;
-  if (!empty(c.matchAny) || !empty(c.matchNone)) return null;
+  if (!empty(c.matchAny)) return null;
+  const guard = isGuard(c.matchNone);
+  if (!guard && !empty(c.matchNone)) return null;
+  let forward: RuleForm['forward'] = null;
+  if (!empty(a.redirect)) {
+    forward = guard ? redirectOf(a.redirect) : null;
+    if (!forward) return null;
+  } else if (guard) return null;
   const all = Object.values((c.matchAll ?? {}) as Record<string, Record<string, unknown>>);
   if (all.length !== 1) return null;
   const t = all[0];
@@ -90,13 +121,14 @@ export function ruleToForm(r: MailRule): RuleForm | null {
   const values = keysOf(t.values);
   if (!values.length || values.some((v) => v.includes(','))) return null; // la virgule sépare les valeurs dans l'éditeur : on ne peut pas la représenter
 
-  for (const k of Object.keys(a)) if (!['moveTo', 'copyTo', 'addKeywords'].includes(k) && !empty(a[k])) return null;
+  for (const k of Object.keys(a)) if (!['moveTo', 'copyTo', 'addKeywords', 'redirect'].includes(k) && !empty(a[k])) return null;
   const move = keysOf(a.moveTo), labels = keysOf(a.copyTo), kw = keysOf(a.addKeywords);
   if (move.length > 1 || kw.some((k) => k !== '$seen' && k !== '$flagged')) return null;
-  if (!move.length && !labels.length && !kw.length) return null;
+  if (!move.length && !labels.length && !kw.length && !forward) return null;
+  if (forward && !forward.keepCopy && (move.length || labels.length || kw.length)) return null;
   return {
     name: r.name, field, op: op as Op, values, moveTo: move[0] ?? null, labels,
-    seen: kw.includes(KEYWORDS.seen), flag: kw.includes(KEYWORDS.flag),
+    seen: kw.includes(KEYWORDS.seen), flag: kw.includes(KEYWORDS.flag), forward,
   };
 }
 
@@ -119,13 +151,19 @@ export function parseValues(raw: string, field: Field, op: Op): { values: string
 
 export function formToRule(f: RuleForm): Pick<MailRule, 'name' | 'conditions' | 'actions'> {
   const actions: Record<string, unknown> = {};
-  if (f.moveTo) actions.moveTo = set([f.moveTo]);
-  if (f.labels.length) actions.copyTo = set(f.labels); // l'essai (Task 0) : copyTo garde le message dans la boîte de réception
-  const kw = [f.seen && KEYWORDS.seen, f.flag && KEYWORDS.flag].filter(Boolean) as string[];
-  if (kw.length) actions.addKeywords = set(kw);
+  if (!f.forward || f.forward.keepCopy) { // sans copie gardée, le transfert est la seule action
+    if (f.moveTo) actions.moveTo = set([f.moveTo]);
+    if (f.labels.length) actions.copyTo = set(f.labels); // l'essai (Task 0) : copyTo garde le message dans la boîte de réception
+    const kw = [f.seen && KEYWORDS.seen, f.flag && KEYWORDS.flag].filter(Boolean) as string[];
+    if (kw.length) actions.addKeywords = set(kw);
+  }
+  if (f.forward) actions.redirect = { addresses: set([f.forward.to]), keepCopy: f.forward.keepCopy };
   return {
     name: f.name,
-    conditions: { matchAll: { '0': { '@type': TYPE[f.field], operator: f.op, values: set(f.values) } } },
+    conditions: {
+      matchAll: { '0': { '@type': TYPE[f.field], operator: f.op, values: set(f.values) } },
+      ...(f.forward && { matchNone: SPAM_GUARD }),
+    },
     actions,
   };
 }
@@ -139,12 +177,49 @@ export function summarize(f: RuleForm, boxName: (id: string) => string | null): 
     ...f.labels.map((id) => L.label(box(id))),
     f.seen && L.seen,
     f.flag && L.flag,
+    f.forward && L.forward(f.forward.to),
+    f.forward && !f.forward.keepCopy && L.noCopy,
   ].filter(Boolean);
   return `${t.filters.editor.if} ${L.who[f.field]} ${op} ${f.values.join(` ${L.or} `)} ${L.then} ${acts.join(', ')}`;
 }
 
 export const nextPosition = (rules: MailRule[]): number =>
   rules.length ? Math.max(...rules.map((r) => r.position)) + 10 : 0;
+
+// --- Transfert global et plafond ---
+
+export interface GlobalForward { rule: MailRule; to: string; keepCopy: boolean }
+
+export function globalForward(rules: MailRule[]): GlobalForward | null {
+  let best: GlobalForward | null = null;
+  for (const rule of rules) {
+    const c = rule.conditions ?? {}, a = rule.actions ?? {};
+    const fw = redirectOf(a.redirect);
+    if (!fw || !empty(c.matchAll) || !empty(c.matchAny) || !isGuard(c.matchNone)) continue;
+    if (Object.keys(a).some((k) => k !== 'redirect' && !empty(a[k]))) continue;
+    if (!best || rule.position < best.rule.position) best = { rule, ...fw };
+  }
+  return best;
+}
+
+export function globalForwardRule(to: string, keepCopy: boolean, rules: MailRule[], name: string): Pick<MailRule, 'name' | 'conditions' | 'actions' | 'position'> {
+  return {
+    name, conditions: { matchAll: {}, matchNone: SPAM_GUARD },
+    actions: { redirect: { addresses: set([to]), keepCopy } },
+    position: rules.length ? Math.max(0, Math.min(...rules.map((r) => r.position)) - 10) : 0,
+  };
+}
+
+export const forwardCount = (rules: MailRule[]): number =>
+  rules.filter((r) => r.isEnabled).reduce((n, r) => n + keysOf((r.actions?.redirect as { addresses?: unknown } | null)?.addresses).length, 0);
+export const canAddForward = (rules: MailRule[], added: number): boolean => forwardCount(rules) + added <= FORWARD_MAX;
+
+export function parseForwardTarget(raw: string, mine: string[]): { to: string } | { error: string } {
+  const s = raw.trim(), L = t.filters.forward;
+  if (!EMAIL_RE.test(s)) return { error: /^@|[<>,;\s]/.test(s) ? L.single : L.invalid };
+  const to = s.toLowerCase();
+  return mine.some((m) => m.trim().toLowerCase() === to) ? { error: L.mine } : { to };
+}
 
 // --- Réponse automatique ---
 

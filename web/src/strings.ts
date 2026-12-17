@@ -209,6 +209,8 @@ export const t = {
       label: (box: string) => `ajouter l'étiquette ${box}`,
       seen: 'marquer comme lu',
       flag: 'ajouter aux favoris',
+      forward: (to: string) => `transférer à ${to}`,
+      noCopy: 'sans garder de copie',
       deleted: 'dossier supprimé',
     },
     editor: {
@@ -229,6 +231,11 @@ export const t = {
       badDomain: (v: string) => `Domaine invalide : ${v}`,
     },
     needAction: 'Choisissez au moins une action.',
+    forward: {
+      invalid: 'Adresse invalide',
+      single: 'Une seule adresse complète',
+      mine: 'C’est l’une de vos adresses : inutile et sans effet',
+    },
   },
   block: {
     block: 'Bloquer l’expéditeur',

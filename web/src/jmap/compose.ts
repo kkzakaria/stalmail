@@ -38,7 +38,7 @@ export interface ComposeInit {
 }
 
 // Adresse Internet : domaine avec au moins un point (« user@localhost » refusé, voulu : pas de livraison locale).
-const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:".]{2,}$/;
+export const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:".]{2,}$/;
 
 // « Nom <adresse> » ou « adresse », séparés par virgule ou point-virgule (hors guillemets).
 export function parseRecipients(input: string): Recipients {

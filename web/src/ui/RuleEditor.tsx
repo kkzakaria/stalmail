@@ -31,7 +31,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
 
   const boxName = (id: string) =>
     id === ARCHIVE_PENDING ? t.folders.archive : mailboxes.find((m) => m.id === id)?.name ?? labels.find((l) => l.id === id)?.name ?? null;
-  const draft = (values: string[]): RuleForm => ({ name, field, op, values, moveTo: moveTo || null, labels: lbls, seen, flag });
+  const draft = (values: string[]): RuleForm => ({ name, field, op, values, moveTo: moveTo || null, labels: lbls, seen, flag, forward: null });
   const summary = summarize(draft(raw.split(',').map((v) => v.trim()).filter(Boolean)), boxName).slice(0, 60);
   const shown = touched ? name : summary;
 
