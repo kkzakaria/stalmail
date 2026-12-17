@@ -130,6 +130,16 @@ test('swapSender : retrait refusé → l’entrée créée est supprimée, erreu
   expect(f.sent).toHaveLength(3);
   expect(f.sent[2].calls[0].slice(0, 2)).toEqual(['x:BlockedSender/set', { destroy: ['b2'] }]);
 });
+test('swapSender : erreur de transport au retrait → pas de compensation, PartialSwapError', async () => {
+  const f = fake((c) => {
+    if ('create' in c[0][1]) return [[c[0][0], { created: { n: { id: 'b2' } } }, c[0][2]]];
+    throw new JmapError('http');
+  });
+  const e = await f.api.swapSender('blocked', 'a@x.fr', 's1').catch((x) => x);
+  expect(e).toBeInstanceOf(PartialSwapError);
+  expect(e.entry).toEqual({ id: 'b2', address: 'a@x.fr' });
+  expect(f.sent).toHaveLength(2); // création, retrait : aucune suppression de l'entrée créée
+});
 test('swapSender : retrait et compensation refusés → PartialSwapError avec l’entrée créée', async () => {
   const f = fake((c) => [[c[0][0], 'create' in c[0][1] ? { created: { n: { id: 'b2' } } } : { notDestroyed: { x: { type: 'forbidden' } } }, c[0][2]]]);
   const e = await f.api.swapSender('blocked', 'a@x.fr', 's1').catch((x) => x);

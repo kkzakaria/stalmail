@@ -326,6 +326,8 @@ export function createFiltersApi(client: Pick<Client, 'request' | 'download' | '
       try {
         setResult(await stalwart([[`${OBJECT[from]}/set`, { destroy: [removeId] }, 'd']]), 'd');
       } catch (e) {
+        // Retrait peut-être déjà effectué (transport ambigu) : pas de compensation, l'adresse reste au pire dans les deux listes.
+        if (!(e instanceof JmapError) || ['http', 'missingResponse', 'unauthenticated'].includes(e.type)) throw new PartialSwapError({ id: created, address });
         try {
           setResult(await stalwart([[`${OBJECT[to]}/set`, { destroy: [created] }, 'd']]), 'd');
         } catch {
