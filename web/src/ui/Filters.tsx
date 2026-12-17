@@ -2,9 +2,10 @@
 // Chaque carte charge ses données seule : une erreur de chargement ne remplace que sa carte.
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  checkVacation, conflict, formToRule, nextPosition, normalizeEntry, ruleToForm, summarize,
-  type FiltersApi, type MailRule, type RuleForm, type SenderEntry, type SenderKind, type Vacation,
+  canAddForward, checkVacation, conflict, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, ruleToForm, summarize,
+  type FiltersApi, type GlobalForward, type MailRule, type RuleForm, type SenderEntry, type SenderKind, type Vacation,
 } from '../jmap/filters';
+import { JmapError } from '../jmap/client';
 import { rolesOf, type Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import type { Label } from './bits';
@@ -101,6 +102,100 @@ function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; in
       <div className="set-block-add" style={{ justifyContent: 'flex-end' }}>
         <button type="button" className="btn-primary" disabled={busy} onClick={() => void save()}>{t.filters.save}</button>
       </div>
+    </>
+  );
+}
+
+// --- Transfert ---
+
+// Erreur d'une action de transfert : droit retiré, description du serveur (plafond, adresse refusée…), sinon phrase générique.
+const forwardError = (e: unknown) => (e instanceof JmapError ? (e.type === 'forbidden' ? t.filters.forward.forbidden : e.message) : t.filters.saveFailed);
+
+function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChange }: {
+  api: FiltersApi; rules: MailRule[]; setRules: Setter<MailRule[]>; mine: string[]; foreignSieve: boolean;
+  onToast: (m: string) => void; onChange: (f: GlobalForward | null) => void;
+}) {
+  const L = t.filters.forward;
+  const g = globalForward(rules);
+  const [on, setOn] = useState(!!g?.rule.isEnabled);
+  const [to, setTo] = useState(g?.to ?? '');
+  const [keep, setKeep] = useState(g?.keepCopy ?? true);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState<string | null>(null); // adresse à confirmer
+  const done = (next: MailRule[]) => { setRules(next); onChange(globalForward(next)); onToast(L.saved); };
+  const save = async () => {
+    if (busy) return;
+    setErr(null);
+    setBusy(true);
+    try {
+      if (!on) { // désactiver : jamais de confirmation ni de contrôle de plafond
+        if (g) {
+          await api.updateRule(g.rule.id, { isEnabled: false });
+          done(rules.map((r) => (r.id === g.rule.id ? { ...r, isEnabled: false } : r)));
+        }
+        return;
+      }
+      if (!mine.length) return setErr(L.noMine);
+      const p = parseForwardTarget(to, mine);
+      if ('error' in p) return setErr(p.error);
+      const fresh = await api.rules();
+      const cur = globalForward(fresh);
+      const adds = !cur || !cur.rule.isEnabled;
+      if (adds && !canAddForward(fresh.filter((r) => r.id !== cur?.rule.id), 1)) return setErr(L.max);
+      setRules(fresh);
+      setConfirm(p.to);
+    } catch (e) {
+      setErr(forwardError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const apply = async (addr: string) => {
+    setConfirm(null);
+    setBusy(true);
+    try {
+      const fresh = await api.rules();
+      const cur = globalForward(fresh);
+      const actions = { redirect: { addresses: { [addr]: true }, keepCopy: keep } };
+      if (cur) {
+        await api.updateRule(cur.rule.id, { isEnabled: true, actions });
+        done(fresh.map((r) => (r.id === cur.rule.id ? { ...r, isEnabled: true, actions } : r)));
+      } else {
+        const rule = globalForwardRule(addr, keep, fresh, L.ruleName);
+        const id = await api.createRule(rule);
+        done([...fresh, { ...rule, id, isEnabled: true }]);
+      }
+      setTo(addr);
+    } catch (e) {
+      setErr(forwardError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Row title={L.enable} desc={L.enableDesc}>
+        <Switch on={on} label={L.enable} onChange={setOn} />
+      </Row>
+      <Row stacked title={L.to}>
+        <input className="set-input" type="email" aria-label={L.to} value={to} onChange={(e) => { setTo(e.target.value); setErr(null); }} />
+      </Row>
+      <Row title={L.keep}>
+        <Switch on={keep} label={L.keep} onChange={setKeep} />
+      </Row>
+      <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{L.spamNote} {L.refusedNote}</div>
+      {err && <Problem>{err}</Problem>}
+      <div className="set-block-add" style={{ justifyContent: 'flex-end' }}>
+        <button type="button" className="btn-primary" disabled={busy} onClick={() => void save()}>{t.filters.save}</button>
+      </div>
+      {confirm && (
+        <ConfirmModal
+          icon="send" title={L.confirmTitle} cancel={t.filters.cancel} confirm={L.confirm} primary
+          text={[L.all(confirm), keep ? '' : L.noKeepNote, foreignSieve ? t.filters.sieveWarning : ''].filter(Boolean).join(' ')}
+          onCancel={() => setConfirm(null)} onConfirm={() => void apply(confirm)}
+        />
+      )}
     </>
   );
 }
@@ -204,8 +299,8 @@ function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
 
 const EMPTY_RULE: RuleForm = { name: '', field: 'from', op: 'is', values: [], moveTo: null, labels: [], seen: false, flag: false, forward: null };
 
-function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone }: {
-  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; ensureArchive: () => Promise<string>; editRule: RuleForm | null; onEditRuleDone: () => void;
+function Rules({ api, rules, setRules, mailboxes, labels, ensureArchive, editRule, onEditRuleDone }: {
+  api: FiltersApi; rules: Loaded<MailRule[]>; setRules: Setter<MailRule[]>; mailboxes: Mailbox[]; labels: Label[]; ensureArchive: () => Promise<string>; editRule: RuleForm | null; onEditRuleDone: () => void;
 }) {
   // id null : création (éventuellement préremplie par editRule)
   const [editing, setEditing] = useState<{ id: string | null; form: RuleForm } | null>(editRule ? { id: null, form: editRule } : null);
@@ -224,17 +319,20 @@ function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone
     }
     closeEditor();
   };
-  const [rules, setRules] = useLoad(() => api.rules(), api);
   const [del, setDel] = useState<MailRule | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const boxName = (id: string) => mailboxes.find((m) => m.id === id)?.name ?? labels.find((l) => l.id === id)?.name ?? null;
   const toggle = async (r: MailRule, isEnabled: boolean) => {
     try {
+      if (isEnabled) { // activer une règle qui transfère ajoute un transfert actif : plafond sur une liste relue
+        const added = forwardCount([{ ...r, isEnabled: true }]);
+        if (added && !canAddForward((await api.rules()).filter((x) => x.id !== r.id), added)) return setErr(t.filters.forward.max);
+      }
       await api.updateRule(r.id, { isEnabled }); // le patch ne porte que l'activation : rien d'autre n'est réécrit
       setRules((p) => p.map((x) => (x.id === r.id ? { ...x, isEnabled } : x)));
       setErr(null);
-    } catch {
-      setErr(t.filters.saveFailed);
+    } catch (e) {
+      setErr(forwardError(e));
     }
   };
   const destroy = async (r: MailRule) => {
@@ -250,7 +348,10 @@ function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone
   return (
     <>
       <Section title={t.filters.rules} state={rules}>
-        {(list) => (
+        {(all) => {
+          const hidden = globalForward(all)?.rule.id; // la carte Transfert représente cette règle
+          const list = all.filter((r) => r.id !== hidden);
+          return (
           <>
             <div className="set-blocked-list">
               {!list.length && <div className="set-empty">{t.filters.rulesEmpty}</div>}
@@ -280,7 +381,8 @@ function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone
               <button type="button" className="btn-soft" onClick={() => setEditing({ id: null, form: EMPTY_RULE })}>{t.filters.newRule}</button>
             </div>
           </>
-        )}
+          );
+        }}
       </Section>
       {editing && rules.data && (
         <RuleEditor
@@ -296,11 +398,12 @@ function Rules({ api, mailboxes, labels, ensureArchive, editRule, onEditRuleDone
 }
 
 export function FiltersPanel(p: {
-  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string) => void;
-  onVacationChange: (v: Vacation) => void; editRule: RuleForm | null; onEditRuleDone: () => void; ensureArchive: () => Promise<string>;
+  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string) => void; mine: string[];
+  onVacationChange: (v: Vacation) => void; onForwardChange: (f: GlobalForward | null) => void; editRule: RuleForm | null; onEditRuleDone: () => void; ensureArchive: () => Promise<string>;
 }) {
   const [sieve] = useLoad(() => p.api.foreignSieve(), p.api);
   const [vacation] = useLoad(() => p.api.vacation(), p.api);
+  const [rules, setRules] = useLoad(() => p.api.rules(), p.api);
   const [blocked, setBlocked] = useLoad(() => p.api.senders('blocked'), p.api);
   const [safe, setSafe] = useLoad(() => p.api.senders('safe'), p.api);
   return (
@@ -314,7 +417,10 @@ export function FiltersPanel(p: {
       <Section title={t.filters.vacation} state={vacation}>
         {(v) => <VacationForm api={p.api} initial={v} onToast={p.onToast} onChange={p.onVacationChange} />}
       </Section>
-      <Rules api={p.api} mailboxes={p.mailboxes} labels={p.labels} ensureArchive={p.ensureArchive} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} />
+      <Section title={t.filters.forward.title} state={rules}>
+        {(list) => <ForwardForm api={p.api} rules={list} setRules={setRules} mine={p.mine} foreignSieve={!!sieve.data} onToast={p.onToast} onChange={p.onForwardChange} />}
+      </Section>
+      <Rules api={p.api} rules={rules} setRules={setRules} mailboxes={p.mailboxes} labels={p.labels} ensureArchive={p.ensureArchive} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} />
       <SenderCard api={p.api} kind="blocked" own={blocked} setOwn={setBlocked} other={safe} setOther={setSafe} onToast={p.onToast} />
       <SenderCard api={p.api} kind="safe" own={safe} setOwn={setSafe} other={blocked} setOther={setBlocked} onToast={p.onToast} />
     </>

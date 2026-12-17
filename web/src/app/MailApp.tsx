@@ -24,7 +24,7 @@ import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
-import { createFiltersApi, matchesSender, vacationState, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
+import { createFiltersApi, globalForward, matchesSender, vacationState, type GlobalForward, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
 import { BlockModal } from '../ui/BlockModal';
 import { applySender, canBlockDomain, StillListed } from './block';
 import { Settings } from '../ui/Settings';
@@ -123,10 +123,17 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     if (shared || !client.session()) return;
     void filtersApi.vacation().then(setVacation, () => undefined); // échec : le bandeau garde son état
   }, [shared, client, filtersApi]);
-  const vacationRef = useRef(readVacation);
-  vacationRef.current = readVacation;
+  // Transfert global (même cycle de lecture ; lu ici pour les rappels de la liste).
+  const [forward, setForward] = useState<GlobalForward | null>(null);
+  void forward; // lu par les rappels de la liste (tâche suivante)
+  const readForward = useCallback(() => {
+    if (shared || !client.session()) return;
+    void filtersApi.rules().then((r) => setForward(globalForward(r)), () => undefined);
+  }, [shared, client, filtersApi]);
+  const vacationRef = useRef(() => { readVacation(); readForward(); });
+  vacationRef.current = () => { readVacation(); readForward(); };
   useEffect(() => {
-    if (shared) return setVacation(null);
+    if (shared) { setForward(null); return setVacation(null); }
     const on = () => document.visibilityState === 'visible' && vacationRef.current();
     document.addEventListener('visibilitychange', on);
     return () => document.removeEventListener('visibilitychange', on);
@@ -661,6 +668,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             filters={shared ? null : filtersApi}
             mailboxes={s.mailboxes}
             onVacationChange={setVacation}
+            mine={mine}
+            onForwardChange={setForward}
             editRule={editRule}
             onEditRuleDone={() => setEditRule(null)}
             ensureArchive={store.ensureArchive}
