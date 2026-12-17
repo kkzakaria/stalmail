@@ -562,6 +562,8 @@ test('rappel : transfert global affiché avec la réponse automatique, désactiv
   const bobMail = env('E2E_BOB_EMAIL');
   await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
   await jmap([['x:MailRule/set', { create: { g: { name: 'Transfert', isEnabled: true, position: 0, conditions: { matchAll: {}, matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } }, actions: { redirect: { addresses: { [bobMail]: true }, keepCopy: true } } } } }, 'c']]);
+  // la création de la règle régénère le script `managed` : attendre que la réponse automatique soit de nouveau lue active
+  await expect.poll(async () => (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0]?.isEnabled).toBe(true);
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
   await expectInbox(page);
   const vac = page.getByRole('status').filter({ hasText: 'Réponse automatique active' });
