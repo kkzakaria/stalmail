@@ -592,7 +592,8 @@ test.describe('rappels', () => {
     // Page à l'écran : bandeau en plus (le système peut masquer la notification).
     await expect(page.getByRole('status').getByText(title)).toBeVisible();
     await page.waitForTimeout(3000);
-    expect(await shown()).toHaveLength(1);
+    const after = await shown();
+    expect(after, `notifications montrées : ${JSON.stringify(after)}`).toHaveLength(1);
   });
 
   test('rappel manqué : bandeau à l’ouverture', async ({ page }) => {
