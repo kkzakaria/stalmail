@@ -1,7 +1,8 @@
 // Éditeur de règle (spec §5.3) : « Si <champ> <opérateur> <valeurs> alors <actions> », une seule condition.
 import { useRef, useState } from 'react';
 import { useFocusTrap } from '../app/useFocusTrap';
-import { parseValues, summarize, type Field, type Op, type RuleForm } from '../jmap/filters';
+import { JmapError } from '../jmap/client';
+import { parseForwardTarget, parseValues, summarize, type Field, type Op, type RuleForm } from '../jmap/filters';
 import type { Mailbox, Roles } from '../jmap/mail';
 import { t } from '../strings';
 import type { Label } from './bits';
@@ -11,8 +12,11 @@ export const ARCHIVE_PENDING = '__archive'; // « Archivés » pas encore créé
 const OPS: Record<Field, Op[]> = { from: ['is', 'contains', 'domain'], to: ['is', 'contains', 'domain'], subject: ['contains', 'is'] };
 const opName = (f: Field, o: Op) => (f === 'subject' && o === 'is' ? L.summary.op.exactly : L.summary.op[o]);
 
-export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, ensureArchive, onClose }: {
-  initial: RuleForm; mailboxes: Mailbox[]; labels: Label[]; roles: Roles; title: string;
+// Erreur d'une action de transfert : droit retiré, description du serveur (plafond, adresse refusée…), sinon phrase générique.
+export const forwardError = (e: unknown) => (e instanceof JmapError ? (e.type === 'forbidden' ? t.filters.forward.forbidden : e.message) : t.filters.saveFailed);
+
+export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onSave, ensureArchive, onClose }: {
+  initial: RuleForm; mailboxes: Mailbox[]; labels: Label[]; roles: Roles; mine: string[]; title: string;
   onSave: (f: RuleForm) => Promise<void>; ensureArchive: () => Promise<string>; onClose: () => void;
 }) {
   const ref = useRef<HTMLFormElement>(null);
@@ -24,6 +28,9 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
   const [lbls, setLbls] = useState(initial.labels);
   const [seen, setSeen] = useState(initial.seen);
   const [flag, setFlag] = useState(initial.flag);
+  const [fwdOn, setFwdOn] = useState(!!initial.forward);
+  const [fwdTo, setFwdTo] = useState(initial.forward?.to ?? '');
+  const [keep, setKeep] = useState(initial.forward?.keepCopy ?? true);
   const [name, setName] = useState(initial.name);
   const [touched, setTouched] = useState(!!initial.name);
   const [err, setErr] = useState<string | null>(null);
@@ -31,7 +38,11 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
 
   const boxName = (id: string) =>
     id === ARCHIVE_PENDING ? t.folders.archive : mailboxes.find((m) => m.id === id)?.name ?? labels.find((l) => l.id === id)?.name ?? null;
-  const draft = (values: string[]): RuleForm => ({ name, field, op, values, moveTo: moveTo || null, labels: lbls, seen, flag, forward: null });
+  const noCopy = fwdOn && !keep; // rien n'est gardé : ranger, étiquettes, lu et favori n'ont plus d'objet
+  const draft = (values: string[]): RuleForm => ({
+    name, field, op, values, moveTo: !noCopy && moveTo || null, labels: noCopy ? [] : lbls, seen: !noCopy && seen, flag: !noCopy && flag,
+    forward: fwdOn ? { to: fwdTo.trim().toLowerCase(), keepCopy: keep } : null,
+  });
   const summary = summarize(draft(raw.split(',').map((v) => v.trim()).filter(Boolean)), boxName).slice(0, 60);
   const shown = touched ? name : summary;
 
@@ -47,14 +58,16 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
     e.preventDefault();
     const v = parseValues(raw, field, op);
     if ('error' in v) return setErr(v.error);
-    if (!moveTo && !lbls.length && !seen && !flag) return setErr(L.needAction);
+    if (!moveTo && !lbls.length && !seen && !flag && !fwdOn) return setErr(L.needAction);
+    const fwd = fwdOn ? parseForwardTarget(fwdTo, mine) : null;
+    if (fwd && 'error' in fwd) return setErr(fwd.error);
     setErr(null);
     setBusy(true);
     try {
       const target = moveTo === ARCHIVE_PENDING ? await ensureArchive() : moveTo; // l'id renvoyé : `mailboxes` n'est pas encore à jour
-      await onSave({ ...draft(v.values), name: (touched ? name.trim() : '') || summary, moveTo: target || null });
-    } catch {
-      setErr(L.saveFailed);
+      await onSave({ ...draft(v.values), name: (touched ? name.trim() : '') || summary, moveTo: !noCopy && target || null, forward: fwd && 'to' in fwd ? { to: fwd.to, keepCopy: keep } : null });
+    } catch (e) {
+      setErr(forwardError(e));
       setBusy(false);
     }
   };
@@ -80,7 +93,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
           </div>
           <div className="ctf-field wide">
             <span>{L.editor.then}</span>
-            <select className="set-input" aria-label={L.editor.moveTo} value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
+            <select className="set-input" aria-label={L.editor.moveTo} disabled={noCopy} value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
               <option value="">{L.editor.moveNone}</option>
               {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
             </select>
@@ -89,13 +102,21 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
                 <legend>{L.editor.addLabels}</legend>
                 {labels.map((l) => (
                   <label key={l.id} style={{ display: 'block' }}>
-                    <input type="checkbox" checked={lbls.includes(l.id)} onChange={(e) => setLbls(e.target.checked ? [...lbls, l.id] : lbls.filter((x) => x !== l.id))} /> {l.name}
+                    <input type="checkbox" disabled={noCopy} checked={lbls.includes(l.id)} onChange={(e) => setLbls(e.target.checked ? [...lbls, l.id] : lbls.filter((x) => x !== l.id))} /> {l.name}
                   </label>
                 ))}
               </fieldset>
             )}
-            <label style={{ display: 'block' }}><input type="checkbox" checked={seen} onChange={(e) => setSeen(e.target.checked)} /> {L.editor.seen}</label>
-            <label style={{ display: 'block' }}><input type="checkbox" checked={flag} onChange={(e) => setFlag(e.target.checked)} /> {L.editor.flag}</label>
+            <label style={{ display: 'block' }}><input type="checkbox" disabled={noCopy} checked={seen} onChange={(e) => setSeen(e.target.checked)} /> {L.editor.seen}</label>
+            <label style={{ display: 'block' }}><input type="checkbox" disabled={noCopy} checked={flag} onChange={(e) => setFlag(e.target.checked)} /> {L.editor.flag}</label>
+            <label style={{ display: 'block' }}><input type="checkbox" checked={fwdOn} onChange={(e) => setFwdOn(e.target.checked)} /> {L.editor.forward}</label>
+            {fwdOn && (
+              <>
+                <input className="set-input" type="email" aria-label={L.editor.forwardTo} value={fwdTo} onChange={(e) => setFwdTo(e.target.value)} />
+                <label style={{ display: 'block' }}><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> {L.editor.forwardKeep}</label>
+                {!mine.length && <div className="set-row-desc">{L.forward.noMine}</div>}
+              </>
+            )}
           </div>
           <label className="ctf-field wide">
             <span>{L.editor.name}</span>
@@ -105,7 +126,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, title, onSave, e
         {err && <div className="set-row-desc" role="alert" style={{ color: '#d6493b', padding: '0 0 8px' }}>{err}</div>}
         <div className="modal-actions">
           <button type="button" className="btn-soft" onClick={onClose}>{L.cancel}</button>
-          <button type="submit" className="btn-primary" disabled={busy}>{L.save}</button>
+          <button type="submit" className="btn-primary" disabled={busy || (fwdOn && !mine.length)}>{L.save}</button>
         </div>
       </form>
     </div>
