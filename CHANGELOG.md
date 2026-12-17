@@ -12,8 +12,8 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - Webmail : une modification non enregistrée est signalée (« Modification non enregistrée ») ; les erreurs d'enregistrement s'affichent en français, la saisie est conservée.
 - Webmail : une étiquette supprimée peut être décochée dans l'éditeur de règle ; une règle modifiée ailleurs entre-temps est détectée au lieu d'être écrasée.
 - Webmail : les messageries grand public étrangères sont reconnues pour les expéditeurs bloqués ou toujours acceptés ; l'échange bloqués ↔ sûrs est plus sûr et annulable ; l'avertissement Sieve est fiable.
-- Webmail : un transfert global actif est prioritaire sur les règles.
-- Assistant d'installation : la bascule attend le délai prévu avant de conclure.
+- Tri et alertes : la carte « Transfert » et le rappel montrent la règle de transfert active, plutôt qu'une règle désactivée placée avant elle.
+- Tri et alertes : la carte « Transfert » prévient de la perte possible quand « Garder une copie » est décoché.
 
 ### Migration
 - Rien à faire : `./install.sh upgrade latest`.

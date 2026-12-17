@@ -475,7 +475,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       show(list === 'blocked' ? t.block.blocked : t.block.accepted, { label: t.toast.undo, run: () => void r.undo().catch(() => show(t.toast.undoFailed)) });
     } catch (e) {
       if (e instanceof StillListed) show(t.block.stillListed);
-      else if (e instanceof PartialSwapError) show(t.filters.saveFailed);
+      else if (e instanceof PartialSwapError) show(t.block.partialFailed);
       else if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
     }
   };

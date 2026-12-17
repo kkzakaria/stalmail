@@ -140,6 +140,17 @@ test('swapSender : erreur de transport au retrait → pas de compensation, Parti
   expect(e.entry).toEqual({ id: 'b2', address: 'a@x.fr' });
   expect(f.sent).toHaveLength(2); // création, retrait : aucune suppression de l'entrée créée
 });
+test('swapSender : retrait notFound → succès, pas de compensation', async () => {
+  const f = fake((c) => [[c[0][0], 'create' in c[0][1] ? { created: { n: { id: 'b2' } } } : { notDestroyed: { s1: { type: 'notFound' } } }, c[0][2]]]);
+  expect(await f.api.swapSender('blocked', 'a@x.fr', 's1')).toEqual({ id: 'b2', address: 'a@x.fr' });
+  expect(f.sent).toHaveLength(2);
+});
+test.each(['serverFail', 'serverUnavailable'])('swapSender : %s au retrait → pas de compensation, PartialSwapError', async (type) => {
+  const f = fake((c) => [[c[0][0], 'create' in c[0][1] ? { created: { n: { id: 'b2' } } } : { notDestroyed: { s1: { type } } }, c[0][2]]]);
+  const e = await f.api.swapSender('blocked', 'a@x.fr', 's1').catch((x) => x);
+  expect(e).toBeInstanceOf(PartialSwapError);
+  expect(f.sent).toHaveLength(2);
+});
 test('swapSender : retrait et compensation refusés → PartialSwapError avec l’entrée créée', async () => {
   const f = fake((c) => [[c[0][0], 'create' in c[0][1] ? { created: { n: { id: 'b2' } } } : { notDestroyed: { x: { type: 'forbidden' } } }, c[0][2]]]);
   const e = await f.api.swapSender('blocked', 'a@x.fr', 's1').catch((x) => x);

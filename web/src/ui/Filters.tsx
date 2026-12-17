@@ -457,7 +457,7 @@ export function FiltersPanel(p: {
         {(v) => <VacationForm api={p.api} initial={v} onToast={p.onToast} onChange={p.onVacationChange} />}
       </Section>
       <Section title={t.filters.forward.title} state={rules}>
-        {(list) => <ForwardForm api={p.api} rules={list} setRules={setRules} mine={p.mine} foreignSieve={!!sieve.data} onToast={p.onToast} onChange={p.onForwardChange} />}
+        {(list) => <ForwardForm key={globalForward(list)?.rule.id ?? 'new'} api={p.api} rules={list} setRules={setRules} mine={p.mine} foreignSieve={!!sieve.data} onToast={p.onToast} onChange={p.onForwardChange} />}
       </Section>
       <Rules api={p.api} rules={rules} setRules={setRules} mine={p.mine} mailboxes={p.mailboxes} labels={p.labels} ensureArchive={p.ensureArchive} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} />
       <SenderCard api={p.api} kind="blocked" own={blocked} setOwn={setBlocked} other={safe} setOther={setSafe} onToast={p.onToast} />
