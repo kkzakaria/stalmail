@@ -716,12 +716,15 @@ test('éditeur : étiquette supprimée décochable', async ({ page }) => {
   const id = (await jmap([['x:MailRule/set', { create: { n: subjectRule('Étiquette', word, { copyTo: { [labelId]: true } }) } }, 'c']]))[0][1].created.n.id;
   await jmap([['Mailbox/set', { destroy: [labelId], onDestroyRemoveEmails: true }, 'd']]);
   await expect.poll(async () => (await jmap([['Mailbox/get', { ids: [labelId] }, 'g']]))[0][1].notFound).toEqual([labelId]);
+  // E était la seule étiquette du compte : aucune mailbox sans rôle ne subsiste
+  expect((await jmap([['Mailbox/get', { ids: null, properties: ['role'] }, 'g']]))[0][1].list.filter((m: { role: string | null }) => !m.role)).toEqual([]);
   await openFilters(page);
   const c = card(page, 'Règles');
   await c.getByRole('button', { name: /^Modifier/ }).click();
   const e = page.getByRole('dialog', { name: 'Modifier la règle' });
   const ghost = e.getByRole('checkbox', { name: 'Étiquette supprimée' });
   await expect(ghost).toBeChecked();
+  await expect(e.getByRole('group', { name: 'Ajouter l’étiquette' }).getByRole('checkbox')).toHaveCount(1);
   await ghost.uncheck();
   await e.getByRole('checkbox', { name: 'Marquer comme lu' }).check();
   await e.getByRole('button', { name: 'Enregistrer' }).click();
