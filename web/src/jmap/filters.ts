@@ -189,10 +189,22 @@ export const nextPosition = (rules: MailRule[]): number =>
 // --- Transfert global et plafond ---
 
 export class ForwardMaxError extends Error {}
+// La règle relue diffère de celle ouverte dans l'éditeur : rien n'est écrit.
+export class ChangedElsewhereError extends Error {}
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+// Égalité de ce que l'éditeur sait écrire : ni l'ordre des clés ni les valeurs par défaut du serveur ne comptent.
+export function sameForm(a: RuleForm | null, b: RuleForm | null): boolean {
+  if (!a || !b) return false;
+  return a.name === b.name && a.field === b.field && a.op === b.op && a.moveTo === b.moveTo && a.seen === b.seen && a.flag === b.flag
+    && sameSet(a.values, b.values) && sameSet(a.labels, b.labels)
+    && a.forward?.to === b.forward?.to && a.forward?.keepCopy === b.forward?.keepCopy;
+}
 
 // Erreur d'une action de transfert, en liste fermée : le détail technique (HTTP, description du serveur) reste en console.
 export function forwardError(e: unknown): string {
   if (e instanceof ForwardMaxError) return t.filters.forward.max;
+  if (e instanceof ChangedElsewhereError) return t.filters.editor.changedElsewhere;
   if (e instanceof JmapError && e.type === 'forbidden') return t.filters.forward.forbidden;
   console.warn(e);
   return t.filters.saveFailed;

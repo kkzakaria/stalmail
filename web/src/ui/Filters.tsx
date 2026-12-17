@@ -2,7 +2,7 @@
 // Chaque carte charge ses données seule : une erreur de chargement ne remplace que sa carte.
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  canAddForward, checkVacation, conflict, ForwardMaxError, forwardError, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, ruleToForm, summarize,
+  canAddForward, ChangedElsewhereError, checkVacation, conflict, ForwardMaxError, forwardError, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, ruleToForm, sameForm, summarize,
   type FiltersApi, type GlobalForward, type MailRule, type RuleForm, type SenderEntry, type SenderKind, type Vacation,
 } from '../jmap/filters';
 import { rolesOf, type Mailbox } from '../jmap/mail';
@@ -309,20 +309,25 @@ function Rules({ api, rules, setRules, mine, mailboxes, labels, ensureArchive, e
   api: FiltersApi; rules: Loaded<MailRule[]>; setRules: Setter<MailRule[]>; mine: string[]; mailboxes: Mailbox[]; labels: Label[]; ensureArchive: () => Promise<string>; editRule: RuleForm | null; onEditRuleDone: () => void;
 }) {
   // id null : création (éventuellement préremplie par editRule)
-  const [editing, setEditing] = useState<{ id: string | null; form: RuleForm } | null>(editRule ? { id: null, form: editRule } : null);
+  const [editing, setEditing] = useState<{ id: string | null; form: RuleForm; enabled?: boolean } | null>(editRule ? { id: null, form: editRule } : null);
   // Consommée : l'état de l'application est vidé pour que l'éditeur ne se rouvre pas à la visite suivante.
   useEffect(() => { if (editRule) { setEditing({ id: null, form: editRule }); onEditRuleDone(); } }, [editRule]); // eslint-disable-line react-hooks/exhaustive-deps
   const closeEditor = () => { setEditing(null); onEditRuleDone(); };
   const save = async (f: RuleForm) => {
     const rule = formToRule(f);
     let base = rules.data!;
-    // un transfert ajouté à une règle active (nouvelle règle, ou règle qui n'en avait pas) : plafond sur une liste relue
-    const wasActive = editing!.id ? base.find((x) => x.id === editing!.id)?.isEnabled : true;
-    if (f.forward && !editing!.form.forward && wasActive) {
+    // une règle existante est relue (modification concurrente) ; un transfert ajouté est aussi contrôlé contre le plafond, sur une liste relue
+    if (editing!.id || (f.forward && !editing!.form.forward)) {
       base = await api.rules();
       setRules(base);
-      if (!canAddForward(base.filter((x) => x.id !== editing!.id), 1)) throw new ForwardMaxError();
     }
+    let wasActive = true;
+    if (editing!.id) {
+      const cur = base.find((x) => x.id === editing!.id);
+      if (!cur || cur.isEnabled !== editing!.enabled || !sameForm(ruleToForm(cur), editing!.form)) throw new ChangedElsewhereError();
+      wasActive = cur.isEnabled;
+    }
+    if (f.forward && !editing!.form.forward && wasActive && !canAddForward(base.filter((x) => x.id !== editing!.id), 1)) throw new ForwardMaxError();
     if (editing!.id) {
       await api.updateRule(editing!.id, rule);
       setRules((p) => p.map((x) => (x.id === editing!.id ? { ...x, ...rule } : x)));
@@ -384,7 +389,7 @@ function Rules({ api, rules, setRules, mine, mailboxes, labels, ensureArchive, e
                       <div className="set-row-desc">{form ? summarize(form, boxName) : t.filters.foreignDesc}</div>
                     </div>
                     {form && (
-                      <button type="button" className="btn-soft" aria-label={t.filters.ruleEdit(r.name)} title={t.filters.ruleEdit(r.name)} onClick={() => setEditing({ id: r.id, form })}>{t.filters.edit}</button>
+                      <button type="button" className="btn-soft" aria-label={t.filters.ruleEdit(r.name)} title={t.filters.ruleEdit(r.name)} onClick={() => setEditing({ id: r.id, form, enabled: r.isEnabled })}>{t.filters.edit}</button>
                     )}
                     <Switch on={r.isEnabled} label={t.filters.ruleToggle(r.name)} onChange={(v) => void toggle(r, v)} />
                     <button type="button" className="icon-btn sm" aria-label={t.filters.ruleDelete(r.name)} title={t.filters.ruleDelete(r.name)} onClick={() => setDel(r)}>

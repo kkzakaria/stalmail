@@ -29,6 +29,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onS
   const [keep, setKeep] = useState(initial.forward?.keepCopy ?? true);
   const [name, setName] = useState(initial.name);
   const [touched, setTouched] = useState(!!initial.name);
+  const ghosts = initial.labels.filter((id) => !labels.some((l) => l.id === id)); // étiquette supprimée mais encore citée par la règle
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -93,12 +94,17 @@ export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onS
               <option value="">{L.editor.moveNone}</option>
               {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
             </select>
-            {!!labels.length && (
+            {(!!labels.length || !!ghosts.length) && (
               <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
                 <legend>{L.editor.addLabels}</legend>
                 {labels.map((l) => (
                   <label key={l.id} style={{ display: 'block' }}>
                     <input type="checkbox" disabled={noCopy} checked={lbls.includes(l.id)} onChange={(e) => setLbls(e.target.checked ? [...lbls, l.id] : lbls.filter((x) => x !== l.id))} /> {l.name}
+                  </label>
+                ))}
+                {ghosts.map((id) => (
+                  <label key={id} style={{ display: 'block' }}>
+                    <input type="checkbox" disabled={noCopy} checked={lbls.includes(id)} onChange={(e) => setLbls(e.target.checked ? [...lbls, id] : lbls.filter((x) => x !== id))} /> {L.editor.deletedLabel}
                   </label>
                 ))}
               </fieldset>

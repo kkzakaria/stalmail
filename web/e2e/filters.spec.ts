@@ -204,7 +204,7 @@ test('bloquer depuis un message : pas de choix de domaine pour son propre domain
 
   const next = `bloc-suite-e2e-${ts}`;
   sendMail(env('E2E_ALICE_EMAIL'), next, {}, bob());
-  const junk = await roleId('junk');
+  const junk = (await roleId('junk'))!;
   await expect.poll(async () => {
     const m = await emailsBySubject(next);
     return m.length === 1 && !!m[0].mailboxIds[junk!] && !!m[0].keywords.$junk;
@@ -231,7 +231,7 @@ test('toujours accepter : de Indésirables vers la boîte de réception, bob dev
   const subject = `accept-e2e-${Date.now()}`;
   await jmap([['x:BlockedSender/set', { create: { b: { address: env('E2E_BOB_EMAIL') } } }, 'c']]);
   sendMail(env('E2E_ALICE_EMAIL'), subject, {}, bob());
-  const junk = await roleId('junk');
+  const junk = (await roleId('junk'))!;
   await expect.poll(async () => (await emailsBySubject(subject)).some((m) => m.mailboxIds[junk!]), { timeout: 30_000 }).toBe(true);
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
   await expectInbox(page);
@@ -358,7 +358,7 @@ test('transfert global : le spam n’est jamais transféré', async ({ page }) =
   sendSpam(env('E2E_ALICE_EMAIL'), spam);
   sendMail(env('E2E_ALICE_EMAIL'), ok, {}, perf());
   await arrived(ok, bob());
-  const junk = await roleId('junk');
+  const junk = (await roleId('junk'))!;
   await expect.poll(async () => (await emailsBySubject(spam)).some((m) => m.mailboxIds[junk!]), { timeout: 30_000 }).toBe(true);
   expect(await emailsBySubject(spam, bob())).toEqual([]);
 });
@@ -700,4 +700,113 @@ test('rappel : masqué sur un compte partagé, relu au retour sur le compte prin
   await account.click();
   await page.getByRole('button', { name: `Passer au compte ${env('E2E_ALICE_EMAIL')}` }).click();
   await expect(banner).toBeVisible();
+});
+
+// --- Éditeur : étiquette supprimée, modification concurrente (1.6.1) ---
+
+const subjectRule = (name: string, word: string, actions: Record<string, unknown>, guard = false) => ({
+  name, isEnabled: true, position: 100,
+  conditions: { matchAll: { '0': { '@type': 'Subject', operator: 'contains', values: { [word]: true } } }, ...(guard ? { matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } } : {}) },
+  actions,
+});
+
+test('éditeur : étiquette supprimée décochable', async ({ page }) => {
+  const ts = Date.now(), word = `regle-del-e2e-${ts}`;
+  const labelId = (await jmap([['Mailbox/set', { create: { l: { name: `Étiq ${ts}`, isSubscribed: true } } }, 's']]))[0][1].created.l.id;
+  const id = (await jmap([['x:MailRule/set', { create: { n: subjectRule('Étiquette', word, { copyTo: { [labelId]: true } }) } }, 'c']]))[0][1].created.n.id;
+  await jmap([['Mailbox/set', { destroy: [labelId], onDestroyRemoveEmails: true }, 'd']]);
+  await expect.poll(async () => (await jmap([['Mailbox/get', { ids: [labelId] }, 'g']]))[0][1].notFound).toEqual([labelId]);
+  await openFilters(page);
+  const c = card(page, 'Règles');
+  await c.getByRole('button', { name: /^Modifier/ }).click();
+  const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+  const ghost = e.getByRole('checkbox', { name: 'Étiquette supprimée' });
+  await expect(ghost).toBeChecked();
+  await ghost.uncheck();
+  await e.getByRole('checkbox', { name: 'Marquer comme lu' }).check();
+  await e.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(c.getByText(/marquer comme lu/)).toBeVisible();
+  const r = (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
+  expect(nonEmpty(r.actions)).toEqual(['addKeywords']);
+  expect(Object.keys(r.actions.copyTo ?? {})).toEqual([]);
+});
+
+test('éditeur : règle modifiée ailleurs, rien n’est écrasé', async ({ page }) => {
+  const word = `regle-conc-e2e-${Date.now()}`;
+  const id = (await jmap([['x:MailRule/set', { create: { n: subjectRule('Avant', word, { addKeywords: { $seen: true } }) } }, 'c']]))[0][1].created.n.id;
+  await openFilters(page);
+  const c = card(page, 'Règles');
+  await c.getByRole('button', { name: /^Modifier/ }).click();
+  const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+  await expect(e.getByLabel('Valeurs')).toHaveValue(word);
+  await jmap([['x:MailRule/set', { update: { [id]: { name: 'Ailleurs' } } }, 'u']]);
+  await e.getByRole('checkbox', { name: 'Ajouter aux favoris' }).check();
+  await e.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(e.getByRole('alert')).toHaveText('Cette règle a été modifiée ailleurs entre-temps. Fermez-la et rouvrez-la.');
+  const get = async () => (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
+  expect((await get()).name).toBe('Ailleurs');
+  expect(nonEmpty((await get()).actions.addKeywords ?? {})).toEqual(['$seen']);
+  await e.getByRole('button', { name: 'Annuler' }).click();
+  await c.getByRole('button', { name: /^Modifier/ }).click();
+  const e2 = page.getByRole('dialog', { name: 'Modifier la règle' });
+  await expect(e2.getByLabel('Nom de la règle')).toHaveValue('Ailleurs');
+  await e2.getByRole('checkbox', { name: 'Ajouter aux favoris' }).check();
+  await e2.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(c.getByText(/ajouter aux favoris/)).toBeVisible();
+  expect(Object.keys((await get()).actions.addKeywords).sort()).toEqual(['$flagged', '$seen']);
+});
+
+test('éditeur : deux enregistrements de suite sans faux positif', async ({ page }) => {
+  const word = `regle-deux-e2e-${Date.now()}`;
+  await jmap([['x:MailRule/set', { create: { n: subjectRule('Deux', word, { addKeywords: { $seen: true } }) } }, 'c']]);
+  await openFilters(page);
+  const c = card(page, 'Règles');
+  for (const [name, on] of [['Ajouter aux favoris', true], ['Marquer comme lu', false]] as const) {
+    await c.getByRole('button', { name: /^Modifier/ }).click();
+    const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+    await e.getByRole('checkbox', { name }).setChecked(on);
+    await e.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(e).toBeHidden();
+  }
+  const [r] = await rulesOf();
+  expect(nonEmpty(r.actions.addKeywords)).toEqual(['$flagged']);
+});
+
+test('éditeur : transfert ajouté à une règle 1.5.0', async ({ page }) => {
+  const ts = Date.now(), word = `regle-150-e2e-${ts}`, bobMail = env('E2E_BOB_EMAIL');
+  const junk = (await roleId('junk'))!;
+  const id = (await jmap([['x:MailRule/set', { create: { n: subjectRule('Rangement', word, { moveTo: { [junk]: true } }) } }, 'c']]))[0][1].created.n.id;
+  await openFilters(page);
+  const c = card(page, 'Règles');
+  await c.getByRole('button', { name: /^Modifier/ }).click();
+  const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+  await e.getByRole('checkbox', { name: 'Transférer à' }).check();
+  await e.getByLabel('Adresse de transfert').fill(bobMail);
+  await e.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(c.getByText(new RegExp(`transférer à ${bobMail}`))).toBeVisible();
+  const r = (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
+  expect(r.actions.redirect).toMatchObject({ addresses: { [bobMail]: true }, keepCopy: true });
+  expect(Object.keys(r.actions.moveTo)).toEqual([junk]);
+  expect(r.conditions.matchNone['0']).toMatchObject({ '@type': 'SpamScore', percent: 50 });
+});
+
+test('éditeur : copie retirée', async ({ page }) => {
+  const ts = Date.now(), word = `regle-copie-e2e-${ts}`, bobMail = env('E2E_BOB_EMAIL');
+  const labelId = (await jmap([['Mailbox/set', { create: { l: { name: `Étiq ${ts}`, isSubscribed: true } } }, 's']]))[0][1].created.l.id;
+  try {
+    const id = (await jmap([['x:MailRule/set', { create: { n: subjectRule('Vers bob', word, { redirect: { addresses: { [bobMail]: true }, keepCopy: true }, copyTo: { [labelId]: true } }, true) } }, 'c']]))[0][1].created.n.id;
+    await openFilters(page);
+    const c = card(page, 'Règles');
+    await c.getByRole('button', { name: /^Modifier/ }).click();
+    const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+    await e.getByRole('checkbox', { name: 'Garder une copie' }).uncheck();
+    for (const x of [e.getByLabel('Ranger dans'), e.getByRole('checkbox', { name: `Étiq ${ts}` }), e.getByRole('checkbox', { name: 'Marquer comme lu' })]) await expect(x).toBeDisabled();
+    await e.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(c.getByText(/sans garder de copie/)).toBeVisible();
+    const r = (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
+    expect(r.actions.redirect.keepCopy).toBe(false);
+    expect(nonEmpty(r.actions)).toEqual(['redirect']);
+  } finally {
+    await jmap([['Mailbox/set', { destroy: [labelId], onDestroyRemoveEmails: true }, 'd']]);
+  }
 });

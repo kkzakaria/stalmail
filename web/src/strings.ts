@@ -228,6 +228,8 @@ export const t = {
       forward: 'Transférer à',
       forwardTo: 'Adresse de transfert',
       forwardKeep: 'Garder une copie',
+      deletedLabel: 'Étiquette supprimée',
+      changedElsewhere: 'Cette règle a été modifiée ailleurs entre-temps. Fermez-la et rouvrez-la.',
       name: 'Nom de la règle',
       needValue: 'Saisissez au moins une valeur.',
       tooMany: 'Soixante-quatre valeurs au plus.',

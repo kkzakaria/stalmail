@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { t } from '../strings';
 import { JmapError, type Invocation } from './client';
 import {
-  canAddForward, checkVacation, ForwardMaxError, forwardError, conflict, forwardCount, forwardRuleCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition, SPAM_GUARD,
+  canAddForward, ChangedElsewhereError, checkVacation, ForwardMaxError, forwardError, conflict, forwardCount, forwardRuleCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, sameForm, includesManaged, isFreeMail, matchesSender, nextPosition, SPAM_GUARD,
   normalizeEntry, parseValues, ruleToForm, senderOf, summarize, vacationState,
   type MailRule, type RuleForm, type Vacation,
 } from './filters';
@@ -254,6 +254,7 @@ test('forwardError : liste fermée, détail technique seulement en console', () 
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   expect(forwardError(new ForwardMaxError())).toBe(t.filters.forward.max);
   expect(forwardError(new JmapError('forbidden', 'x'))).toBe(t.filters.forward.forbidden);
+  expect(forwardError(new ChangedElsewhereError())).toBe(t.filters.editor.changedElsewhere);
   expect(warn).not.toHaveBeenCalled();
   for (const e of [new JmapError('http', 'HTTP 400'), new JmapError('invalidProperties', 'Adresse refusée'), new Error('boom')]) {
     warn.mockClear();
@@ -261,4 +262,16 @@ test('forwardError : liste fermée, détail technique seulement en console', () 
     expect(warn).toHaveBeenCalledWith(e);
   }
   warn.mockRestore();
+});
+
+test('sameForm : ce que l’éditeur sait écrire, valeurs et étiquettes comme ensembles', () => {
+  const a = ruleToForm(SELECTIVE)!;
+  const reread = ruleToForm({ ...SELECTIVE, ...formToRule(a) } as MailRule);
+  expect(sameForm(a, reread)).toBe(true);
+  const f = { ...form, values: ['a', 'b'], labels: ['x', 'y'] };
+  expect(sameForm(f, { ...f, values: ['b', 'a'], labels: ['y', 'x'] })).toBe(true);
+  for (const d of [{ name: 'autre' }, { values: ['a', 'c'] }, { values: ['a'] }, { op: 'is' as const }, { moveTo: 'm' }, { labels: ['x'] }, { seen: !f.seen }, { flag: !f.flag }, { forward: { to: 'a@b.fr', keepCopy: true } }]) expect(sameForm(f, { ...f, ...d })).toBe(false);
+  expect(sameForm({ ...f, forward: { to: 'a@b.fr', keepCopy: true } }, { ...f, forward: { to: 'a@b.fr', keepCopy: false } })).toBe(false);
+  expect(sameForm(null, f)).toBe(false);
+  expect(sameForm(f, null)).toBe(false);
 });
