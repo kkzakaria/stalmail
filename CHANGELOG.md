@@ -15,9 +15,6 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - Webmail : un transfert global actif est prioritaire sur les règles.
 - Assistant d'installation : la bascule attend le délai prévu avant de conclure.
 
-### Modifié
-- Webmail : une requête refusée par la limite de requêtes simultanées de Stalwart est rejouée après une courte attente.
-
 ### Migration
 - Rien à faire : `./install.sh upgrade latest`.
 
