@@ -1,7 +1,8 @@
 import { expect, test, vi } from 'vitest';
+import { t } from '../strings';
 import { JmapError, type Invocation } from './client';
 import {
-  canAddForward, checkVacation, conflict, forwardCount, forwardRuleCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition, SPAM_GUARD,
+  canAddForward, ChangedElsewhereError, checkVacation, ForwardMaxError, forwardError, conflict, forwardCount, forwardRuleCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, sameForm, includesManaged, isFreeMail, matchesSender, nextPosition, PartialSwapError, SPAM_GUARD,
   normalizeEntry, parseValues, ruleToForm, senderOf, summarize, vacationState,
   type MailRule, type RuleForm, type Vacation,
 } from './filters';
@@ -28,7 +29,7 @@ test('isFreeMail : les 22 domaines du brief', () => {
   const D = 'gmail.com googlemail.com outlook.com outlook.fr hotmail.com hotmail.fr live.com live.fr msn.com yahoo.com yahoo.fr icloud.com me.com orange.fr wanadoo.fr free.fr sfr.fr laposte.net gmx.fr gmx.com proton.me protonmail.com'.split(' ');
   expect(D).toHaveLength(22);
   for (const d of D) expect(isFreeMail(d)).toBe(true);
-  expect(isFreeMail('aol.com')).toBe(false);
+  expect(isFreeMail('example.fr')).toBe(false);
 });
 test('isFreeMail', () => { expect(isFreeMail('GMAIL.com')).toBe(true); expect(isFreeMail('exemple.fr')).toBe(false); });
 const form: RuleForm = { name: 'Factures', field: 'from', op: 'domain', values: ['fournisseur.fr'], moveTo: 'f', labels: ['g'], seen: true, flag: false, forward: null };
@@ -91,11 +92,11 @@ test('includesManaged', () => {
 
 // --- createFiltersApi : faux client ---
 type Call = [string, Record<string, unknown>, string];
-function fake(respond: (calls: Call[]) => Invocation[] = () => [], blob?: () => Promise<Blob>) {
+function fake(respond: (calls: Call[]) => Invocation[] = () => [], blob?: () => Promise<Blob>, sieveCap = true) {
   const sent: { calls: Call[]; opts: unknown }[] = [];
   const request = vi.fn(async (calls: Invocation[], opts?: unknown) => (sent.push({ calls: calls as Call[], opts }), respond(calls as Call[])));
   const download = vi.fn(blob ?? (async () => new Blob([''])));
-  return { api: createFiltersApi({ request, download } as never), sent, download };
+  return { api: createFiltersApi({ request, download, session: () => ({ sieve: sieveCap }) } as never), sent, download };
 }
 
 test('addSender : create {address}, renvoie { id, address }', async () => {
@@ -109,12 +110,52 @@ test('addSender : notCreated → JmapError', async () => {
   const f = fake((c) => [['x:SafeSender/set', { notCreated: { n: { type: 'invalidProperties' } } }, c[0][2]]]);
   await expect(f.api.addSender('safe', 'a@x.fr')).rejects.toBeInstanceOf(JmapError);
 });
-test('swapSender : retrait de l’autre liste et ajout dans une seule requête', async () => {
-  const f = fake((c) => [['x:SafeSender/set', {}, c[0][2]], ['x:BlockedSender/set', { created: { n: { id: 'b2' } } }, c[1][2]]]);
+test('swapSender : création puis retrait, en deux requêtes', async () => {
+  const f = fake((c) => [[c[0][0], c[0][0].startsWith('x:Blocked') ? { created: { n: { id: 'b2' } } } : {}, c[0][2]]]);
   expect(await f.api.swapSender('blocked', 'a@x.fr', 's1')).toEqual({ id: 'b2', address: 'a@x.fr' });
+  expect(f.sent).toHaveLength(2);
+  expect(f.sent[0].calls[0].slice(0, 2)).toEqual(['x:BlockedSender/set', { create: { n: { address: 'a@x.fr' } } }]);
+  expect(f.sent[1].calls[0].slice(0, 2)).toEqual(['x:SafeSender/set', { destroy: ['s1'] }]);
+});
+test('swapSender : création refusée → aucun retrait, erreur', async () => {
+  const f = fake((c) => [[c[0][0], { notCreated: { n: { type: 'invalidProperties' } } }, c[0][2]]]);
+  await expect(f.api.swapSender('blocked', 'a@x.fr', 's1')).rejects.toBeInstanceOf(JmapError);
   expect(f.sent).toHaveLength(1);
-  expect(f.sent[0].calls[0].slice(0, 2)).toEqual(['x:SafeSender/set', { destroy: ['s1'] }]);
-  expect(f.sent[0].calls[1].slice(0, 2)).toEqual(['x:BlockedSender/set', { create: { n: { address: 'a@x.fr' } } }]);
+});
+test('swapSender : retrait refusé → l’entrée créée est supprimée, erreur', async () => {
+  const f = fake((c) => [[c[0][0], c[0][0].startsWith('x:Blocked')
+    ? ('create' in c[0][1] ? { created: { n: { id: 'b2' } } } : {})
+    : { notDestroyed: { s1: { type: 'forbidden' } } }, c[0][2]]]);
+  await expect(f.api.swapSender('blocked', 'a@x.fr', 's1')).rejects.toBeInstanceOf(JmapError);
+  expect(f.sent).toHaveLength(3);
+  expect(f.sent[2].calls[0].slice(0, 2)).toEqual(['x:BlockedSender/set', { destroy: ['b2'] }]);
+});
+test('swapSender : erreur de transport au retrait → pas de compensation, PartialSwapError', async () => {
+  const f = fake((c) => {
+    if ('create' in c[0][1]) return [[c[0][0], { created: { n: { id: 'b2' } } }, c[0][2]]];
+    throw new JmapError('http');
+  });
+  const e = await f.api.swapSender('blocked', 'a@x.fr', 's1').catch((x) => x);
+  expect(e).toBeInstanceOf(PartialSwapError);
+  expect(e.entry).toEqual({ id: 'b2', address: 'a@x.fr' });
+  expect(f.sent).toHaveLength(2); // création, retrait : aucune suppression de l'entrée créée
+});
+test('swapSender : retrait notFound → succès, pas de compensation', async () => {
+  const f = fake((c) => [[c[0][0], 'create' in c[0][1] ? { created: { n: { id: 'b2' } } } : { notDestroyed: { s1: { type: 'notFound' } } }, c[0][2]]]);
+  expect(await f.api.swapSender('blocked', 'a@x.fr', 's1')).toEqual({ id: 'b2', address: 'a@x.fr' });
+  expect(f.sent).toHaveLength(2);
+});
+test.each(['serverFail', 'serverUnavailable'])('swapSender : %s au retrait → pas de compensation, PartialSwapError', async (type) => {
+  const f = fake((c) => [[c[0][0], 'create' in c[0][1] ? { created: { n: { id: 'b2' } } } : { notDestroyed: { s1: { type } } }, c[0][2]]]);
+  const e = await f.api.swapSender('blocked', 'a@x.fr', 's1').catch((x) => x);
+  expect(e).toBeInstanceOf(PartialSwapError);
+  expect(f.sent).toHaveLength(2);
+});
+test('swapSender : retrait et compensation refusés → PartialSwapError avec l’entrée créée', async () => {
+  const f = fake((c) => [[c[0][0], 'create' in c[0][1] ? { created: { n: { id: 'b2' } } } : { notDestroyed: { x: { type: 'forbidden' } } }, c[0][2]]]);
+  const e = await f.api.swapSender('blocked', 'a@x.fr', 's1').catch((x) => x);
+  expect(e).toBeInstanceOf(PartialSwapError);
+  expect(e.entry).toEqual({ id: 'b2', address: 'a@x.fr' });
 });
 test('setVacation : n’envoie que les champs donnés', async () => {
   const f = fake((c) => [['VacationResponse/set', {}, c[0][2]]]);
@@ -139,11 +180,29 @@ test('foreignSieve', async () => {
   expect(await fake(sieve(perso), async () => new Blob(['keep;'])).api.foreignSieve()).toBe(true);
   expect(await fake(sieve(perso), async () => new Blob(['include "managed";\nkeep;'])).api.foreignSieve()).toBe(false);
   expect(await fake(sieve(perso), async () => { throw new Error('x'); }).api.foreignSieve()).toBe(true);
-  const f = fake(() => { throw new Error('x'); });
-  expect(await f.api.foreignSieve()).toBe(false);
   const g = fake(sieve(perso), async () => new Blob(['keep;']));
   await g.api.foreignSieve();
   expect(g.download).toHaveBeenCalledWith('b', 'script.siv', 'application/sieve', { primary: true });
+});
+test('foreignSieve : sans capacité Sieve, false sans aucun appel', async () => {
+  const f = fake(sieve([{ name: 'perso', isActive: true, blobId: 'b' }]), undefined, false);
+  expect(await f.api.foreignSieve()).toBe(false);
+  expect(f.sent).toHaveLength(0);
+});
+test('foreignSieve : lecture en erreur → prudence, sauf forbidden', async () => {
+  expect(await fake(() => { throw new JmapError('http'); }).api.foreignSieve()).toBe(true);
+  expect(await fake(() => [['error', { type: 'forbidden' }, 'g']]).api.foreignSieve()).toBe(false);
+});
+
+test('isFreeMail : messageries grand public étrangères', () => {
+  for (const d of ['outlook.de', 'outlook.es', 'outlook.it', 'outlook.be', 'hotmail.co.uk', 'hotmail.de', 'hotmail.it', 'hotmail.es', 'hotmail.be', 'live.co.uk', 'live.be', 'live.ca', 'yahoo.co.uk', 'yahoo.de', 'yahoo.es', 'yahoo.it', 'ymail.com', 'rocketmail.com', 'aol.com', 'aol.fr', 'gmx.de', 'gmx.net', 'web.de', 'mail.com', 'yandex.com', 'yandex.ru', 'mail.ru', 'zoho.com', 'tutanota.com', 'tuta.io', 'pm.me', 'mac.com', 'neuf.fr', 'bbox.fr', 'numericable.fr', 'aliceadsl.fr', 'club-internet.fr', 'skynet.be', 'bluewin.ch'])
+    expect(isFreeMail(d), d).toBe(true);
+  expect(isFreeMail('example.fr')).toBe(false);
+});
+test('globalForward : la règle active l’emporte sur une désactivée plus prioritaire', () => {
+  const g = (id: string, position: number, isEnabled: boolean): MailRule => ({ ...GLOBAL, id, position, isEnabled });
+  expect(globalForward([g('off', 0, false), g('on', 5, true)])?.rule.id).toBe('on');
+  expect(globalForward([g('off2', 9, false), g('off1', 3, false)])?.rule.id).toBe('off1');
 });
 
 test('parseValues', () => {
@@ -247,4 +306,30 @@ test('summarize : transfert', () => {
   const f = { ...fwd(false), moveTo: null, labels: [], seen: false };
   expect(summarize({ ...f, forward: { to: 'a@b.fr', keepCopy: true } }, name)).toMatch(/ alors transférer à a@b\.fr$/);
   expect(summarize(f, name)).toMatch(/ alors transférer à a@b\.fr, sans garder de copie$/);
+});
+
+test('forwardError : liste fermée, détail technique seulement en console', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  expect(forwardError(new ForwardMaxError())).toBe(t.filters.forward.max);
+  expect(forwardError(new JmapError('forbidden', 'x'))).toBe(t.filters.forward.forbidden);
+  expect(forwardError(new ChangedElsewhereError())).toBe(t.filters.editor.changedElsewhere);
+  expect(warn).not.toHaveBeenCalled();
+  for (const e of [new JmapError('http', 'HTTP 400'), new JmapError('invalidProperties', 'Adresse refusée'), new Error('boom')]) {
+    warn.mockClear();
+    expect(forwardError(e)).toBe(t.filters.saveFailed);
+    expect(warn).toHaveBeenCalledWith(e);
+  }
+  warn.mockRestore();
+});
+
+test('sameForm : ce que l’éditeur sait écrire, valeurs et étiquettes comme ensembles', () => {
+  const a = ruleToForm(SELECTIVE)!;
+  const reread = ruleToForm({ ...SELECTIVE, ...formToRule(a) } as MailRule);
+  expect(sameForm(a, reread)).toBe(true);
+  const f = { ...form, values: ['a', 'b'], labels: ['x', 'y'] };
+  expect(sameForm(f, { ...f, values: ['b', 'a'], labels: ['y', 'x'] })).toBe(true);
+  for (const d of [{ name: 'autre' }, { values: ['a', 'c'] }, { values: ['a'] }, { op: 'is' as const }, { moveTo: 'm' }, { labels: ['x'] }, { seen: !f.seen }, { flag: !f.flag }, { forward: { to: 'a@b.fr', keepCopy: true } }]) expect(sameForm(f, { ...f, ...d })).toBe(false);
+  expect(sameForm({ ...f, forward: { to: 'a@b.fr', keepCopy: true } }, { ...f, forward: { to: 'a@b.fr', keepCopy: false } })).toBe(false);
+  expect(sameForm(null, f)).toBe(false);
+  expect(sameForm(f, null)).toBe(false);
 });

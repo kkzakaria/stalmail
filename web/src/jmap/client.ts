@@ -20,12 +20,14 @@ export interface JmapSession {
   username: string;
   contacts: boolean; // capacité Contacts sur le compte principal
   calendars: boolean; // capacité Calendars sur le compte principal
+  sieve: boolean; // capacité Sieve sur le compte principal (Stalwart ne l'annonce qu'avec le droit de lecture des scripts)
   vapidKey: string | null; // clé du serveur Web Push (base64url), null si le serveur n'en annonce pas
 }
 
 const MAIL = 'urn:ietf:params:jmap:mail';
 const CONTACTS = 'urn:ietf:params:jmap:contacts';
 const CALENDARS = 'urn:ietf:params:jmap:calendars';
+const SIEVE = 'urn:ietf:params:jmap:sieve';
 const VAPID = 'urn:ietf:params:jmap:webpush-vapid';
 type RawAccount = { name?: string; isPersonal?: boolean; accountCapabilities?: Record<string, unknown> };
 
@@ -96,6 +98,7 @@ export function createClient(deps: { origin: string; auth: Pick<Auth, 'getAccess
       username: s.username,
       contacts: !!(s.accounts as Record<string, RawAccount> | undefined)?.[primary]?.accountCapabilities?.[CONTACTS],
       calendars: !!(s.accounts as Record<string, RawAccount> | undefined)?.[primary]?.accountCapabilities?.[CALENDARS],
+      sieve: !!(s.accounts as Record<string, RawAccount> | undefined)?.[primary]?.accountCapabilities?.[SIEVE],
       vapidKey: s.capabilities?.[VAPID]?.applicationServerKey ?? null,
     };
     if (g === gen) session = loaded;

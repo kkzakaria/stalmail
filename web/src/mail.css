@@ -2260,3 +2260,6 @@ button.ct-pick{border:none;background:none;padding:0}
 .ct-fav{display:inline-flex;color:#e8b23a;flex:none}
 
 .vac-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; font-size: 13px; background: var(--hover, rgba(127,127,127,.1)); border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); }
+.vac-banner > span { flex: 1; }
+.vac-banner > svg { flex: none; color: var(--accent); }
+.vac-banner.forward { background: color-mix(in srgb, var(--accent) 10%, var(--hover, transparent)); border-left: 3px solid var(--accent); }

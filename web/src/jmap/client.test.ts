@@ -85,6 +85,14 @@ describe('agenda', () => {
     const d = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(SESSION)).fetch });
     expect(await d.loadSession()).toMatchObject({ calendars: false, vapidKey: null });
   });
+  it('sieve : capacité du compte principal', async () => {
+    const SV = 'urn:ietf:params:jmap:sieve';
+    const withSieve = { ...WITH, accounts: { ...WITH.accounts, acc1: { ...WITH.accounts.acc1, accountCapabilities: { ...MAIL, [SV]: {} } } } };
+    const c = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(withSieve)).fetch });
+    expect((await c.loadSession()).sieve).toBe(true);
+    const d = createClient({ origin: ORIGIN, auth: authStub(['T']), fetch: server(() => json(WITH)).fetch });
+    expect((await d.loadSession()).sieve).toBe(false);
+  });
   it('calendars : compte principal et deux URN agenda même avec un compte partagé actif ; noAccount : pas d’accountId', async () => {
     const s = server((url) => (url.endsWith('/.well-known/jmap') ? json(WITH) : json({ methodResponses: [] })));
     const c = createClient({ origin: ORIGIN, auth: authStub(['T', 'T', 'T', 'T']), fetch: s.fetch });
