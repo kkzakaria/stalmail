@@ -570,6 +570,24 @@ rsvp_url_ensure() {
   return 2
 }
 
+# Plafond de transferts Sieve (règles de transfert du webmail) : Stalwart ne transfère qu'une adresse par message
+# (maxRedirects 1) et la perte au-delà est silencieuse. Relevé à 5 adresses et 10 messages sortants (réponse automatique
+# comprise), jamais abaissé ; champ absent = défaut du serveur (1 et 3). Pris en compte au rechargement des réglages.
+# Renvoie 0 : déjà réglé ; 2 : modifié ; 1 : échec.
+sieve_limits_ensure() {
+  local upd
+  upd=$(jq -cn '[["x:SieveUserInterpreter/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
+    | jq -ec '.methodResponses[0][1].list[0]
+      | {maxRedirects: (.maxRedirects // 1), maxOutMessages: (.maxOutMessages // 3)}
+      | with_entries(select((.key == "maxRedirects" and .value < 5) or (.key == "maxOutMessages" and .value < 10)))
+      | with_entries(.value = (if .key == "maxRedirects" then 5 else 10 end))') || return 1
+  [[ $upd != '{}' ]] || return 0
+  jq -cn --argjson u "$upd" '[["x:SieveUserInterpreter/set", {update: {singleton: $u}}, "s"]]' | stalwart_api \
+    | jq -e '.methodResponses[0][1].updated | has("singleton")' >/dev/null || return 1
+  info "  Transferts : plafond relevé (${upd//\"/})" >&2
+  return 2
+}
+
 # Après une montée de Stalwart : console d'administration et règles antispam re-téléchargées (github.com).
 # Le résultat réel n'est pas observable (« créé » même hors ligne) : meilleur effort, toujours rc 0, jamais de die.
 # Demande API_AUTH.
@@ -587,7 +605,7 @@ upgrade_refresh() {
   return 0
 }
 
-# Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth, langue des comptes et liens RSVP, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
+# Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth, langue des comptes, liens RSVP et plafond de transferts, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
   local restart=${1:-0} rc reload=0
@@ -606,6 +624,9 @@ stalwart_hardening() {
   if ((rc == 1)); then warn "réglage impossible : langue des comptes"; return 1; fi
   rc=0; rsvp_url_ensure || rc=$?
   if ((rc == 1)); then warn "réglage impossible : liens de réponse aux invitations"; return 1; fi
+  if ((rc == 2)); then reload=1; fi
+  rc=0; sieve_limits_ensure || rc=$?
+  if ((rc == 1)); then warn "réglage impossible : plafond de transferts"; return 1; fi
   if ((rc == 2)); then reload=1; fi
   if ((restart)); then
     { compose restart stalwart >/dev/null && wait_http "$API_URL/.well-known/jmap"; } || { warn "Stalwart ne redémarre pas"; return 1; }

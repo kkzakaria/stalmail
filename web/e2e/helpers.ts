@@ -68,6 +68,18 @@ export function sendMail(to: string, subject: string, opts: MailOptions = {}, as
   });
 }
 
+// Message GTUBE reçu par SMTP anonyme sur le port 25 publié (la soumission authentifiée n'est pas notée par le filtre anti-spam) : classé en « Indésirables ».
+export function sendSpam(to: string, subject: string) {
+  execFileSync('python3', ['-c', [
+    'import email.utils, smtplib, sys',
+    'from email.message import EmailMessage',
+    'm = EmailMessage(); m["From"] = "spam@external.test"; m["To"] = sys.argv[1]; m["Subject"] = sys.argv[2]',
+    'm["Date"] = email.utils.formatdate(localtime=True); m["Message-ID"] = email.utils.make_msgid(domain="external.test")',
+    'm.set_content("XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X")',
+    's = smtplib.SMTP("127.0.0.1", 25, timeout=10); s.send_message(m); s.quit()',
+  ].join('\n'), to, subject], { stdio: 'pipe' });
+}
+
 // Vérifications côté serveur : JMAP en Basic (alice par défaut, ou `as`) sur l'API locale publiée par install.sh.
 type Call = [string, Record<string, unknown>, string];
 export async function jmap(calls: Call[], as?: { email: string; password: string }): Promise<[string, Record<string, any>, string][]> {
@@ -85,11 +97,11 @@ export async function jmap(calls: Call[], as?: { email: string; password: string
 }
 
 export interface ServerEmail { id: string; threadId: string; subject: string; mailboxIds: Record<string, boolean>; keywords: Record<string, boolean>; hasAttachment: boolean }
-export async function emailsBySubject(subject: string): Promise<ServerEmail[]> {
+export async function emailsBySubject(subject: string, as?: { email: string; password: string }): Promise<ServerEmail[]> {
   const r = await jmap([
     ['Email/query', { filter: { subject } }, 'q'],
     ['Email/get', { '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' }, properties: ['id', 'threadId', 'subject', 'mailboxIds', 'keywords', 'hasAttachment'] }, 'g'],
-  ]);
+  ], as);
   return r[1][1].list;
 }
 

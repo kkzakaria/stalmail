@@ -5,6 +5,19 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
+### Ajouté
+- Webmail : transfert de tout le courrier depuis « Tri et alertes », avec un rappel au-dessus de la liste (et un bouton pour le désactiver) ; un second rappel signale les règles qui transfèrent certains messages.
+- Webmail : action « transférer à » dans les règles de tri. Le courrier classé indésirable n'est jamais transféré ; certains messages peuvent être refusés par la boîte de destination.
+- Aide : l'entrée « Tri et alertes » mentionne le transfert.
+
+### Modifié
+- `install.sh` relève le plafond de transferts du serveur : 5 adresses par message.
+
+### Migration
+- Rien à faire : `./install.sh upgrade latest`.
+
 ## [1.5.0] - 2026-12-16
 
 ### Ajouté

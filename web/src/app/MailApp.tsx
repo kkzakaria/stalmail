@@ -24,7 +24,7 @@ import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
-import { createFiltersApi, matchesSender, vacationState, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
+import { createFiltersApi, forwardRuleCount, globalForward, matchesSender, vacationState, type GlobalForward, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
 import { BlockModal } from '../ui/BlockModal';
 import { applySender, canBlockDomain, StillListed } from './block';
 import { Settings } from '../ui/Settings';
@@ -123,15 +123,42 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     if (shared || !client.session()) return;
     void filtersApi.vacation().then(setVacation, () => undefined); // échec : le bandeau garde son état
   }, [shared, client, filtersApi]);
-  const vacationRef = useRef(readVacation);
-  vacationRef.current = readVacation;
+  // Transfert global (même cycle de lecture ; lu ici pour les rappels de la liste).
+  const [forward, setForward] = useState<GlobalForward | null>(null);
+  const [others, setOthers] = useState(0); // transferts actifs hors règle globale
+  const readForward = useCallback(() => {
+    if (shared || !client.session()) return;
+    void filtersApi.rules().then((r) => {
+      const g = globalForward(r);
+      setForward(g);
+      setOthers(forwardRuleCount(r.filter((x) => x.id !== g?.rule.id)));
+    }, () => undefined);
+  }, [shared, client, filtersApi]);
+  const vacationRef = useRef(() => { readVacation(); readForward(); });
+  vacationRef.current = () => { readVacation(); readForward(); };
+  const inSettings = route.name === 'settings';
+  // Retour sur le compte principal ou sortie des réglages : relire (les règles ont pu changer).
   useEffect(() => {
-    if (shared) return setVacation(null);
+    if (shared) { setForward(null); setOthers(0); return setVacation(null); }
+    if (!inSettings) vacationRef.current();
+  }, [shared, inSettings]);
+  useEffect(() => {
+    if (shared) return;
     const on = () => document.visibilityState === 'visible' && vacationRef.current();
     document.addEventListener('visibilitychange', on);
     return () => document.removeEventListener('visibilitychange', on);
   }, [shared]);
   const vstate = vacation && !shared ? vacationState(vacation, new Date()) : null;
+  const stopForward = async () => {
+    if (!forward) return;
+    try {
+      await filtersApi.updateRule(forward.rule.id, { isEnabled: false });
+      setForward({ ...forward, rule: { ...forward.rule, isEnabled: false } });
+      show(t.filters.forward.off);
+    } catch {
+      show(t.filters.forward.offFailed);
+    }
+  };
   const stopVacation = async () => {
     try {
       await filtersApi.setVacation({ isEnabled: false });
@@ -472,7 +499,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     if (s.status === 'ready' && !addresses.length && (rowMenu || threadId)) void ensureIdentity();
   }, [rowMenu, threadId, addresses.length, s.status, ensureIdentity]);
   const similar = (target: string) => {
-    setEditRule({ name: '', field: 'from', op: 'is', values: [target], moveTo: null, labels: [], seen: false, flag: false });
+    setEditRule({ name: '', field: 'from', op: 'is', values: [target], moveTo: null, labels: [], seen: false, flag: false, forward: null });
     navigate({ name: 'settings', section: 'filters' });
   };
 
@@ -661,6 +688,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             filters={shared ? null : filtersApi}
             mailboxes={s.mailboxes}
             onVacationChange={setVacation}
+            mine={mine}
+            onForwardChange={setForward}
             editRule={editRule}
             onEditRuleDone={() => setEditRule(null)}
             ensureArchive={store.ensureArchive}
@@ -720,11 +749,27 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
               onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)}
               onOpenNav={() => setNavOpen(true)}
               onOpenUserMenu={() => setUserSheet(true)}
-              banner={vstate && (
-                <div className="vac-banner" role="status">
-                  <span>{vstate.kind === 'active' ? t.filters.bannerActive : t.filters.bannerScheduled(new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' }).format(vstate.from))}</span>
-                  <button type="button" className="btn-soft" onClick={() => void stopVacation()}>{t.filters.bannerOff}</button>
-                </div>
+              banner={(vstate || (!shared && (forward?.rule.isEnabled || others > 0))) && (
+                <>
+                  {vstate && (
+                    <div className="vac-banner" role="status">
+                      <span>{vstate.kind === 'active' ? t.filters.bannerActive : t.filters.bannerScheduled(new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' }).format(vstate.from))}</span>
+                      <button type="button" className="btn-soft" onClick={() => void stopVacation()}>{t.filters.bannerOff}</button>
+                    </div>
+                  )}
+                  {!shared && forward?.rule.isEnabled && (
+                    <div className="vac-banner" role="status">
+                      <span>{t.filters.forward.banner(forward.to)}</span>
+                      <button type="button" className="btn-soft" onClick={() => void stopForward()}>{t.filters.forward.bannerOff}</button>
+                    </div>
+                  )}
+                  {!shared && others > 0 && (
+                    <div className="vac-banner" role="status">
+                      <span>{t.filters.forward.bannerRules(others)}</span>
+                      <button type="button" className="btn-soft" onClick={() => navigate({ name: 'settings', section: 'filters' })}>{t.filters.forward.bannerSee}</button>
+                    </div>
+                  )}
+                </>
               )}
             />
             <Reader thread={s.thread} labels={labels} touch={touch} acts={acts} download={client.download} onAct={onAct} onCreateLabel={(n, c, ids) => void createLabel(n, c, ids)} onBack={closeThread} me={email} identity={identity} onQuickSend={(d) => (identity ? send(identity.id, d) : Promise.resolve(false))} onCompose={openCompose} calendar={calendar} shared={shared} junkId={rolesOf(s.mailboxes).junk} folder={folder} mine={mine} onBlock={(tg, id) => void askSender('block', tg, id)} onAccept={(tg, id) => void askSender('accept', tg, id)} onFilter={similar} />

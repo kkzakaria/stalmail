@@ -7,7 +7,7 @@ import { ACCENTS, DENSITIES, FONTS, LIST_WIDTH, setPrefs, usePrefs, type Font } 
 import type { Theme } from '../app/theme';
 import { sendDelay, setSendDelay } from '../app/useSend';
 import { htmlToText, parseRecipients } from '../jmap/compose';
-import type { FiltersApi, RuleForm, Vacation } from '../jmap/filters';
+import type { FiltersApi, GlobalForward, RuleForm, Vacation } from '../jmap/filters';
 import type { Mailbox } from '../jmap/mail';
 import { fromOf, type Identity, type IdentityPatch } from '../jmap/send';
 import { t } from '../strings';
@@ -571,6 +571,8 @@ export interface SettingsProps {
   filters: FiltersApi | null; // null : compte partagé actif, rubrique masquée
   mailboxes: Mailbox[];
   onVacationChange: (v: Vacation) => void;
+  mine: string[]; // adresses de l'utilisateur (identités), vide tant qu'elles ne sont pas chargées
+  onForwardChange: (f: GlobalForward | null) => void;
   editRule: RuleForm | null;
   onEditRuleDone: () => void;
   ensureArchive: () => Promise<string>;
@@ -616,7 +618,7 @@ export function Settings(p: SettingsProps) {
       case 'labels':
         return <Labels labels={p.labels} ops={p.labelOps} />;
       case 'filters':
-        return p.filters ? <FiltersPanel api={p.filters} mailboxes={p.mailboxes} labels={p.labels} onToast={p.onToast} onVacationChange={p.onVacationChange} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} ensureArchive={p.ensureArchive} /> : <Loading />;
+        return p.filters ? <FiltersPanel api={p.filters} mailboxes={p.mailboxes} labels={p.labels} onToast={p.onToast} onVacationChange={p.onVacationChange} mine={p.mine} onForwardChange={p.onForwardChange} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} ensureArchive={p.ensureArchive} /> : <Loading />;
       case 'privacy':
         return <Privacy />;
       case 'appearance':

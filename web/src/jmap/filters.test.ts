@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import { JmapError, type Invocation } from './client';
 import {
-  checkVacation, conflict, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition,
+  canAddForward, checkVacation, conflict, forwardCount, forwardRuleCount, globalForward, globalForwardRule, isGuard, parseForwardTarget, createFiltersApi, formToRule, includesManaged, isFreeMail, matchesSender, nextPosition, SPAM_GUARD,
   normalizeEntry, parseValues, ruleToForm, senderOf, summarize, vacationState,
   type MailRule, type RuleForm, type Vacation,
 } from './filters';
@@ -31,7 +31,7 @@ test('isFreeMail : les 22 domaines du brief', () => {
   expect(isFreeMail('aol.com')).toBe(false);
 });
 test('isFreeMail', () => { expect(isFreeMail('GMAIL.com')).toBe(true); expect(isFreeMail('exemple.fr')).toBe(false); });
-const form: RuleForm = { name: 'Factures', field: 'from', op: 'domain', values: ['fournisseur.fr'], moveTo: 'f', labels: ['g'], seen: true, flag: false };
+const form: RuleForm = { name: 'Factures', field: 'from', op: 'domain', values: ['fournisseur.fr'], moveTo: 'f', labels: ['g'], seen: true, flag: false, forward: null };
 test('formToRule → ruleToForm : aller-retour sans perte', () => {
   const r = { id: 'r', position: 10, isEnabled: true, ...formToRule(form) };
   expect(r.conditions).toEqual({ matchAll: { '0': { '@type': 'From', operator: 'domain', values: { 'fournisseur.fr': true } } } });
@@ -61,7 +61,7 @@ test('ruleToForm accepte la forme complète renvoyée par le serveur (valeurs pa
   const server = { id: 'r', name: 'n', position: 0, isEnabled: true,
     conditions: { matchAll: { '0': { '@type': 'Subject', operator: 'contains', values: { promo: true } } }, matchAny: {}, matchNone: {} },
     actions: { addKeywords: { $flagged: true }, removeKeywords: {}, clearKeywords: false, setImportance: null, redirect: null, reply: null, copyTo: {}, moveTo: {}, discard: false, reject: null, stopProcessing: false } };
-  expect(ruleToForm(server as MailRule)).toEqual({ name: 'n', field: 'subject', op: 'contains', values: ['promo'], moveTo: null, labels: [], seen: false, flag: true });
+  expect(ruleToForm(server as MailRule)).toEqual({ name: 'n', field: 'subject', op: 'contains', values: ['promo'], moveTo: null, labels: [], seen: false, flag: true, forward: null });
 });
 test('ToOrCc ↔ to, Subject is/contains', () => {
   const f = { ...form, field: 'to' as const, op: 'is' as const, values: ['moi@x.fr', 'toi@x.fr'] };
@@ -159,4 +159,92 @@ test('parseValues', () => {
   const n = (k: number) => Array.from({ length: k }, (_, i) => `v${i}`).join(',');
   expect(parseValues(n(64), 'subject', 'contains')).toHaveProperty('values');
   expect(parseValues(n(65), 'subject', 'contains')).toHaveProperty('error');
+});
+
+// --- Transfert (1.6.0) ---
+const DEF = { addKeywords: {}, removeKeywords: {}, clearKeywords: false, setImportance: null, reply: null, copyTo: {}, moveTo: {}, discard: false, reject: null, stopProcessing: false };
+const GUARD = { '0': { percent: 50, '@type': 'SpamScore' } }; // clés réordonnées par le serveur
+const redir = (keepCopy: unknown, ...to: string[]) => ({ redirect: { addresses: Object.fromEntries(to.map((a) => [a, true])), keepCopy } });
+// réponses réelles de x:MailRule/get (Task 0)
+const GLOBAL = { id: 'b', name: 'global', isEnabled: true, position: 0, conditions: { matchAll: {}, matchAny: {}, matchNone: GUARD }, actions: { ...DEF, ...redir(true, 'x@external.invalid') } } as MailRule;
+const SELECTIVE = { id: 'd', name: 'sel', isEnabled: true, position: 0,
+  conditions: { matchAll: { '0': { operator: 'contains', values: { zzfoo: true }, '@type': 'Subject' } }, matchAny: {}, matchNone: GUARD },
+  actions: { ...DEF, ...redir(true, 'x@external.invalid') } } as MailRule;
+const fwd = (keepCopy: boolean): RuleForm => ({ ...form, forward: { to: 'a@b.fr', keepCopy } });
+const asRule = (f: RuleForm, extra: Partial<MailRule> = {}) => ({ id: 'r', position: 10, isEnabled: true, ...formToRule(f), ...extra }) as MailRule;
+
+test('isGuard : champ par champ, tout ordre', () => {
+  expect(isGuard(GUARD)).toBe(true);
+  expect(isGuard({ '0': { '@type': 'SpamScore', percent: 50 } })).toBe(true);
+  for (const bad of [null, {}, { '0': { '@type': 'SpamScore', percent: 60 } }, { '0': { '@type': 'SpamScore', percent: 50, x: 1 } }, { '0': { '@type': 'X', percent: 50 } }, { '1': GUARD['0'] }, { '0': GUARD['0'], '1': GUARD['0'] }]) expect(isGuard(bad)).toBe(false);
+});
+test('réponses serveur réelles : globalForward et ruleToForm', () => {
+  expect(globalForward([GLOBAL])).toEqual({ rule: GLOBAL, to: 'x@external.invalid', keepCopy: true });
+  // « arrêter le traitement » (créée ailleurs) : pas une règle de transfert global, jamais cachée ni réécrite par la carte
+  expect(globalForward([{ ...GLOBAL, actions: { ...GLOBAL.actions, stopProcessing: true } }])).toBeNull();
+  expect(ruleToForm(SELECTIVE)).toEqual({ name: 'sel', field: 'subject', op: 'contains', values: ['zzfoo'], moveTo: null, labels: [], seen: false, flag: false, forward: { to: 'x@external.invalid', keepCopy: true } });
+  expect(ruleToForm(GLOBAL)).toBeNull(); // pas de condition : c'est le transfert global
+});
+test('transfert : aller-retour, copie gardée ou non', () => {
+  for (const f of [fwd(true), { ...fwd(false), moveTo: null, labels: [], seen: false }]) {
+    const r = asRule(f);
+    expect(r.conditions.matchNone).toEqual(SPAM_GUARD);
+    expect(ruleToForm(r)).toEqual(f);
+  }
+});
+test('formToRule : sans copie, aucune autre action', () => {
+  expect(formToRule(fwd(false)).actions).toEqual({ redirect: { addresses: { 'a@b.fr': true }, keepCopy: false } });
+  expect(formToRule(fwd(true)).actions).toEqual({ moveTo: { f: true }, copyTo: { g: true }, addKeywords: { $seen: true }, redirect: { addresses: { 'a@b.fr': true }, keepCopy: true } });
+});
+test('ruleToForm : seule action redirect', () => {
+  const r = asRule({ ...fwd(true), moveTo: null, labels: [], seen: false });
+  expect(ruleToForm(r)?.forward).toEqual({ to: 'a@b.fr', keepCopy: true });
+});
+test('ruleToForm : transferts non représentables', () => {
+  const base = asRule(fwd(true));
+  const cases: Partial<MailRule>[] = [
+    { actions: redir(true, 'a@b.fr', 'c@d.fr') },
+    { conditions: { matchAll: base.conditions.matchAll } },
+    { actions: { moveTo: { f: true } }, conditions: base.conditions },
+    { conditions: { ...base.conditions, matchNone: { '0': { '@type': 'SpamScore', percent: 60 } } } },
+    { actions: { redirect: { addresses: { 'a@b.fr': true } } } },
+    { actions: { moveTo: { f: true }, ...redir(false, 'a@b.fr') } },
+  ];
+  for (const c of cases) expect(ruleToForm({ ...base, ...c })).toBeNull();
+});
+test('globalForward : plus petite position, sinon null', () => {
+  const g = (position: number, over: Partial<MailRule> = {}) => ({ ...GLOBAL, id: `g${position}`, position, ...over }) as MailRule;
+  expect(globalForward([g(20), g(5), g(30)])?.rule.id).toBe('g5');
+  for (const over of [
+    { conditions: SELECTIVE.conditions },
+    { actions: { ...GLOBAL.actions, moveTo: { f: true } } },
+    { actions: redir(true, 'a@b.fr', 'c@d.fr') },
+    { conditions: { matchAll: {}, matchNone: {} } },
+  ]) expect(globalForward([g(0, over)])).toBeNull();
+});
+test('globalForwardRule : position', () => {
+  const at = (...p: number[]) => p.map((position) => ({ position }) as MailRule);
+  expect(globalForwardRule('a@b.fr', true, at(0, 20), 'n')).toEqual({ name: 'n', conditions: { matchAll: {}, matchNone: SPAM_GUARD }, actions: redir(true, 'a@b.fr'), position: 0 });
+  expect(globalForwardRule('a@b.fr', false, at(30), 'n').position).toBe(20);
+  expect(globalForwardRule('a@b.fr', false, [], 'n').position).toBe(0);
+});
+test('forwardCount et canAddForward', () => {
+  const rule = (isEnabled: boolean, ...to: string[]) => ({ isEnabled, actions: redir(true, ...to) }) as unknown as MailRule;
+  expect(forwardCount([rule(true, 'a@b.fr'), rule(true, 'c@d.fr', 'e@f.fr'), rule(false, 'g@h.fr')])).toBe(3);
+  const five = [rule(true, 'a@b.fr', 'b@b.fr', 'c@b.fr', 'd@b.fr', 'e@b.fr')];
+  expect(forwardRuleCount([rule(true, 'a@b.fr'), rule(true, 'c@d.fr', 'e@f.fr'), rule(false, 'g@h.fr'), rule(true)])).toBe(2);
+  expect(canAddForward(five, 1)).toBe(false);
+  expect(canAddForward(five, 0)).toBe(true);
+  expect(canAddForward([...five, rule(true, 'f@b.fr')], 0)).toBe(false); // 6 : au-dessus du plafond
+});
+test('parseForwardTarget', () => {
+  expect(parseForwardTarget(' Moi@Perso.FR ', [])).toEqual({ to: 'moi@perso.fr' });
+  for (const bad of ['@perso.fr', 'a@b.fr, c@d.fr', 'Nom <a@b.fr>', '<a@b.fr>', 'a@b.fr;', 'a@b', '']) expect(parseForwardTarget(bad, [])).toHaveProperty('error');
+  expect(parseForwardTarget('Alice@Example.test', ['alice@example.test'])).toEqual({ error: expect.stringContaining('vos adresses') });
+});
+test('summarize : transfert', () => {
+  const name = () => null;
+  const f = { ...fwd(false), moveTo: null, labels: [], seen: false };
+  expect(summarize({ ...f, forward: { to: 'a@b.fr', keepCopy: true } }, name)).toMatch(/ alors transférer à a@b\.fr$/);
+  expect(summarize(f, name)).toMatch(/ alors transférer à a@b\.fr, sans garder de copie$/);
 });

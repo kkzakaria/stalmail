@@ -222,7 +222,7 @@ export interface MailListProps {
   onCreateLabel: (name: string, color: string, threadIds: string[]) => void;
   onOpenNav: () => void;
   onOpenUserMenu: () => void;
-  banner?: ReactNode; // rappel au-dessus de la liste (réponse automatique)
+  banner?: ReactNode; // rappels au-dessus de la liste (réponse automatique, transferts)
 }
 
 // Conteneur des lignes (react-virtuoso) : la liste d'options au sens ARIA, flèches haut/bas.

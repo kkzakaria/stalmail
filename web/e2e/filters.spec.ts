@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { emailsBySubject, env, expectInbox, jmap, roleId, row, sendMail, signIn, uploadBlob } from './helpers';
+import { emailsBySubject, env, expectInbox, jmap, roleId, row, sendMail, sendSpam, signIn, uploadBlob } from './helpers';
 
 // Les scénarios suivants (règles, rappel de la liste) dépendent d'un état propre : nettoyage avant et après.
 async function clean() {
@@ -285,4 +285,324 @@ test('bandeau : réponse automatique active, désactivable, ou programmée', asy
   await expect(page.getByText('Réponse automatique enregistrée')).toBeVisible();
   await page.getByRole('button', { name: 'Fermer les réglages' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Réponse automatique programmée à partir du' })).toBeVisible();
+});
+
+// --- Transfert ---
+
+const perf = () => ({ email: env('E2E_PERF_EMAIL'), password: env('E2E_PERF_PASSWORD') });
+const rulesOf = async () => (await jmap([['x:MailRule/get', { ids: null }, 'g']]))[0][1].list;
+const arrived = (subject: string, as?: { email: string; password: string }) =>
+  expect.poll(async () => (await emailsBySubject(subject, as)).length, { timeout: 30_000 }).toBeGreaterThan(0);
+const fwd = (page: Page) => card(page, 'Transfert');
+
+// Remplit la carte ; `keep` faux décoche la copie. N'enregistre pas.
+async function fillForward(page: Page, to: string, keep = true) {
+  const c = fwd(page);
+  await c.getByRole('switch', { name: 'Transférer tous mes messages' }).click();
+  await c.getByLabel('À', { exact: true }).fill(to);
+  if (!keep) await c.getByRole('switch', { name: 'Garder une copie dans cette boîte' }).click();
+}
+async function enableForward(page: Page, to: string, keep = true) {
+  await fillForward(page, to, keep);
+  await fwd(page).getByRole('button', { name: 'Enregistrer' }).click();
+  const d = page.getByRole('alertdialog');
+  await expect(d.getByText(`Tous vos messages seront transférés à ${to}.`)).toBeVisible();
+  await d.getByRole('button', { name: 'Transférer' }).click();
+  await expect(page.getByText('Transfert enregistré')).toBeVisible();
+}
+const guarded = (name: string, subject: string, to: string) => ({
+  name, isEnabled: true, position: 100,
+  conditions: { matchAll: { '0': { '@type': 'Subject', operator: 'contains', values: { [subject]: true } } }, matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } },
+  actions: { redirect: { addresses: { [to]: true }, keepCopy: true } },
+});
+
+test('transfert global vers bob, copie gardée : chez bob et chez alice, absent de la liste des règles', async ({ page }) => {
+  await openFilters(page);
+  await enableForward(page, env('E2E_BOB_EMAIL'));
+  await expect(card(page, 'Règles').getByText('Aucune règle pour le moment.')).toBeVisible();
+  const s = `fwd-e2e-${Date.now()}`;
+  sendMail(env('E2E_ALICE_EMAIL'), s, {}, perf());
+  await arrived(s, bob());
+  await arrived(s);
+  const [r] = await rulesOf();
+  expect(r.actions.redirect).toMatchObject({ addresses: { [env('E2E_BOB_EMAIL')]: true }, keepCopy: true });
+});
+
+test('transfert sans copie : chez bob seulement', async ({ page }) => {
+  await openFilters(page);
+  await enableForward(page, env('E2E_BOB_EMAIL'), false);
+  const s = `fwd-nocopy-e2e-${Date.now()}`;
+  sendMail(env('E2E_ALICE_EMAIL'), s, {}, perf());
+  await arrived(s, bob());
+  expect(await emailsBySubject(s)).toEqual([]);
+});
+
+test('transfert désactivé : la règle reste, rien ne part', async ({ page }) => {
+  await openFilters(page);
+  await enableForward(page, env('E2E_BOB_EMAIL'));
+  await fwd(page).getByRole('switch', { name: 'Transférer tous mes messages' }).click();
+  await fwd(page).getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Transfert enregistré').last()).toBeVisible();
+  await expect.poll(async () => (await rulesOf())[0].isEnabled).toBe(false);
+  expect((await rulesOf())[0].actions.redirect.addresses).toEqual({ [env('E2E_BOB_EMAIL')]: true });
+  const s = `fwd-off-e2e-${Date.now()}`;
+  sendMail(env('E2E_ALICE_EMAIL'), s, {}, perf());
+  await arrived(s);
+  expect(await emailsBySubject(s, bob())).toEqual([]);
+});
+
+test('transfert global : le spam n’est jamais transféré', async ({ page }) => {
+  await openFilters(page);
+  await enableForward(page, env('E2E_BOB_EMAIL'));
+  const ts = Date.now(), spam = `fwd-spam-e2e-${ts}`, ok = `fwd-ok-e2e-${ts}`;
+  sendSpam(env('E2E_ALICE_EMAIL'), spam);
+  sendMail(env('E2E_ALICE_EMAIL'), ok, {}, perf());
+  await arrived(ok, bob());
+  const junk = await roleId('junk');
+  await expect.poll(async () => (await emailsBySubject(spam)).some((m) => m.mailboxIds[junk!]), { timeout: 30_000 }).toBe(true);
+  expect(await emailsBySubject(spam, bob())).toEqual([]);
+});
+
+test('transfert : adresses de l’utilisateur refusées, rien créé', async ({ page }) => {
+  await openFilters(page);
+  const c = fwd(page);
+  for (const mine of [env('E2E_ALICE_EMAIL'), `postmaster@${env('E2E_ALICE_EMAIL').split('@')[1]}`]) {
+    await fillForward(page, mine);
+    await c.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(c.getByText(/vos adresses/)).toBeVisible();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await c.getByRole('switch', { name: 'Transférer tous mes messages' }).click(); // éteint pour le tour suivant
+  }
+  expect(await rulesOf()).toEqual([]);
+});
+
+test('transfert : au plus 5 transferts actifs', async ({ page }) => {
+  const ts = Date.now(), bobMail = env('E2E_BOB_EMAIL');
+  const r = await jmap([['x:MailRule/set', { create: Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`r${i}`, guarded(`Fwd ${i}`, `zz-${ts}-${i}`, bobMail)])) }, 'c']]);
+  expect(Object.keys(r[0][1].created)).toHaveLength(5);
+  await openFilters(page);
+  const c = fwd(page);
+  await fillForward(page, bobMail);
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(c.getByText(/Au plus 5 transferts actifs/)).toBeVisible();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  expect(await rulesOf()).toHaveLength(5);
+
+  const rules = card(page, 'Règles');
+  await rules.getByRole('switch', { name: /Fwd 1/ }).click();
+  await expect(rules.getByRole('switch', { name: /Fwd 1/ })).toHaveAttribute('aria-checked', 'false');
+  await rules.getByRole('switch', { name: /Fwd 1/ }).click(); // 4 actives + 1 : accepté
+  await expect(rules.getByRole('switch', { name: /Fwd 1/ })).toHaveAttribute('aria-checked', 'true');
+  await rules.getByRole('switch', { name: /Fwd 1/ }).click();
+  await expect(rules.getByRole('switch', { name: /Fwd 1/ })).toHaveAttribute('aria-checked', 'false');
+  await c.getByRole('button', { name: 'Enregistrer' }).click(); // 4 actives : le transfert global passe
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Transférer' }).click();
+  await expect(page.getByText('Transfert enregistré')).toBeVisible();
+  await rules.getByRole('switch', { name: /Fwd 1/ }).click(); // 5 actives dont le global : refusé
+  await expect(rules.getByText(/Au plus 5 transferts actifs/)).toBeVisible();
+  await expect(rules.getByRole('switch', { name: /Fwd 1/ })).toHaveAttribute('aria-checked', 'false');
+});
+
+test('transfert : droit retiré (forbidden), saisie gardée', async ({ page }) => {
+  await page.route((u) => /\/jmap\/?$/.test(u.pathname), async (route) => {
+    if (route.request().method() !== 'POST' || !route.request().postData()?.includes('x:MailRule/set')) return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    body.methodResponses = body.methodResponses.map((m: [string, Record<string, unknown>, string]) => (m[0] === 'x:MailRule/set' ? [m[0], { ...m[1], created: null, notCreated: { n: { type: 'forbidden' } } }, m[2]] : m));
+    await route.fulfill({ response: res, json: body });
+  });
+  await openFilters(page);
+  await fillForward(page, env('E2E_BOB_EMAIL'));
+  await fwd(page).getByRole('button', { name: 'Enregistrer' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Transférer' }).click();
+  await expect(fwd(page).getByText(/administrateur/)).toBeVisible();
+  await expect(fwd(page).getByLabel('À', { exact: true })).toHaveValue(env('E2E_BOB_EMAIL'));
+});
+
+// --- Action « transférer à » dans l'éditeur de règle ---
+
+// actions renvoyées par le serveur avec leurs valeurs par défaut (false, null, {}) : seules les non vides comptent
+const nonEmpty = (o: Record<string, unknown>) => Object.keys(o).filter((k) => o[k] != null && o[k] !== false && !(typeof o[k] === 'object' && !Object.keys(o[k] as object).length));
+
+async function newForwardRule(page: Page, word: string, to: string) {
+  await card(page, 'Règles').getByRole('button', { name: 'Nouvelle règle' }).click();
+  const d = page.getByRole('dialog', { name: 'Nouvelle règle' });
+  await d.getByLabel('Si', { exact: true }).selectOption('subject');
+  await d.getByLabel('Opérateur').selectOption('contains');
+  await d.getByLabel('Valeurs').fill(word);
+  await d.getByRole('checkbox', { name: 'Transférer à' }).check();
+  await d.getByLabel('Adresse de transfert').fill(to);
+  return d;
+}
+
+test('règle transférer à : chez bob et chez alice, résumé, exception spam écrite', async ({ page }) => {
+  const word = `regle-fwd-e2e-${Date.now()}`, bobMail = env('E2E_BOB_EMAIL');
+  await openFilters(page);
+  const d = await newForwardRule(page, word, bobMail);
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(card(page, 'Règles').getByText(`l'objet contient ${word} alors transférer à ${bobMail}`)).toBeVisible();
+  const [r] = await rulesOf();
+  expect(r.actions.redirect).toMatchObject({ addresses: { [bobMail]: true }, keepCopy: true });
+  expect(r.conditions.matchNone['0']).toMatchObject({ '@type': 'SpamScore', percent: 50 });
+  const s = `${word} test`;
+  sendMail(env('E2E_ALICE_EMAIL'), s, {}, perf());
+  await arrived(s, bob());
+  await arrived(s);
+});
+
+test('règle transférer à : plafond relevé côté serveur (deux transferts partent)', async ({ page }) => {
+  const word = `regle-max-e2e-${Date.now()}`, bobMail = env('E2E_BOB_EMAIL'), perfMail = env('E2E_PERF_EMAIL');
+  await jmap([['x:MailRule/set', { create: {
+    g: { name: 'Transfert', isEnabled: true, position: 0, conditions: { matchAll: {}, matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } }, actions: { redirect: { addresses: { [perfMail]: true }, keepCopy: true } } },
+    b: guarded('Vers bob', word, bobMail),
+  } }, 'c']]);
+  await openFilters(page);
+  const s = `${word} test`;
+  sendMail(env('E2E_ALICE_EMAIL'), s); // alice à elle-même : l'expéditeur n'est ni perf ni bob (l'authentification SMTP du compte « totp » exige le code)
+  await arrived(s, bob());
+  await arrived(s, perf());
+});
+
+test('règle transférer à : copie décochée, les autres actions sont désactivées et non écrites', async ({ page }) => {
+  const ts = Date.now(), word = `regle-nocopy-e2e-${ts}`, label = `Étiq ${ts}`;
+  const labelId = (await jmap([['Mailbox/set', { create: { l: { name: label, isSubscribed: true } } }, 's']]))[0][1].created.l.id;
+  try {
+    await openFilters(page);
+    const d = await newForwardRule(page, word, env('E2E_BOB_EMAIL'));
+    await d.getByRole('checkbox', { name: label }).check();
+    await d.getByRole('checkbox', { name: 'Marquer comme lu' }).check();
+    await d.getByRole('checkbox', { name: 'Garder une copie' }).uncheck();
+    for (const c of [d.getByLabel('Ranger dans'), d.getByRole('checkbox', { name: label }), d.getByRole('checkbox', { name: 'Marquer comme lu' }), d.getByRole('checkbox', { name: 'Ajouter aux favoris' })]) await expect(c).toBeDisabled();
+    await d.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(card(page, 'Règles').getByText(/sans garder de copie/)).toBeVisible();
+    const [r] = await rulesOf();
+    expect(nonEmpty(r.actions)).toEqual(['redirect']);
+    expect(r.actions.redirect.keepCopy).toBe(false);
+  } finally {
+    await jmap([['Mailbox/set', { destroy: [labelId], onDestroyRemoveEmails: true }, 'd']]);
+  }
+});
+
+test('règle transférer à : seule action, adresse validée', async ({ page }) => {
+  await openFilters(page);
+  const d = await newForwardRule(page, 'x-e2e', env('E2E_ALICE_EMAIL'));
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d.getByText(/vos adresses/)).toBeVisible();
+  await d.getByLabel('Adresse de transfert').fill('pas-une-adresse');
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d.getByText('Adresse invalide')).toBeVisible();
+  expect(await rulesOf()).toEqual([]);
+});
+
+test('règle transférer à : ouverte, renommée, enregistrée, le transfert est intact', async ({ page }) => {
+  const word = `regle-edit-e2e-${Date.now()}`, bobMail = env('E2E_BOB_EMAIL');
+  const id = (await jmap([['x:MailRule/set', { create: { n: guarded('Vers bob', word, bobMail) } }, 'c']]))[0][1].created.n.id;
+  await openFilters(page);
+  const c = card(page, 'Règles');
+  await c.getByRole('button', { name: /^Modifier/ }).click();
+  const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+  await expect(e.getByRole('checkbox', { name: 'Transférer à' })).toBeChecked();
+  await expect(e.getByLabel('Adresse de transfert')).toHaveValue(bobMail);
+  await e.getByLabel('Nom de la règle').fill('Vers bob renommée');
+  await e.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(c.getByText('Vers bob renommée')).toBeVisible();
+  const r = (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
+  expect(r.name).toBe('Vers bob renommée');
+  expect(r.actions.redirect).toMatchObject({ addresses: { [bobMail]: true }, keepCopy: true });
+  expect(r.conditions.matchNone['0']).toMatchObject({ '@type': 'SpamScore', percent: 50 });
+});
+
+test('règle transférer à : au plus 5 transferts actifs, sans rien écrire', async ({ page }) => {
+  const ts = Date.now(), bobMail = env('E2E_BOB_EMAIL');
+  await jmap([['x:MailRule/set', { create: Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`r${i}`, guarded(`Fwd ${i}`, `zz-${ts}-${i}`, bobMail)])) }, 'c']]);
+  await openFilters(page);
+  const d = await newForwardRule(page, `plafond-e2e-${ts}`, bobMail);
+  await d.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(d.getByText(/Au plus 5 transferts actifs/)).toBeVisible();
+  expect(await rulesOf()).toHaveLength(5);
+});
+
+test('règles créées ailleurs : deux adresses, ou sans exception spam : lecture seule, désactivation sans perte', async ({ page }) => {
+  const ts = Date.now(), bobMail = env('E2E_BOB_EMAIL'), perfMail = env('E2E_PERF_EMAIL');
+  const two: Record<string, any> = guarded('Deux adresses', `zz-${ts}-a`, bobMail);
+  two.actions.redirect.addresses = { [bobMail]: true, [perfMail]: true };
+  const bare: Record<string, any> = guarded('Sans exception', `zz-${ts}-b`, bobMail);
+  bare.conditions.matchNone = {};
+  const created = (await jmap([['x:MailRule/set', { create: { a: two, b: bare } }, 'c']]))[0][1].created;
+  const get = async (id: string) => (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
+  const before = await get(created.a.id);
+  await openFilters(page);
+  const c = card(page, 'Règles');
+  await expect(c.getByText('Créée ailleurs')).toHaveCount(2);
+  await expect(c.getByRole('button', { name: /Modifier/ })).toHaveCount(0);
+  await c.getByRole('switch', { name: /Deux adresses/ }).click();
+  await expect(c.getByRole('switch', { name: /Deux adresses/ })).toHaveAttribute('aria-checked', 'false');
+  const after = await get(created.a.id);
+  expect(after.isEnabled).toBe(false);
+  expect(after.conditions).toEqual(before.conditions);
+  expect(after.actions).toEqual(before.actions);
+});
+
+test('transfert : Enregistrer sans changement ne redemande pas la confirmation, un changement d’adresse oui', async ({ page }) => {
+  await openFilters(page);
+  await enableForward(page, env('E2E_BOB_EMAIL'));
+  const c = fwd(page);
+  await expect(page.getByText('Transfert enregistré')).toHaveCount(0, { timeout: 15_000 }); // le toast de l'activation a disparu
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByText('Transfert enregistré')).toBeVisible(); // enregistré sans dialogue
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await c.getByLabel('À', { exact: true }).fill(env('E2E_PERF_EMAIL'));
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(page.getByRole('alertdialog').getByText(`Tous vos messages seront transférés à ${env('E2E_PERF_EMAIL')}.`)).toBeVisible();
+});
+
+// --- Rappels de transfert ---
+
+test('rappel : transfert global affiché avec la réponse automatique, désactivable sans toucher à l’adresse', async ({ page }) => {
+  const bobMail = env('E2E_BOB_EMAIL');
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
+  await jmap([['x:MailRule/set', { create: { g: { name: 'Transfert', isEnabled: true, position: 0, conditions: { matchAll: {}, matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } }, actions: { redirect: { addresses: { [bobMail]: true }, keepCopy: true } } } } }, 'c']]);
+  // la création de la règle régénère le script `managed` : attendre que la réponse automatique soit de nouveau lue active
+  await expect.poll(async () => (await jmap([['VacationResponse/get', { ids: ['singleton'] }, 'g']]))[0][1].list[0]?.isEnabled).toBe(true);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  const vac = page.getByRole('status').filter({ hasText: 'Réponse automatique active' });
+  const banner = page.getByRole('status').filter({ hasText: `Vos messages sont transférés à ${bobMail}` });
+  await expect(vac).toBeVisible();
+  await expect(banner).toBeVisible();
+  await banner.getByRole('button', { name: 'Désactiver' }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(vac).toBeVisible();
+  const [r] = await rulesOf();
+  expect(r.isEnabled).toBe(false);
+  expect(r.actions.redirect.addresses).toEqual({ [bobMail]: true });
+});
+
+test('rappel : une règle qui transfère, « Voir » ouvre Tri et alertes', async ({ page }) => {
+  await jmap([['x:MailRule/set', { create: { r: guarded('Vers bob', 'rappel-e2e', env('E2E_BOB_EMAIL')) } }, 'c']]);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  const banner = page.getByRole('status').filter({ hasText: '1 règle transfère certains de vos messages' });
+  await expect(banner).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Vos messages sont transférés' })).toHaveCount(0);
+  await banner.getByRole('button', { name: 'Voir' }).click();
+  await expect(page).toHaveURL(/\/settings\/filters$/);
+});
+
+test('rappel : masqué sur un compte partagé, relu au retour sur le compte principal', async ({ page }) => {
+  const bobMail = env('E2E_BOB_EMAIL'), group = 'equipe@example.test';
+  await jmap([['x:MailRule/set', { create: { g: { name: 'Transfert', isEnabled: true, position: 0, conditions: { matchAll: {}, matchNone: { '0': { '@type': 'SpamScore', percent: 50 } } }, actions: { redirect: { addresses: { [bobMail]: true }, keepCopy: true } } } } }, 'c']]);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  const banner = page.getByRole('status').filter({ hasText: `Vos messages sont transférés à ${bobMail}` });
+  await expect(banner).toBeVisible();
+  const account = page.getByRole('button', { name: 'Menu du compte' });
+  await account.click();
+  await page.getByRole('button', { name: `Passer au compte ${group}` }).click();
+  await expect(account).toContainText(group);
+  await expectInbox(page);
+  await expect(banner).toHaveCount(0);
+  await account.click();
+  await page.getByRole('button', { name: `Passer au compte ${env('E2E_ALICE_EMAIL')}` }).click();
+  await expect(banner).toBeVisible();
 });
