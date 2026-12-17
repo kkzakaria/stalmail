@@ -24,7 +24,7 @@ import { ConfirmModal } from '../ui/Modal';
 import type { Point } from '../ui/Popover';
 import { Reader } from '../ui/Reader';
 import { RowMenu } from '../ui/RowMenu';
-import { createFiltersApi, forwardRuleCount, globalForward, matchesSender, vacationState, type GlobalForward, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
+import { createFiltersApi, forwardRuleCount, globalForward, matchesSender, PartialSwapError, vacationState, type GlobalForward, type RuleForm, type SenderKind, type Vacation } from '../jmap/filters';
 import { BlockModal } from '../ui/BlockModal';
 import { applySender, canBlockDomain, StillListed } from './block';
 import { Settings } from '../ui/Settings';
@@ -475,6 +475,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       show(list === 'blocked' ? t.block.blocked : t.block.accepted, { label: t.toast.undo, run: () => void r.undo().catch(() => show(t.toast.undoFailed)) });
     } catch (e) {
       if (e instanceof StillListed) show(t.block.stillListed);
+      else if (e instanceof PartialSwapError) show(t.filters.saveFailed);
       else if (!(e instanceof JmapError && e.type === 'accountChanged')) show(t.toast.failed);
     }
   };
@@ -697,7 +698,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             editRule={editRule}
             onEditRuleDone={() => setEditRule(null)}
             ensureArchive={store.ensureArchive}
-            onToast={(msg) => show(msg)}
+            onToast={(msg, action) => show(msg, action, action ? 10_000 : undefined)}
             theme={theme}
             onTheme={(v) => {
               applyTheme(v, true);

@@ -2,9 +2,10 @@
 // Chaque carte charge ses données seule : une erreur de chargement ne remplace que sa carte.
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  canAddForward, ChangedElsewhereError, checkVacation, conflict, ForwardMaxError, forwardError, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, ruleToForm, sameForm, summarize,
+  canAddForward, ChangedElsewhereError, checkVacation, conflict, ForwardMaxError, forwardError, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, PartialSwapError, ruleToForm, sameForm, summarize,
   type FiltersApi, type GlobalForward, type MailRule, type RuleForm, type SenderEntry, type SenderKind, type Vacation,
 } from '../jmap/filters';
+import type { ToastAction } from '../app/useToast';
 import { rolesOf, type Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import type { Label } from './bits';
@@ -212,7 +213,7 @@ const OTHER: Record<SenderKind, SenderKind> = { blocked: 'safe', safe: 'blocked'
 
 function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
   api: FiltersApi; kind: SenderKind; own: Loaded<SenderEntry[]>; setOwn: Setter<SenderEntry[]>;
-  other: Loaded<SenderEntry[]>; setOther: Setter<SenderEntry[]>; onToast: (m: string) => void;
+  other: Loaded<SenderEntry[]>; setOther: Setter<SenderEntry[]>; onToast: (m: string, action?: ToastAction) => void;
 }) {
   const [input, setInput] = useState('');
   const [err, setErr] = useState<{ msg: string; cover?: SenderEntry } | null>(null);
@@ -222,23 +223,38 @@ function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
     if (busy) return;
     const address = normalizeEntry(input);
     if (!address) return setErr({ msg: L.invalidEntry });
-    if (list.some((e) => e.address === address)) return setErr({ msg: L.duplicate });
     const c = conflict(kind, address, otherList);
+    const there = list.some((e) => e.address === address);
+    if (there && !(c && 'same' in c)) return setErr({ msg: L.duplicate });
     if (c && 'coveredBy' in c) return setErr({ msg: L.covered(c.coveredBy.address), cover: c.coveredBy });
     setBusy(true);
     try {
-      if (c) {
+      if (c && there) { // relance après un échange partiel : l'adresse est déjà dans la liste d'arrivée
+        await api.removeSender(OTHER[kind], c.same.id);
+        setOther((p) => p.filter((x) => x.id !== c.same.id));
+      } else if (c) {
         const e = await api.swapSender(kind, address, c.same.id);
         setOther((p) => p.filter((x) => x.id !== c.same.id));
         setOwn((p) => [...p, e]);
-        onToast(L.movedFrom(OTHER[kind]));
+        const undo = async () => {
+          try {
+            const back = await api.swapSender(OTHER[kind], address, e.id);
+            setOwn((p) => p.filter((x) => x.id !== e.id));
+            setOther((p) => [...p, back]);
+          } catch (x) {
+            if (x instanceof PartialSwapError) setOther((p) => [...p, x.entry]);
+            throw x;
+          }
+        };
+        onToast(L.movedFrom(OTHER[kind]), { label: t.toast.undo, run: () => void undo().catch(() => onToast(t.toast.undoFailed)) });
       } else {
         const e = await api.addSender(kind, address);
         setOwn((p) => [...p, e]);
       }
       setInput('');
       setErr(null);
-    } catch {
+    } catch (x) {
+      if (x instanceof PartialSwapError) setOwn((p) => [...p, x.entry]); // dans les deux listes : la liste sûre l'emporte
       setErr({ msg: L.saveFailed });
     } finally {
       setBusy(false);
@@ -421,7 +437,7 @@ function Rules({ api, rules, setRules, mine, mailboxes, labels, ensureArchive, e
 }
 
 export function FiltersPanel(p: {
-  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string) => void; mine: string[];
+  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string, action?: ToastAction) => void; mine: string[];
   onVacationChange: (v: Vacation) => void; onForwardChange: (f: GlobalForward | null) => void; editRule: RuleForm | null; onEditRuleDone: () => void; ensureArchive: () => Promise<string>;
 }) {
   const [sieve] = useLoad(() => p.api.foreignSieve(), p.api);

@@ -40,6 +40,11 @@ const FREE = new Set([
   'live.com', 'live.fr', 'msn.com', 'yahoo.com', 'yahoo.fr', 'icloud.com',
   'me.com', 'orange.fr', 'wanadoo.fr', 'free.fr', 'sfr.fr', 'laposte.net',
   'gmx.fr', 'gmx.com', 'proton.me', 'protonmail.com',
+  'outlook.de', 'outlook.es', 'outlook.it', 'outlook.be', 'hotmail.co.uk', 'hotmail.de', 'hotmail.it', 'hotmail.es', 'hotmail.be',
+  'live.co.uk', 'live.be', 'live.ca', 'yahoo.co.uk', 'yahoo.de', 'yahoo.es', 'yahoo.it', 'ymail.com', 'rocketmail.com',
+  'aol.com', 'aol.fr', 'gmx.de', 'gmx.net', 'web.de', 'mail.com', 'yandex.com', 'yandex.ru', 'mail.ru', 'zoho.com',
+  'tutanota.com', 'tuta.io', 'pm.me', 'mac.com', 'neuf.fr', 'bbox.fr', 'numericable.fr', 'aliceadsl.fr', 'club-internet.fr',
+  'skynet.be', 'bluewin.ch',
 ]);
 export const isFreeMail = (domain: string): boolean => FREE.has(domain.trim().toLowerCase());
 
@@ -191,6 +196,11 @@ export const nextPosition = (rules: MailRule[]): number =>
 export class ForwardMaxError extends Error {}
 // La règle relue diffère de celle ouverte dans l'éditeur : rien n'est écrit.
 export class ChangedElsewhereError extends Error {}
+// Échange d'expéditeur interrompu : l'entrée est créée mais n'a pu être retirée de l'autre liste, ni annulée.
+// L'adresse est alors dans les deux listes (la liste sûre l'emporte), jamais dans aucune.
+export class PartialSwapError extends Error {
+  constructor(public entry: SenderEntry) { super('échange partiel'); }
+}
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 // Égalité de ce que l'éditeur sait écrire : ni l'ordre des clés ni les valeurs par défaut du serveur ne comptent.
@@ -219,7 +229,7 @@ export function globalForward(rules: MailRule[]): GlobalForward | null {
     const fw = redirectOf(a.redirect);
     if (!fw || !empty(c.matchAll) || !empty(c.matchAny) || !isGuard(c.matchNone)) continue;
     if (Object.keys(a).some((k) => k !== 'redirect' && !empty(a[k]))) continue;
-    if (!best || rule.position < best.rule.position) best = { rule, ...fw };
+    if (!best || (rule.isEnabled && !best.rule.isEnabled) || (rule.isEnabled === best.rule.isEnabled && rule.position < best.rule.position)) best = { rule, ...fw };
   }
   return best;
 }
@@ -279,7 +289,7 @@ export interface FiltersApi {
 
 const OBJECT: Record<SenderKind, string> = { blocked: 'x:BlockedSender', safe: 'x:SafeSender' };
 
-export function createFiltersApi(client: Pick<Client, 'request' | 'download'>): FiltersApi {
+export function createFiltersApi(client: Pick<Client, 'request' | 'download' | 'session' | 'loadSession'>): FiltersApi {
   const call = (calls: Invocation[], caps: string[]) => client.request(calls, { caps });
   const stalwart = (calls: Invocation[]) => call(calls, [STALWART]);
 
@@ -309,14 +319,21 @@ export function createFiltersApi(client: Pick<Client, 'request' | 'download'>): 
     async destroyRule(id) {
       setResult(await stalwart([['x:MailRule/set', { destroy: [id] }, 'd']]), 'd');
     },
+    // Crée d'abord, retire ensuite : jamais l'adresse dans aucune liste.
     async swapSender(to, address, removeId) {
       const from = to === 'blocked' ? 'safe' : 'blocked';
-      const r = await stalwart([
-        [`${OBJECT[from]}/set`, { destroy: [removeId] }, 'd'],
-        [`${OBJECT[to]}/set`, { create: { n: { address } } }, 'c'],
-      ]);
-      setResult(r, 'd');
-      return { id: setResult(r, 'c').created!.n.id, address };
+      const created = setResult(await stalwart([[`${OBJECT[to]}/set`, { create: { n: { address } } }, 'c']]), 'c').created!.n.id;
+      try {
+        setResult(await stalwart([[`${OBJECT[from]}/set`, { destroy: [removeId] }, 'd']]), 'd');
+      } catch (e) {
+        try {
+          setResult(await stalwart([[`${OBJECT[to]}/set`, { destroy: [created] }, 'd']]), 'd');
+        } catch {
+          throw new PartialSwapError({ id: created, address });
+        }
+        throw e;
+      }
+      return { id: created, address };
     },
     async vacation() {
       const r = await call([['VacationResponse/get', { ids: ['singleton'] }, 'g']], [VACATION]);
@@ -330,11 +347,12 @@ export function createFiltersApi(client: Pick<Client, 'request' | 'download'>): 
       setResult(await call([['VacationResponse/set', { update: { singleton: patch } }, 'u']], [VACATION]), 'u');
     },
     async foreignSieve() {
+      if (!(client.session() ?? (await client.loadSession())).sieve) return false; // compte sans Sieve : rien à signaler
       let scripts: { name: string; isActive: boolean; blobId?: string }[];
       try {
         scripts = await list('SieveScript/get', [SIEVE]);
-      } catch {
-        return false; // Sieve indisponible : rien à signaler
+      } catch (e) {
+        return !(e instanceof JmapError && e.type === 'forbidden'); // lecture impossible : on suppose un conflit, sauf droit refusé
       }
       const other = scripts.find((s) => s.isActive && s.name !== 'managed');
       if (!other) return false;

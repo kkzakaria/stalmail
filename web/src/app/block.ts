@@ -42,12 +42,19 @@ export async function applySender(kind: SenderKind, entry: string, threadId: str
   if (c && 'coveredBy' in c) return { kind: 'covered', domain: c.coveredBy.address };
   const removed = c?.same;
   let added: { id: string } | null = null;
-  if (removed) added = await api.swapSender(kind, entry, removed.id);
-  else if (!(await api.senders(kind)).some((e) => e.address.toLowerCase() === entry)) added = await api.addSender(kind, entry); // déjà listée : rien à écrire
+  if (removed) {
+    // Relance après un échange partiel : déjà dans la liste d'arrivée, on ne fait que la retirer de l'autre.
+    const there = (await api.senders(kind)).find((e) => e.address.toLowerCase() === entry);
+    if (there) {
+      await api.removeSender(other, removed.id);
+      added = there;
+    } else added = await api.swapSender(kind, entry, removed.id);
+  } else if (!(await api.senders(kind)).some((e) => e.address.toLowerCase() === entry)) added = await api.addSender(kind, entry); // déjà listée : rien à écrire
+  // Annuler un échange : recréer dans la liste de départ avant de retirer de l'arrivée.
   const revert = async () => {
     if (!added) return;
-    await api.removeSender(kind, added.id);
-    if (removed) await api.addSender(other, removed.address);
+    if (removed) await api.swapSender(other, removed.address, added.id);
+    else await api.removeSender(kind, added.id);
   };
   let moved: Undo | null;
   try {

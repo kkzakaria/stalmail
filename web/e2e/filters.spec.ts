@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { emailsBySubject, env, expectInbox, jmap, roleId, row, sendMail, sendSpam, signIn, uploadBlob } from './helpers';
+import { emailsBySubject, env, expectInbox, jmap, roleId, row, sendFromDomain, sendMail, sendSpam, signIn, uploadBlob } from './helpers';
 
 // Les scénarios suivants (règles, rappel de la liste) dépendent d'un état propre : nettoyage avant et après.
 async function clean() {
@@ -12,6 +12,10 @@ async function clean() {
     if (s.isActive) await jmap([['SieveScript/set', { onSuccessDeactivateScript: true }, 'd']]);
     await jmap([['SieveScript/set', { destroy: [s.id] }, 'x']]);
   }
+  // L'activation d'un script personnel désactive « managed » : on le réactive.
+  const all = (await jmap([['SieveScript/get', { ids: null }, 'g']]))[0][1].list;
+  const managed = all.find((s: { name: string }) => s.name === 'managed');
+  if (managed && !all.some((s: { isActive: boolean }) => s.isActive)) await jmap([['SieveScript/set', { update: { [managed.id]: { isActive: true } } }, 'a']]);
   await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: false, fromDate: null, toDate: null, subject: null, textBody: null, htmlBody: null } } }, 'v']]);
 }
 
@@ -244,6 +248,82 @@ test('toujours accepter : de Indésirables vers la boîte de réception, bob dev
   expect(await list('x:BlockedSender')).toEqual([]);
   const inbox = await roleId('inbox');
   await expect.poll(async () => (await emailsBySubject(subject)).some((m) => m.mailboxIds[inbox!]), { timeout: 20_000 }).toBe(true);
+});
+
+test('réglages : échange bloqué ↔ sûr annulable', async ({ page }) => {
+  const addr = 'echange@exemple.com';
+  await jmap([['x:SafeSender/set', { create: { s: { address: addr } } }, 'c']]);
+  await openFilters(page);
+  const blocked = card(page, 'Expéditeurs bloqués'), safe = card(page, 'Expéditeurs sûrs');
+  await expect(safe.getByText(addr, { exact: true })).toBeVisible();
+  await blocked.getByLabel('Adresse ou @domaine').fill(addr);
+  await blocked.getByRole('button', { name: 'Bloquer', exact: true }).click();
+  const toast = page.locator('.toast');
+  await expect(toast.getByText('Retiré des expéditeurs sûrs')).toBeVisible();
+  await expect.poll(() => list('x:BlockedSender')).toEqual([addr]);
+  await expect.poll(() => list('x:SafeSender')).toEqual([]);
+  await toast.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect.poll(() => list('x:SafeSender')).toEqual([addr]);
+  await expect.poll(() => list('x:BlockedSender')).toEqual([]);
+  await expect(safe.getByText(addr, { exact: true })).toBeVisible();
+  await expect(blocked.getByText(addr, { exact: true })).toHaveCount(0);
+});
+
+test('bloquer tout le domaine : @domaine bloqué, conversation dans Indésirables', async ({ page }) => {
+  const subject = `domaine-e2e-${Date.now()}`;
+  sendFromDomain(env('E2E_ALICE_EMAIL'), subject, 'info@external.test');
+  // Un envoi anonyme est classé en Indésirables par le serveur : on le remet en boîte de réception comme un message légitime.
+  const [inbox, junk] = [(await roleId('inbox'))!, (await roleId('junk'))!];
+  await expect.poll(async () => (await emailsBySubject(subject)).length, { timeout: 30_000 }).toBe(1);
+  const m = (await emailsBySubject(subject))[0];
+  await jmap([['Email/set', { update: { [m.id]: { mailboxIds: { [inbox]: true }, keywords: {} } } }, 'u']]);
+  await openMessage(page, subject);
+  await more(page);
+  await page.getByRole('button', { name: 'Bloquer l’expéditeur', exact: true }).click();
+  const d = page.getByRole('dialog', { name: 'Bloquer l’expéditeur' });
+  await d.getByRole('radio', { name: /tout le domaine/i }).check();
+  await d.getByRole('button', { name: 'Bloquer', exact: true }).click();
+  await expect(page.locator('.toast').getByText('Expéditeur bloqué')).toBeVisible();
+  expect(await list('x:BlockedSender')).toEqual(['@external.test']);
+  await expect.poll(async () => (await emailsBySubject(subject)).some((x) => x.mailboxIds[junk]), { timeout: 20_000 }).toBe(true);
+});
+
+test('menu de ligne : Bloquer et Filtrer présents pour un tiers, absents pour ses propres messages', async ({ page }) => {
+  const ts = Date.now(), theirs = `menu-tiers-e2e-${ts}`, mine = `menu-moi-e2e-${ts}`;
+  sendMail(env('E2E_ALICE_EMAIL'), theirs, {}, bob());
+  sendMail(env('E2E_ALICE_EMAIL'), mine);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await row(page, theirs).click({ button: 'right' });
+  await expect(page.getByRole('button', { name: 'Bloquer l’expéditeur', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Filtrer les messages similaires', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await row(page, mine).click({ button: 'right' });
+  await expect(page.getByRole('button', { name: 'Bloquer l’expéditeur', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Filtrer les messages similaires', exact: true })).toHaveCount(0);
+});
+
+test('confirmations Bloquer et Toujours accepter : avertissement Sieve', async ({ page }) => {
+  const blobId = await uploadBlob('application/sieve', 'keep;\n');
+  const r = await jmap([['SieveScript/set', { create: { s: { name: 'perso', blobId } }, onSuccessActivateScript: '#s' }, 'c']]);
+  expect(r[0][1].created?.s).toBeTruthy();
+  const subject = `sieve-e2e-${Date.now()}`;
+  sendMail(env('E2E_ALICE_EMAIL'), subject, {}, bob());
+  await openMessage(page, subject);
+  await more(page);
+  await page.getByRole('button', { name: 'Bloquer l’expéditeur', exact: true }).click();
+  const d = page.getByRole('dialog', { name: 'Bloquer l’expéditeur' });
+  await expect(d.getByText(/script Sieve personnel/i)).toBeVisible();
+  await d.getByRole('button', { name: 'Annuler', exact: true }).click();
+  const spam = `sieve-spam-e2e-${Date.now()}`;
+  sendSpam(env('E2E_ALICE_EMAIL'), spam);
+  const junk = (await roleId('junk'))!;
+  await expect.poll(async () => (await emailsBySubject(spam)).some((m) => m.mailboxIds[junk]), { timeout: 30_000 }).toBe(true);
+  await page.getByRole('navigation').getByText('Indésirables').first().click();
+  await row(page, spam).click();
+  await more(page);
+  await page.getByRole('button', { name: 'Toujours accepter cet expéditeur', exact: true }).click();
+  await expect(page.getByRole('alertdialog', { name: 'Toujours accepter cet expéditeur' }).getByText(/script Sieve personnel/i)).toBeVisible();
 });
 
 test('filtrer les messages similaires : éditeur prérempli avec l’expéditeur', async ({ page }) => {

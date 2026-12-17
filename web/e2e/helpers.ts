@@ -80,6 +80,18 @@ export function sendSpam(to: string, subject: string) {
   ].join('\n'), to, subject], { stdio: 'pipe' });
 }
 
+// Message ordinaire d'un domaine tiers, reçu par SMTP anonyme sur le port 25 (modèle de sendSpam, sans GTUBE).
+export function sendFromDomain(to: string, subject: string, from: string) {
+  execFileSync('python3', ['-c', [
+    'import email.utils, smtplib, sys',
+    'from email.message import EmailMessage',
+    'm = EmailMessage(); m["From"] = sys.argv[3]; m["To"] = sys.argv[1]; m["Subject"] = sys.argv[2]',
+    'm["Date"] = email.utils.formatdate(localtime=True); m["Message-ID"] = email.utils.make_msgid(domain="external.test")',
+    'm.set_content("e2e")',
+    's = smtplib.SMTP("127.0.0.1", 25, timeout=10); s.send_message(m); s.quit()',
+  ].join('\n'), to, subject, from], { stdio: 'pipe' });
+}
+
 // Vérifications côté serveur : JMAP en Basic (alice par défaut, ou `as`) sur l'API locale publiée par install.sh.
 type Call = [string, Record<string, unknown>, string];
 export async function jmap(calls: Call[], as?: { email: string; password: string }): Promise<[string, Record<string, any>, string][]> {
