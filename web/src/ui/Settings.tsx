@@ -5,6 +5,7 @@ import { canNotify, unlockAudio } from '../app/notify';
 import { useReminders } from '../app/reminders';
 import { ACCENTS, DENSITIES, FONTS, LIST_WIDTH, setPrefs, usePrefs, type Font } from '../app/prefs';
 import type { Theme } from '../app/theme';
+import type { ToastAction } from '../app/useToast';
 import { sendDelay, setSendDelay } from '../app/useSend';
 import { htmlToText, parseRecipients } from '../jmap/compose';
 import type { FiltersApi, GlobalForward, RuleForm, Vacation } from '../jmap/filters';
@@ -576,7 +577,7 @@ export interface SettingsProps {
   editRule: RuleForm | null;
   onEditRuleDone: () => void;
   ensureArchive: () => Promise<string>;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, action?: ToastAction) => void;
   theme: Theme;
   onTheme: (v: Theme) => void;
   onSection: (s: Section) => void;

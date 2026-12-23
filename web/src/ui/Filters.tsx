@@ -2,16 +2,16 @@
 // Chaque carte charge ses données seule : une erreur de chargement ne remplace que sa carte.
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  canAddForward, checkVacation, conflict, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, ruleToForm, summarize,
+  canAddForward, ChangedElsewhereError, checkVacation, conflict, ForwardMaxError, forwardError, forwardCount, formToRule, globalForward, globalForwardRule, nextPosition, normalizeEntry, parseForwardTarget, PartialSwapError, ruleToForm, sameForm, summarize,
   type FiltersApi, type GlobalForward, type MailRule, type RuleForm, type SenderEntry, type SenderKind, type Vacation,
 } from '../jmap/filters';
-import { JmapError } from '../jmap/client';
+import type { ToastAction } from '../app/useToast';
 import { rolesOf, type Mailbox } from '../jmap/mail';
 import { t } from '../strings';
 import type { Label } from './bits';
 import { Icon } from './icons';
 import { ConfirmModal } from './Modal';
-import { forwardError, RuleEditor } from './RuleEditor';
+import { RuleEditor } from './RuleEditor';
 import { Card, Row, Switch } from './Settings';
 
 interface Loaded<T> { data: T | null; failed: boolean }
@@ -60,6 +60,7 @@ function toDay(iso: string | null): string {
 
 function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; initial: Vacation; onToast: (m: string) => void; onChange: (v: Vacation) => void }) {
   const [on, setOn] = useState(initial.isEnabled);
+  const [saved, setSaved] = useState(initial.isEnabled);
   const [from, setFrom] = useState(toDay(initial.fromDate));
   const [to, setTo] = useState(toDay(initial.toDate));
   const [subject, setSubject] = useState(initial.subject ?? '');
@@ -75,6 +76,7 @@ function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; in
     try {
       await api.setVacation(v);
       setHtml(false);
+      setSaved(on);
       onChange(v);
       onToast(t.filters.saved);
     } catch {
@@ -88,6 +90,7 @@ function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; in
       <Row title={t.filters.vacationEnable} desc={t.filters.vacationEnableDesc}>
         <Switch on={on} label={t.filters.vacationEnable} onChange={setOn} />
       </Row>
+      {on !== saved && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{t.filters.unsaved}</div>}
       <Row title={t.filters.datesDesc}>
         <label>{t.filters.from} <input type="date" className="set-input" style={{ minWidth: 0 }} value={from} onChange={(e) => setFrom(e.target.value)} /></label>{' '}
         <label>{t.filters.to} <input type="date" className="set-input" style={{ minWidth: 0 }} value={to} onChange={(e) => setTo(e.target.value)} /></label>
@@ -115,12 +118,13 @@ function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChan
   const L = t.filters.forward;
   const g = globalForward(rules);
   const [on, setOn] = useState(!!g?.rule.isEnabled);
+  const [saved, setSaved] = useState(on); // état enregistré de l'interrupteur
   const [to, setTo] = useState(g?.to ?? '');
   const [keep, setKeep] = useState(g?.keepCopy ?? true);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null); // adresse à confirmer
-  const done = (next: MailRule[]) => { setRules(next); onChange(globalForward(next)); onToast(L.saved); };
+  const done = (next: MailRule[]) => { setRules(next); setSaved(!!globalForward(next)?.rule.isEnabled); onChange(globalForward(next)); onToast(L.saved); };
   const save = async () => {
     if (busy) return;
     setErr(null);
@@ -179,12 +183,14 @@ function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChan
       <Row title={L.enable} desc={L.enableDesc}>
         <Switch on={on} label={L.enable} onChange={setOn} />
       </Row>
+      {on !== saved && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{t.filters.unsaved}</div>}
       <Row stacked title={L.to}>
         <input className="set-input" type="email" aria-label={L.to} value={to} onChange={(e) => { setTo(e.target.value); setErr(null); }} />
       </Row>
       <Row title={L.keep}>
         <Switch on={keep} label={L.keep} onChange={setKeep} />
       </Row>
+      {!keep && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{L.lossNote}</div>}
       <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{L.spamNote} {L.refusedNote}</div>
       {err && <Problem>{err}</Problem>}
       <div className="set-block-add" style={{ justifyContent: 'flex-end' }}>
@@ -207,7 +213,7 @@ const OTHER: Record<SenderKind, SenderKind> = { blocked: 'safe', safe: 'blocked'
 
 function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
   api: FiltersApi; kind: SenderKind; own: Loaded<SenderEntry[]>; setOwn: Setter<SenderEntry[]>;
-  other: Loaded<SenderEntry[]>; setOther: Setter<SenderEntry[]>; onToast: (m: string) => void;
+  other: Loaded<SenderEntry[]>; setOther: Setter<SenderEntry[]>; onToast: (m: string, action?: ToastAction) => void;
 }) {
   const [input, setInput] = useState('');
   const [err, setErr] = useState<{ msg: string; cover?: SenderEntry } | null>(null);
@@ -217,23 +223,38 @@ function SenderCard({ api, kind, own, setOwn, other, setOther, onToast }: {
     if (busy) return;
     const address = normalizeEntry(input);
     if (!address) return setErr({ msg: L.invalidEntry });
-    if (list.some((e) => e.address === address)) return setErr({ msg: L.duplicate });
     const c = conflict(kind, address, otherList);
+    const there = list.some((e) => e.address === address);
+    if (there && !(c && 'same' in c)) return setErr({ msg: L.duplicate });
     if (c && 'coveredBy' in c) return setErr({ msg: L.covered(c.coveredBy.address), cover: c.coveredBy });
     setBusy(true);
     try {
-      if (c) {
+      if (c && there) { // relance après un échange partiel : l'adresse est déjà dans la liste d'arrivée
+        await api.removeSender(OTHER[kind], c.same.id);
+        setOther((p) => p.filter((x) => x.id !== c.same.id));
+      } else if (c) {
         const e = await api.swapSender(kind, address, c.same.id);
         setOther((p) => p.filter((x) => x.id !== c.same.id));
         setOwn((p) => [...p, e]);
-        onToast(L.movedFrom(OTHER[kind]));
+        const undo = async () => {
+          try {
+            const back = await api.swapSender(OTHER[kind], address, e.id);
+            setOwn((p) => p.filter((x) => x.id !== e.id));
+            setOther((p) => [...p, back]);
+          } catch (x) {
+            if (x instanceof PartialSwapError) setOther((p) => [...p, x.entry]);
+            throw x;
+          }
+        };
+        onToast(L.movedFrom(OTHER[kind]), { label: t.toast.undo, run: () => void undo().catch(() => onToast(t.toast.undoFailed)) });
       } else {
         const e = await api.addSender(kind, address);
         setOwn((p) => [...p, e]);
       }
       setInput('');
       setErr(null);
-    } catch {
+    } catch (x) {
+      if (x instanceof PartialSwapError) setOwn((p) => [...p, x.entry]); // dans les deux listes : la liste sûre l'emporte
       setErr({ msg: L.saveFailed });
     } finally {
       setBusy(false);
@@ -304,20 +325,25 @@ function Rules({ api, rules, setRules, mine, mailboxes, labels, ensureArchive, e
   api: FiltersApi; rules: Loaded<MailRule[]>; setRules: Setter<MailRule[]>; mine: string[]; mailboxes: Mailbox[]; labels: Label[]; ensureArchive: () => Promise<string>; editRule: RuleForm | null; onEditRuleDone: () => void;
 }) {
   // id null : création (éventuellement préremplie par editRule)
-  const [editing, setEditing] = useState<{ id: string | null; form: RuleForm } | null>(editRule ? { id: null, form: editRule } : null);
+  const [editing, setEditing] = useState<{ id: string | null; form: RuleForm; enabled?: boolean } | null>(editRule ? { id: null, form: editRule } : null);
   // Consommée : l'état de l'application est vidé pour que l'éditeur ne se rouvre pas à la visite suivante.
   useEffect(() => { if (editRule) { setEditing({ id: null, form: editRule }); onEditRuleDone(); } }, [editRule]); // eslint-disable-line react-hooks/exhaustive-deps
   const closeEditor = () => { setEditing(null); onEditRuleDone(); };
   const save = async (f: RuleForm) => {
     const rule = formToRule(f);
     let base = rules.data!;
-    // un transfert ajouté à une règle active (nouvelle règle, ou règle qui n'en avait pas) : plafond sur une liste relue
-    const wasActive = editing!.id ? base.find((x) => x.id === editing!.id)?.isEnabled : true;
-    if (f.forward && !editing!.form.forward && wasActive) {
+    // une règle existante est relue (modification concurrente) ; un transfert ajouté est aussi contrôlé contre le plafond, sur une liste relue
+    if (editing!.id || (f.forward && !editing!.form.forward)) {
       base = await api.rules();
       setRules(base);
-      if (!canAddForward(base.filter((x) => x.id !== editing!.id), 1)) throw new JmapError('forwardMax', t.filters.forward.max);
     }
+    let wasActive = true;
+    if (editing!.id) {
+      const cur = base.find((x) => x.id === editing!.id);
+      if (!cur || cur.isEnabled !== editing!.enabled || !sameForm(ruleToForm(cur), editing!.form)) throw new ChangedElsewhereError();
+      wasActive = cur.isEnabled;
+    }
+    if (f.forward && !editing!.form.forward && wasActive && !canAddForward(base.filter((x) => x.id !== editing!.id), 1)) throw new ForwardMaxError();
     if (editing!.id) {
       await api.updateRule(editing!.id, rule);
       setRules((p) => p.map((x) => (x.id === editing!.id ? { ...x, ...rule } : x)));
@@ -379,7 +405,7 @@ function Rules({ api, rules, setRules, mine, mailboxes, labels, ensureArchive, e
                       <div className="set-row-desc">{form ? summarize(form, boxName) : t.filters.foreignDesc}</div>
                     </div>
                     {form && (
-                      <button type="button" className="btn-soft" aria-label={t.filters.ruleEdit(r.name)} title={t.filters.ruleEdit(r.name)} onClick={() => setEditing({ id: r.id, form })}>{t.filters.edit}</button>
+                      <button type="button" className="btn-soft" aria-label={t.filters.ruleEdit(r.name)} title={t.filters.ruleEdit(r.name)} onClick={() => setEditing({ id: r.id, form, enabled: r.isEnabled })}>{t.filters.edit}</button>
                     )}
                     <Switch on={r.isEnabled} label={t.filters.ruleToggle(r.name)} onChange={(v) => void toggle(r, v)} />
                     <button type="button" className="icon-btn sm" aria-label={t.filters.ruleDelete(r.name)} title={t.filters.ruleDelete(r.name)} onClick={() => setDel(r)}>
@@ -411,7 +437,7 @@ function Rules({ api, rules, setRules, mine, mailboxes, labels, ensureArchive, e
 }
 
 export function FiltersPanel(p: {
-  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string) => void; mine: string[];
+  api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string, action?: ToastAction) => void; mine: string[];
   onVacationChange: (v: Vacation) => void; onForwardChange: (f: GlobalForward | null) => void; editRule: RuleForm | null; onEditRuleDone: () => void; ensureArchive: () => Promise<string>;
 }) {
   const [sieve] = useLoad(() => p.api.foreignSieve(), p.api);
@@ -431,7 +457,7 @@ export function FiltersPanel(p: {
         {(v) => <VacationForm api={p.api} initial={v} onToast={p.onToast} onChange={p.onVacationChange} />}
       </Section>
       <Section title={t.filters.forward.title} state={rules}>
-        {(list) => <ForwardForm api={p.api} rules={list} setRules={setRules} mine={p.mine} foreignSieve={!!sieve.data} onToast={p.onToast} onChange={p.onForwardChange} />}
+        {(list) => <ForwardForm key={globalForward(list)?.rule.id ?? 'new'} api={p.api} rules={list} setRules={setRules} mine={p.mine} foreignSieve={!!sieve.data} onToast={p.onToast} onChange={p.onForwardChange} />}
       </Section>
       <Rules api={p.api} rules={rules} setRules={setRules} mine={p.mine} mailboxes={p.mailboxes} labels={p.labels} ensureArchive={p.ensureArchive} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} />
       <SenderCard api={p.api} kind="blocked" own={blocked} setOwn={setBlocked} other={safe} setOther={setSafe} onToast={p.onToast} />

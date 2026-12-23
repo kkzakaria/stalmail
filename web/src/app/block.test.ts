@@ -71,7 +71,15 @@ describe('applySender', () => {
     const r = await applySender('blocked', 'a@x.fr', 't1', [], f.api, f.act);
     if (r.kind === 'done') await r.undo();
     expect(f.log.slice(0, 2)).toEqual(['swap blocked a@x.fr s1', 'act spam t1 a@x.fr ']);
-    expect(f.log.slice(2).sort()).toEqual(['add safe a@x.fr', 'remove blocked new', 'undo move']); // annulations indépendantes : ordre libre
+    expect(f.log.slice(2).sort()).toEqual(['swap safe a@x.fr new', 'undo move']); // annulations indépendantes : ordre libre
+  });
+  it('relance après un échange partiel : adresse déjà dans la liste d’arrivée et encore dans l’autre → aucune création, un seul retrait', async () => {
+    const f = fake([{ id: 's1', address: 'a@x.fr' }], [{ id: 'b1', address: 'a@x.fr' }]);
+    const r = await applySender('blocked', 'a@x.fr', 't1', [], f.api, f.act);
+    expect(r.kind).toBe('done');
+    expect(f.log).toEqual(['remove safe s1', 'act spam t1 a@x.fr ']);
+    if (r.kind === 'done') await r.undo();
+    expect(f.log.slice(2).sort()).toEqual(['swap safe a@x.fr b1', 'undo move']);
   });
   it('couverte par un domaine de l’autre liste : refus sans rien écrire', async () => {
     const f = fake([{ id: 's1', address: '@x.fr' }]);

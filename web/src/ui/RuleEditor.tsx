@@ -1,8 +1,7 @@
 // Éditeur de règle (spec §5.3) : « Si <champ> <opérateur> <valeurs> alors <actions> », une seule condition.
 import { useRef, useState } from 'react';
 import { useFocusTrap } from '../app/useFocusTrap';
-import { JmapError } from '../jmap/client';
-import { parseForwardTarget, parseValues, summarize, type Field, type Op, type RuleForm } from '../jmap/filters';
+import { forwardError, parseForwardTarget, parseValues, summarize, type Field, type Op, type RuleForm } from '../jmap/filters';
 import type { Mailbox, Roles } from '../jmap/mail';
 import { t } from '../strings';
 import type { Label } from './bits';
@@ -11,9 +10,6 @@ const L = t.filters;
 export const ARCHIVE_PENDING = '__archive'; // « Archivés » pas encore créée : l'id vient d'ensureArchive à l'enregistrement
 const OPS: Record<Field, Op[]> = { from: ['is', 'contains', 'domain'], to: ['is', 'contains', 'domain'], subject: ['contains', 'is'] };
 const opName = (f: Field, o: Op) => (f === 'subject' && o === 'is' ? L.summary.op.exactly : L.summary.op[o]);
-
-// Erreur d'une action de transfert : droit retiré, description du serveur (plafond, adresse refusée…), sinon phrase générique.
-export const forwardError = (e: unknown) => (e instanceof JmapError ? (e.type === 'forbidden' ? t.filters.forward.forbidden : e.message) : t.filters.saveFailed);
 
 export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onSave, ensureArchive, onClose }: {
   initial: RuleForm; mailboxes: Mailbox[]; labels: Label[]; roles: Roles; mine: string[]; title: string;
@@ -33,6 +29,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onS
   const [keep, setKeep] = useState(initial.forward?.keepCopy ?? true);
   const [name, setName] = useState(initial.name);
   const [touched, setTouched] = useState(!!initial.name);
+  const ghosts = initial.labels.filter((id) => !labels.some((l) => l.id === id)); // étiquette supprimée mais encore citée par la règle
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -97,12 +94,17 @@ export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onS
               <option value="">{L.editor.moveNone}</option>
               {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
             </select>
-            {!!labels.length && (
+            {(!!labels.length || !!ghosts.length) && (
               <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
                 <legend>{L.editor.addLabels}</legend>
                 {labels.map((l) => (
                   <label key={l.id} style={{ display: 'block' }}>
                     <input type="checkbox" disabled={noCopy} checked={lbls.includes(l.id)} onChange={(e) => setLbls(e.target.checked ? [...lbls, l.id] : lbls.filter((x) => x !== l.id))} /> {l.name}
+                  </label>
+                ))}
+                {ghosts.map((id) => (
+                  <label key={id} style={{ display: 'block' }}>
+                    <input type="checkbox" disabled={noCopy} checked={lbls.includes(id)} onChange={(e) => setLbls(e.target.checked ? [...lbls, id] : lbls.filter((x) => x !== id))} /> {L.editor.deletedLabel}
                   </label>
                 ))}
               </fieldset>

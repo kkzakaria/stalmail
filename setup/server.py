@@ -340,11 +340,11 @@ class App:
             os.unlink(self.ready)
         except FileNotFoundError:
             pass
+        t0 = self.clock()  # avant de publier `switching` : l'horloge ne peut pas avoir avancé avant
         with self.state_lock:
             self.switch_seen.clear()
             self.state.switching = True
             self._save()
-        t0 = self.clock()
         while not self.switch_seen.wait(0.05) and self.clock() - t0 < SWITCH_WAIT and not self.closing:
             pass
         err = self._preflight()
