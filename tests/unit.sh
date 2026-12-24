@@ -658,8 +658,11 @@ pages_mock='
       *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"updated\":${UPDATED-{\"singleton\":null\}}},\"s\"]]}" ;;
     esac; }'
 # shellcheck disable=SC2016
-t "calendar_pages_ensure : champs absents → les deux posés à false, rc 2" bash -c "$pages_mock"'
-  calendar_pages_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+t "calendar_pages_ensure : aucun des deux champs (Stalwart < 1.3) → rc 0, aucune écriture" bash -c "$pages_mock"'
+  calendar_pages_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
+# shellcheck disable=SC2016
+t "calendar_pages_ensure : seul pollEnable présent → les deux posés à false, rc 2" bash -c "$pages_mock"'
+  CUR="{\"pollEnable\":true}" calendar_pages_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
   jq -e ".[0][0] == \"x:CalendarScheduling/set\" and .[0][1].update == {singleton: {bookingEnable: false, pollEnable: false}}" "$req" >/dev/null'
 # shellcheck disable=SC2016
 t "calendar_pages_ensure : bookingEnable déjà false → seul pollEnable écrit" bash -c "$pages_mock"'
@@ -670,7 +673,7 @@ t "calendar_pages_ensure : déjà réglé → aucune écriture, rc 0" bash -c "$
   CUR="{\"bookingEnable\":false,\"pollEnable\":false}" calendar_pages_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
 # shellcheck disable=SC2016
 t "calendar_pages_ensure : écriture refusée → rc 1" bash -c "$pages_mock"'
-  UPDATED={} calendar_pages_ensure 2>/dev/null; [[ $? == 1 ]]'
+  CUR="{\"pollEnable\":true}" UPDATED={} calendar_pages_ensure 2>/dev/null; [[ $? == 1 ]]'
 # shellcheck disable=SC2016
 t "calendar_pages_ensure : lecture impossible → rc 1, aucune écriture" bash -c "$pages_mock"'
   GET_FAIL=1 calendar_pages_ensure 2>/dev/null; [[ $? == 1 && ! -s $req ]]'

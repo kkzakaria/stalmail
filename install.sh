@@ -556,14 +556,15 @@ account_locale_ensure() {
 }
 
 # Pages publiques de prise de rendez-vous et de sondage de Stalwart 1.3 : inutilisées par le webmail, donc désactivées
-# (champ absent = vrai, défaut du serveur). Les pages RSVP des invitations restent servies par Stalwart sur ADMIN_PORT.
+# (champ absent = vrai, défaut du serveur ; ni l'un ni l'autre = Stalwart antérieur à 1.3, sans ces pages : rien à faire). Les pages RSVP des invitations restent servies par Stalwart sur ADMIN_PORT.
 # Pris en compte au rechargement des réglages. Renvoie 0 : déjà réglé ; 2 : modifié ; 1 : échec.
 calendar_pages_ensure() {
   local upd
   upd=$(jq -cn '[["x:CalendarScheduling/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
     | jq -ec '.methodResponses[0][1].list[0]
-      | {bookingEnable: (.bookingEnable != false), pollEnable: (.pollEnable != false)}
-      | with_entries(select(.value) | .value = false)') || return 1
+      | if has("bookingEnable") or has("pollEnable")
+        then {bookingEnable: (.bookingEnable != false), pollEnable: (.pollEnable != false)} | with_entries(select(.value) | .value = false)
+        else {} end') || return 1
   [[ $upd != '{}' ]] || return 0
   jq -cn --argjson u "$upd" '[["x:CalendarScheduling/set", {update: {singleton: $u}}, "s"]]' | stalwart_api \
     | jq -e '.methodResponses[0][1].updated | has("singleton")' >/dev/null || return 1
