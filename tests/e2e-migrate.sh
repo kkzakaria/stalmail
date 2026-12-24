@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test de bout en bout de la migration vers Stalwart 1.0 puis 1.2 : départ de la vraie stalmail 0.4.2 (Stalwart 0.16.27),
+# Test de bout en bout de la migration vers Stalwart 1.0 puis 1.3 : départ de la vraie stalmail 0.4.2 (Stalwart 0.16.27),
 # mise à jour lancée par l'orchestrateur de la 0.4.2 vers des étiquettes du contenu de la vraie v1.1.2 (Stalwart 1.0.3),
 # puis montée de la 1.1.2 vers des étiquettes du contenu de HEAD (Stalwart 1.3.2), retour arrière compris ; dans une copie du dépôt.
 # shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes

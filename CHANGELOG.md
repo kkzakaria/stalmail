@@ -5,6 +5,20 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-24
+
+### Modifié
+- Stalwart v1.3.2 : correctifs de sécurité (Sieve, DMARC, partages) ; un invité peut proposer un autre horaire.
+- Les liens de réponse des invitations passent en `/rsvp` ; les anciens liens `/calendar/rsvp` sont redirigés jusqu'à leur expiration (90 jours).
+- Console d'administration 2.3.1.
+- Nouvelles permissions ajoutées aux rôles par défaut (aucune retirée).
+
+### Sécurité
+- Les pages publiques de rendez-vous et de sondage de Stalwart sont désactivées.
+
+### Migration
+- `./install.sh upgrade latest` (sauvegarde automatique). Pas de retour arrière vers 1.6.x sans restaurer la sauvegarde : Stalwart 1.2.4 ne lit pas les données écrites par 1.3.2.
+
 ## [1.6.1] - 2026-12-17
 
 ### Corrigé
