@@ -8,9 +8,9 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 ## [1.7.0] - 2026-12-24
 
 ### Modifié
-- Stalwart v1.3.2 : correctifs de sécurité (Sieve, DMARC, partages) ; un invité peut proposer un autre horaire.
+- Stalwart v1.3.2 : correctifs de sécurité (Sieve, DMARC, partages) ; un invité peut proposer un autre horaire depuis son propre agenda ; la proposition arrive par courriel à l'organisateur (le webmail ne la propose pas).
 - Les liens de réponse des invitations passent en `/rsvp` ; les anciens liens `/calendar/rsvp` sont redirigés jusqu'à leur expiration (90 jours).
-- Console d'administration 2.3.1.
+- Console d'administration : mise à jour demandée vers la 2.3.1 (téléchargement au mieux) ; règles antispam mises à jour.
 - Nouvelles permissions ajoutées aux rôles par défaut (aucune retirée).
 
 ### Sécurité

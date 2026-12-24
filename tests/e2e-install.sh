@@ -412,7 +412,7 @@ done
 rsvp_link=$(bash -c 'source ./install.sh; load_env; curl -s -u "$STALWART_ADMIN" "$API_URL/jmap/download/$1/$2/m.eml"' _ "$chloe" "$blob" \
   | tr -d '\r' | sed -e ':a' -e '/=$/{N;s/=\n//;ba' -e '}' | sed 's/=3D/=/g' | grep -oE 'https://[^"<> ]*/rsvp#i=[^"&<> ]*' | head -n 1)
 t "invitation : lien de réponse vers Stalwart sur 8443" bash -c '[[ $1 == https://localhost:8443/rsvp#i=* ]]' _ "$rsvp_link"
-t "invitation : page RSVP servie par Stalwart sur 8443" bash -c '[[ -n $1 ]] && curl -sk --compressed https://localhost:8443/rsvp | grep -q "ui-"' _ "$rsvp_link"
+t "invitation : page RSVP servie par Stalwart sur 8443" bash -c '[[ -n $1 ]] && curl -sk --compressed https://localhost:8443/rsvp | grep -q "src=\"/ui-"' _ "$rsvp_link"
 t "invitation : réponse de chloé enregistrée (POST sur 8443)" bash -c 'jq -cn --arg t "$(sed "s/^[^#]*#i=//; s/&.*//" <<<"$1")" "{token: \$t, partstat: \"ACCEPTED\", comment: \"\"}" \
   | curl -sk -H "Content-Type: application/json" --data @- https://localhost:8443/api/rsvp | jq -e ".recorded == \"ACCEPTED\"" >/dev/null' _ "$rsvp_link"
 # --- Relais SMTP (FINDINGS : x:MtaRoute Relay + x:MtaOutboundStrategy.route.else) ---

@@ -975,6 +975,7 @@ t "migration : v1.0.1 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.0.1 v2
 t "1.0 : v1.0.1 → v1.0.2 admise" stalwart_step_allowed v1.0.1 v1.0.2
 t "1.x : v1.0.3 → v1.2.4 admise" stalwart_step_allowed v1.0.3 v1.2.4
 t "1.x : v1.0.3 → v1.9.0 admise" stalwart_step_allowed v1.0.3 v1.9.0
+t "1.x : v1.2.4 → v1.3.2 admise" stalwart_step_allowed v1.2.4 v1.3.2
 t "1.x : v1.2.4 → v1.0.3 refusée" eq "$(stalwart_step_allowed v1.2.4 v1.0.3; echo $?)" 1
 t "1.x : v1.2.4 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.2.4 v2.0.0; echo $?)" 1
 t "0.x inchangé : +1 mineure admise" stalwart_step_allowed v0.16.24 v0.17.0
