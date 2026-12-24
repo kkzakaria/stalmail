@@ -124,7 +124,7 @@ Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de
 ### Agenda
 
 - Après avoir créé un compte dans la console de Stalwart, relancez `./install.sh` : ses invitations d'agenda partiront alors en français.
-- Les boutons Oui/Non des invitations envoyées mènent à Stalwart sur le port d'administration (8443 par défaut, `https://<nom d'hôte>:<port>/calendar/rsvp`). Si ce port est réservé à votre IP, vos correspondants répondent depuis leur propre agenda.
+- Les boutons Oui/Non des invitations envoyées mènent à Stalwart sur le port d'administration (8443 par défaut, `https://<nom d'hôte>:<port>/rsvp`) ; les anciens liens `/calendar/rsvp` sont redirigés jusqu'à leur expiration. Si ce port est réservé à votre IP, vos correspondants répondent depuis leur propre agenda.
 - Rappels de l'agenda : ils arrivent par notification, même webmail fermé, une fois les notifications autorisées (Réglages → Notifications). Sur iPhone, ajoutez d'abord le webmail à l'écran d'accueil (Partager → Sur l'écran d'accueil) et ouvrez-le depuis l'icône.
 
 ### Transfert du courrier

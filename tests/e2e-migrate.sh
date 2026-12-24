@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Test de bout en bout de la migration vers Stalwart 1.0 puis 1.2 : départ de la vraie stalmail 0.4.2 (Stalwart 0.16.27),
+# Test de bout en bout de la migration vers Stalwart 1.0 puis 1.3 : départ de la vraie stalmail 0.4.2 (Stalwart 0.16.27),
 # mise à jour lancée par l'orchestrateur de la 0.4.2 vers des étiquettes du contenu de la vraie v1.1.2 (Stalwart 1.0.3),
-# puis montée de la 1.1.2 vers des étiquettes du contenu de HEAD (Stalwart 1.2.4), retour arrière compris ; dans une copie du dépôt.
+# puis montée de la 1.1.2 vers des étiquettes du contenu de HEAD (Stalwart 1.3.2), retour arrière compris ; dans une copie du dépôt.
 # shellcheck disable=SC2016  # les bash -c de t() sont volontairement en apostrophes
 # Détruit le projet compose « stalmail-mig » ; construit puis supprime les images stalmail-web:0.4.2 et 95.0.0 à 98.0.1.
 # Ports utilisés : 25, 80, 443, 465, 993, 4190, 8443, 18080 (ceux de tests/e2e-install.sh : ne jamais lancer les deux à la fois).
@@ -270,33 +270,33 @@ run out-relay.txt env RELAY_HOST=smtp.relay.test RELAY_USER=u 'RELAY_PASS=s3cr$t
 t "relais (1.1.2) : configuré" grep -q "Relais SMTP : smtp.relay.test:587" out-relay.txt
 NL=$(listeners)
 
-# --- Étape 6 : 1.3.0, Stalwart 1.0.3 → 1.2.4 : retour arrière (98.0.0), puis montée (98.0.1) ---
-section "1.3.0 : Stalwart 1.0.3 → 1.2.4"
-# relay_ok en échec avec une trace : prouve que l'échec vient du contrôle final, Stalwart 1.2 démarrée.
+# --- Étape 6 : 1.3.0, Stalwart 1.0.3 → 1.3.2 : retour arrière (98.0.0), puis montée (98.0.1) ---
+section "1.3.0 : Stalwart 1.0.3 → 1.3.2"
+# relay_ok en échec avec une trace : prouve que l'échec vient du contrôle final, Stalwart 1.3 démarrée.
 TAG_SRC=$SNAP TAG_INSTALL_SED='s/^relay_ok\(\) \{/relay_ok() { echo "e2e : relay_ok en échec" >\&2; return 1; }\nrelay_ok_e2e() {/' make_tag 98.0.0
 run_rc out-up-abort.txt ./install.sh upgrade latest
-t "1.2 annulée : échec signalé" test "$rc" != 0
-t "1.2 annulée : échec au contrôle final (relay_ok injecté)" grep -q "e2e : relay_ok en échec" out-up-abort.txt
-t "1.2 annulée : restauration par la sauvegarde" grep -q "échec de la mise à jour : restauration de" out-up-abort.txt
-t "1.2 annulée : version 97.0.0 restaurée" grep -q "mise à jour annulée, version 97.0.0 restaurée" out-up-abort.txt
-t "1.2 annulée : HEAD sur v97.0.0" test "$(git rev-parse HEAD)" = "$(git rev-parse "v97.0.0^{commit}")"
-t "1.2 annulée : STALMAIL_VERSION=97.0.0" test "$(envv STALMAIL_VERSION)" = 97.0.0
-t "1.2 annulée : Stalwart 1.0 en marche" bash -c '[[ $1 == stalwartlabs/stalwart:v1.0.*@* ]] && [[ $(docker inspect -f "{{.State.Running}}" "$2") == true ]]' _ "$(stalwart_image)" "$(cid stalwart)"
-t "1.2 annulée : admin accepté" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
-t "1.2 annulée : décomptes intacts" test "$(counts)" = "$REF"
+t "1.3 annulée : échec signalé" test "$rc" != 0
+t "1.3 annulée : échec au contrôle final (relay_ok injecté)" grep -q "e2e : relay_ok en échec" out-up-abort.txt
+t "1.3 annulée : restauration par la sauvegarde" grep -q "échec de la mise à jour : restauration de" out-up-abort.txt
+t "1.3 annulée : version 97.0.0 restaurée" grep -q "mise à jour annulée, version 97.0.0 restaurée" out-up-abort.txt
+t "1.3 annulée : HEAD sur v97.0.0" test "$(git rev-parse HEAD)" = "$(git rev-parse "v97.0.0^{commit}")"
+t "1.3 annulée : STALMAIL_VERSION=97.0.0" test "$(envv STALMAIL_VERSION)" = 97.0.0
+t "1.3 annulée : Stalwart 1.0 en marche" bash -c '[[ $1 == stalwartlabs/stalwart:v1.0.*@* ]] && [[ $(docker inspect -f "{{.State.Running}}" "$2") == true ]]' _ "$(stalwart_image)" "$(cid stalwart)"
+t "1.3 annulée : admin accepté" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
+t "1.3 annulée : décomptes intacts" test "$(counts)" = "$REF"
 TAG_SRC=$SNAP make_tag 98.0.1
 run_rc out-up.txt ./install.sh upgrade latest
 [[ $rc == 0 ]] || cat out-up.txt
-t "1.2 : réussie" test "$rc" = 0
-t "1.2 : STALMAIL_VERSION=98.0.1" test "$(envv STALMAIL_VERSION)" = 98.0.1
-t "1.2 : Stalwart 1.2.4" bash -c '[[ $1 == stalwartlabs/stalwart:v1.2.4@* ]]' _ "$(stalwart_image)"
-t "1.2 : conteneur sans STALWART_UPDATE_ROLE_PERMISSIONS=true" bash -c 'e=$(docker inspect -f "{{json .Config.Env}}" "$1") && ! grep -q STALWART_UPDATE_ROLE_PERMISSIONS=true <<<"$e"' _ "$(cid stalwart)"
-t "1.2 : permissions des rôles mises à jour (sysBrandingGet)" grep -q sysBrandingGet <<<"$(echo '[["x:Role/get",{"ids":null},"g"]]' | api)"
-t "1.2 : relais converti (auth Basic, username u)" test "$(relay_auth)" = '{"t":"Basic","u":"u"}'
-t "1.2 : listeners inchangés ($NL)" test "$(listeners)" = "$NL"
-t "1.2 : décomptes intacts" test "$(counts)" = "$REF"
-t "1.2 : console et antispam : mise à jour demandée" grep -q "mise à jour demandée" out-up.txt
-t "1.2 : santé OK" healthy
+t "1.3 : réussie" test "$rc" = 0
+t "1.3 : STALMAIL_VERSION=98.0.1" test "$(envv STALMAIL_VERSION)" = 98.0.1
+t "1.3 : Stalwart 1.3.2" bash -c '[[ $1 == stalwartlabs/stalwart:v1.3.2@* ]]' _ "$(stalwart_image)"
+t "1.3 : conteneur sans STALWART_UPDATE_ROLE_PERMISSIONS=true" bash -c 'e=$(docker inspect -f "{{json .Config.Env}}" "$1") && ! grep -q STALWART_UPDATE_ROLE_PERMISSIONS=true <<<"$e"' _ "$(cid stalwart)"
+t "1.3 : permissions des rôles mises à jour (sysBrandingGet)" grep -q sysBrandingGet <<<"$(echo '[["x:Role/get",{"ids":null},"g"]]' | api)"
+t "1.3 : relais converti (auth Basic, username u)" test "$(relay_auth)" = '{"t":"Basic","u":"u"}'
+t "1.3 : listeners inchangés ($NL)" test "$(listeners)" = "$NL"
+t "1.3 : décomptes intacts" test "$(counts)" = "$REF"
+t "1.3 : console et antispam : mise à jour demandée" grep -q "mise à jour demandée" out-up.txt
+t "1.3 : santé OK" healthy
 t "1.2 : status" run out-status-up.txt ./install.sh status
 section fin
 

@@ -645,39 +645,48 @@ t "stalwart_hardening : langue des comptes impossible → warn, rc 1" bash -c '
   account_locale_ensure() { return 1; }; sieve_limits_ensure() { :; }
   out=$(stalwart_hardening 2>&1); rc=$?
   [[ $rc == 1 && $out == *"réglage impossible : langue des comptes"* ]]'
-# rsvp_url_ensure : liens Oui/Non/Peut-être des invitations vers Stalwart sur le port de l'admin (origine séparée du webmail).
+# calendar_pages_ensure : pages publiques de rendez-vous et de sondage désactivées (champ absent = vrai, défaut de Stalwart 1.3).
+# Faux stalwart_api : x:CalendarScheduling/get renvoie $CUR (objet JSON) ; /set journalisé dans $req.
 # shellcheck disable=SC2016
-rsvp_mock='
+pages_mock='
   source ./install.sh; set +e
-  MAIL_HOSTNAME=mail.a.fr ADMIN_PORT=8443 req=$(mktemp)
+  req=$(mktemp)
   stalwart_api() { local r; r=$(cat)
     case $r in
-      *CalendarScheduling/get*) jq -cn --arg u "$CUR" "{methodResponses: [[\"g\", {list: [{id: \"singleton\", httpRsvpUrl: (if \$u == \"\" then null else \$u end)}]}, \"g\"]]}" ;;
+      *CalendarScheduling/get*) [[ -z ${GET_FAIL:-} ]] || return 1
+        jq -cn --argjson c "${CUR:-{\}}" "{methodResponses: [[\"g\", {list: [{id: \"singleton\"} + \$c]}, \"g\"]]}" ;;
       *) printf "%s" "$r" >"$req"; echo "{\"methodResponses\":[[\"s\",{\"updated\":${UPDATED-{\"singleton\":null\}}},\"s\"]]}" ;;
     esac; }'
 # shellcheck disable=SC2016
-t "rsvp_url_ensure : URL absente → posée, rc 2" bash -c "$rsvp_mock"'
-  CUR= rsvp_url_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
-  jq -e ".[0][0] == \"x:CalendarScheduling/set\" and .[0][1].update == {singleton: {httpRsvpUrl: \"https://mail.a.fr:8443/calendar/rsvp\"}}" "$req" >/dev/null'
+t "calendar_pages_ensure : aucun des deux champs (Stalwart < 1.3) → rc 0, aucune écriture" bash -c "$pages_mock"'
+  calendar_pages_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
 # shellcheck disable=SC2016
-t "rsvp_url_ensure : port de l'admin 443 → URL sans port" bash -c "$rsvp_mock"'
-  ADMIN_PORT=443 CUR= rsvp_url_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
-  jq -e ".[0][1].update.singleton.httpRsvpUrl == \"https://mail.a.fr/calendar/rsvp\"" "$req" >/dev/null'
+t "calendar_pages_ensure : seul pollEnable présent → les deux posés à false, rc 2" bash -c "$pages_mock"'
+  CUR="{\"pollEnable\":true}" calendar_pages_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][0] == \"x:CalendarScheduling/set\" and .[0][1].update == {singleton: {bookingEnable: false, pollEnable: false}}" "$req" >/dev/null'
 # shellcheck disable=SC2016
-t "rsvp_url_ensure : déjà juste → aucune écriture, rc 0" bash -c "$rsvp_mock"'
-  CUR=https://mail.a.fr:8443/calendar/rsvp rsvp_url_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
+t "calendar_pages_ensure : bookingEnable déjà false → seul pollEnable écrit" bash -c "$pages_mock"'
+  CUR="{\"bookingEnable\":false}" calendar_pages_ensure 2>/dev/null; [[ $? == 2 ]] || exit 1
+  jq -e ".[0][1].update.singleton == {pollEnable: false}" "$req" >/dev/null'
 # shellcheck disable=SC2016
-t "rsvp_url_ensure : écriture refusée → rc 1" bash -c "$rsvp_mock"'
-  CUR= UPDATED={} rsvp_url_ensure 2>/dev/null; [[ $? == 1 ]]'
+t "calendar_pages_ensure : déjà réglé → aucune écriture, rc 0" bash -c "$pages_mock"'
+  CUR="{\"bookingEnable\":false,\"pollEnable\":false}" calendar_pages_ensure 2>/dev/null; [[ $? == 0 && ! -s $req ]]'
 # shellcheck disable=SC2016
-t "stalwart_hardening : liens RSVP impossibles → warn, rc 1 ; posés → rechargement" bash -c '
+t "calendar_pages_ensure : écriture refusée → rc 1" bash -c "$pages_mock"'
+  CUR="{\"pollEnable\":true}" UPDATED={} calendar_pages_ensure 2>/dev/null; [[ $? == 1 ]]'
+# shellcheck disable=SC2016
+t "calendar_pages_ensure : lecture impossible → rc 1, aucune écriture" bash -c "$pages_mock"'
+  GET_FAIL=1 calendar_pages_ensure 2>/dev/null; [[ $? == 1 && ! -s $req ]]'
+# shellcheck disable=SC2016
+t "stalwart_hardening : pages publiques impossibles → warn, rc 1 ; posées → rechargement" bash -c '
   source ./install.sh; set +e
   proxy_listener_ensure() { :; }; ban_periods_ensure() { :; }; log_tracer_ensure() { :; }; oauth_scopes_ensure() { :; }
-  account_locale_ensure() { :; }; sieve_limits_ensure() { :; }; rsvp_url_ensure() { return 1; }
+  account_locale_ensure() { :; }; sieve_limits_ensure() { :; }; calendar_pages_ensure() { return 1; }
   out=$(stalwart_hardening 2>&1); rc=$?
-  [[ $rc == 1 && $out == *"réglage impossible : liens de réponse aux invitations"* ]] || exit 1
-  calls=$(mktemp); rsvp_url_ensure() { return 2; }; stalwart_api() { cat >>"$calls"; }
+  [[ $rc == 1 && $out == *"réglage impossible : pages publiques de rendez-vous et de sondage"* ]] || exit 1
+  calls=$(mktemp); calendar_pages_ensure() { return 2; }; stalwart_api() { cat >>"$calls"; }
   stalwart_hardening >/dev/null 2>&1 && grep -q ReloadSettings "$calls"'
+t "install.sh n'écrit plus httpRsvpUrl" bash -c '! grep -q httpRsvpUrl install.sh'
 # sieve_limits_ensure : plafond de transferts Sieve relevé (maxRedirects >= 5, maxOutMessages >= 10), jamais abaissé.
 # Faux stalwart_api : x:SieveUserInterpreter/get renvoie $CUR (objet JSON, champs absents = défauts) ; /set journalisé.
 # shellcheck disable=SC2016
@@ -716,7 +725,7 @@ t "sieve_limits_ensure : lecture en erreur → rc 1, aucune écriture" bash -c "
 t "stalwart_hardening : plafond de transferts impossible → warn, rc 1 ; relevé → rechargement" bash -c '
   source ./install.sh; set +e
   proxy_listener_ensure() { :; }; ban_periods_ensure() { :; }; log_tracer_ensure() { :; }; oauth_scopes_ensure() { :; }
-  account_locale_ensure() { :; }; rsvp_url_ensure() { :; }; sieve_limits_ensure() { return 1; }
+  account_locale_ensure() { :; }; calendar_pages_ensure() { :; }; sieve_limits_ensure() { return 1; }
   out=$(stalwart_hardening 2>&1); rc=$?
   [[ $rc == 1 && $out == *"réglage impossible : plafond de transferts"* ]] || exit 1
   calls=$(mktemp); sieve_limits_ensure() { return 2; }; stalwart_api() { cat >>"$calls"; }
@@ -966,6 +975,7 @@ t "migration : v1.0.1 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.0.1 v2
 t "1.0 : v1.0.1 → v1.0.2 admise" stalwart_step_allowed v1.0.1 v1.0.2
 t "1.x : v1.0.3 → v1.2.4 admise" stalwart_step_allowed v1.0.3 v1.2.4
 t "1.x : v1.0.3 → v1.9.0 admise" stalwart_step_allowed v1.0.3 v1.9.0
+t "1.x : v1.2.4 → v1.3.2 admise" stalwart_step_allowed v1.2.4 v1.3.2
 t "1.x : v1.2.4 → v1.0.3 refusée" eq "$(stalwart_step_allowed v1.2.4 v1.0.3; echo $?)" 1
 t "1.x : v1.2.4 → v2.0.0 refusée" eq "$(stalwart_step_allowed v1.2.4 v2.0.0; echo $?)" 1
 t "0.x inchangé : +1 mineure admise" stalwart_step_allowed v0.16.24 v0.17.0
