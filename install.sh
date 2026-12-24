@@ -555,18 +555,19 @@ account_locale_ensure() {
   return 2
 }
 
-# Boutons Oui/Non/Peut-être des invitations : pages RSVP servies par Stalwart sur le port de l'admin, jamais sur l'origine
-# du webmail (leur JavaScript y lirait le jeton du webmail). Pris en compte au rechargement des réglages.
-# Renvoie 0 : déjà réglé ; 2 : modifié ; 1 : échec.
-rsvp_url_ensure() {
-  local url cur
-  url="$(webmail_origin "$MAIL_HOSTNAME" "$ADMIN_PORT")/calendar/rsvp"
-  cur=$(jq -cn '[["x:CalendarScheduling/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
-    | jq -er '.methodResponses[0][1].list[0] | .httpRsvpUrl // ""') || return 1
-  [[ $cur != "$url" ]] || return 0
-  jq -cn --arg u "$url" '[["x:CalendarScheduling/set", {update: {singleton: {httpRsvpUrl: $u}}}, "s"]]' | stalwart_api \
+# Pages publiques de prise de rendez-vous et de sondage de Stalwart 1.3 : inutilisées par le webmail, donc désactivées
+# (champ absent = vrai, défaut du serveur). Les pages RSVP des invitations restent servies par Stalwart sur ADMIN_PORT.
+# Pris en compte au rechargement des réglages. Renvoie 0 : déjà réglé ; 2 : modifié ; 1 : échec.
+calendar_pages_ensure() {
+  local upd
+  upd=$(jq -cn '[["x:CalendarScheduling/get", {ids: ["singleton"]}, "g"]]' | stalwart_api \
+    | jq -ec '.methodResponses[0][1].list[0]
+      | {bookingEnable: (.bookingEnable != false), pollEnable: (.pollEnable != false)}
+      | with_entries(select(.value) | .value = false)') || return 1
+  [[ $upd != '{}' ]] || return 0
+  jq -cn --argjson u "$upd" '[["x:CalendarScheduling/set", {update: {singleton: $u}}, "s"]]' | stalwart_api \
     | jq -e '.methodResponses[0][1].updated | has("singleton")' >/dev/null || return 1
-  info "  Invitations : liens de réponse vers $url" >&2
+  info "  Agenda : pages publiques de rendez-vous et de sondage désactivées" >&2
   return 2
 }
 
@@ -605,7 +606,7 @@ upgrade_refresh() {
   return 0
 }
 
-# Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth, langue des comptes, liens RSVP et plafond de transferts, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
+# Listener PROXY, durée des bans, journaux sans couleurs, scopes OAuth, langue des comptes, pages publiques de l'agenda et plafond de transferts, puis redémarrage (ou rechargement) de Stalwart si nécessaire.
 # Sans die : utilisable pendant une mise à jour (l'échec y déclenche le retour arrière). $1 = 1 : redémarrage déjà requis.
 stalwart_hardening() {
   local restart=${1:-0} rc reload=0
@@ -622,8 +623,8 @@ stalwart_hardening() {
   if ((rc == 1)); then warn "réglage impossible : scopes du client OAuth du webmail"; return 1; fi
   rc=0; account_locale_ensure || rc=$?
   if ((rc == 1)); then warn "réglage impossible : langue des comptes"; return 1; fi
-  rc=0; rsvp_url_ensure || rc=$?
-  if ((rc == 1)); then warn "réglage impossible : liens de réponse aux invitations"; return 1; fi
+  rc=0; calendar_pages_ensure || rc=$?
+  if ((rc == 1)); then warn "réglage impossible : pages publiques de rendez-vous et de sondage"; return 1; fi
   if ((rc == 2)); then reload=1; fi
   rc=0; sieve_limits_ensure || rc=$?
   if ((rc == 1)); then warn "réglage impossible : plafond de transferts"; return 1; fi
