@@ -574,6 +574,8 @@ export interface SettingsProps {
   onVacationChange: (v: Vacation) => void;
   mine: string[]; // adresses de l'utilisateur (identités), vide tant qu'elles ne sont pas chargées
   onForwardChange: (f: GlobalForward | null) => void;
+  vacationRev: number;
+  rulesRev: number;
   editRule: RuleForm | null;
   onEditRuleDone: () => void;
   ensureArchive: () => Promise<string>;
@@ -619,7 +621,7 @@ export function Settings(p: SettingsProps) {
       case 'labels':
         return <Labels labels={p.labels} ops={p.labelOps} />;
       case 'filters':
-        return p.filters ? <FiltersPanel api={p.filters} mailboxes={p.mailboxes} labels={p.labels} onToast={p.onToast} onVacationChange={p.onVacationChange} mine={p.mine} onForwardChange={p.onForwardChange} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} ensureArchive={p.ensureArchive} /> : <Loading />;
+        return p.filters ? <FiltersPanel api={p.filters} mailboxes={p.mailboxes} labels={p.labels} onToast={p.onToast} onVacationChange={p.onVacationChange} mine={p.mine} onForwardChange={p.onForwardChange} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} ensureArchive={p.ensureArchive} vacationRev={p.vacationRev} rulesRev={p.rulesRev} /> : <Loading />;
       case 'privacy':
         return <Privacy />;
       case 'appearance':

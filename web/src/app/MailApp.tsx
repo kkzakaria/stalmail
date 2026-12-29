@@ -148,6 +148,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     document.addEventListener('visibilitychange', on);
     return () => document.removeEventListener('visibilitychange', on);
   }, [shared]);
+  const [vacationRev, setVacationRev] = useState(0); // « Annuler » : la rubrique Tri et alertes relit sa carte
+  const [rulesRev, setRulesRev] = useState(0);
   const vstate = vacation && !shared ? vacationState(vacation, new Date()) : null;
   const stopForward = async () => {
     if (!forward) return;
@@ -156,7 +158,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       await filtersApi.updateRule(id, { isEnabled: false });
       setForward({ ...forward, rule: { ...forward.rule, isEnabled: false } });
       // Annuler ne réécrit que l'interrupteur, puis relit l'état réel (la règle a pu changer entre-temps).
-      const undo = async () => { await filtersApi.updateRule(id, { isEnabled: true }); readForward(); readVacation(); };
+      const undo = async () => { await filtersApi.updateRule(id, { isEnabled: true }); readForward(); readVacation(); setRulesRev((n) => n + 1); };
       show(t.filters.forward.off, { label: t.toast.undo, run: () => void undo().catch(() => show(t.toast.undoFailed)) }, 10_000);
     } catch (e) {
       show(e instanceof JmapError && e.type === 'forbidden' ? t.filters.forward.forbidden : t.filters.forward.offFailed);
@@ -166,7 +168,7 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
     try {
       await filtersApi.setVacation({ isEnabled: false });
       setVacation((v) => (v ? { ...v, isEnabled: false } : v));
-      const undo = async () => { await filtersApi.setVacation({ isEnabled: true }); readVacation(); };
+      const undo = async () => { await filtersApi.setVacation({ isEnabled: true }); readVacation(); setVacationRev((n) => n + 1); };
       show(t.filters.vacationOff, { label: t.toast.undo, run: () => void undo().catch(() => show(t.toast.undoFailed)) }, 10_000);
     } catch {
       show(t.filters.vacationOffFailed);
@@ -695,6 +697,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
             onVacationChange={setVacation}
             mine={mine}
             onForwardChange={setForward}
+            vacationRev={vacationRev}
+            rulesRev={rulesRev}
             editRule={editRule}
             onEditRuleDone={() => setEditRule(null)}
             ensureArchive={store.ensureArchive}

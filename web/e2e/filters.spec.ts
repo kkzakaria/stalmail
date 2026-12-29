@@ -962,3 +962,71 @@ test('éditeur : copie retirée', async ({ page }) => {
     await jmap([['Mailbox/set', { destroy: [labelId], onDestroyRemoveEmails: true }, 'd']]);
   }
 });
+
+// --- 1.7.1 : cartes à jour après « Annuler », confirmation conservée, note annoncée ---
+
+async function gotoFilters(page: Page) {
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Tri et alertes/ }).click();
+  await expect(page).toHaveURL(/\/settings\/filters$/);
+}
+
+test('Annuler depuis Tri et alertes ouvert : carte Transfert à jour, saisie de la réponse automatique conservée', async ({ page }) => {
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
+  await jmap([['x:MailRule/set', { create: { g: globalRule(env('E2E_BOB_EMAIL')) } }, 'c']]);
+  await expect.poll(async () => (await vacationOf()).isEnabled).toBe(true);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.getByRole('status').filter({ hasText: 'Vos messages sont transférés' }).getByRole('button', { name: 'Arrêter le transfert', exact: true }).click();
+  const toast = page.locator('.toast');
+  await expect(toast).toContainText('Transfert arrêté');
+  await gotoFilters(page);
+  await expect(fwd(page).getByRole('switch', { name: 'Transférer tous mes messages' })).toHaveAttribute('aria-checked', 'false');
+  await card(page, 'Réponse automatique').getByLabel('Objet').fill('Saisie en cours');
+  await toast.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(fwd(page).getByRole('switch', { name: 'Transférer tous mes messages' })).toHaveAttribute('aria-checked', 'true');
+  await expect(fwd(page).getByText('Modification non enregistrée')).toHaveCount(0);
+  await expect(card(page, 'Réponse automatique').getByLabel('Objet')).toHaveValue('Saisie en cours');
+});
+
+test('Annuler depuis Tri et alertes ouvert : carte Réponse automatique à jour, saisie du transfert conservée', async ({ page }) => {
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.getByRole('status').filter({ hasText: 'Réponse automatique active' }).getByRole('button', { name: 'Désactiver la réponse automatique', exact: true }).click();
+  const toast = page.locator('.toast');
+  await expect(toast).toContainText('Réponse automatique désactivée');
+  await gotoFilters(page);
+  const vac = card(page, 'Réponse automatique');
+  await expect(vac.getByRole('switch', { name: 'Répondre automatiquement' })).toHaveAttribute('aria-checked', 'false');
+  await fwd(page).getByLabel('À', { exact: true }).fill('saisie@example.test');
+  await toast.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(vac.getByRole('switch', { name: 'Répondre automatiquement' })).toHaveAttribute('aria-checked', 'true');
+  await expect(vac.getByText('Modification non enregistrée')).toHaveCount(0);
+  await expect(fwd(page).getByLabel('À', { exact: true })).toHaveValue('saisie@example.test');
+});
+
+test('note Modification non enregistrée annoncée', async ({ page }) => {
+  await openFilters(page);
+  await fwd(page).getByRole('switch', { name: 'Transférer tous mes messages' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Modification non enregistrée' })).toBeVisible();
+});
+
+test('transfert : confirmation conservée quand la relecture change la règle visée', async ({ page }) => {
+  const bobMail = env('E2E_BOB_EMAIL'), perfMail = env('E2E_PERF_EMAIL'), dest = 'dest-e2e@example.test';
+  const created = (await jmap([['x:MailRule/set', { create: { a: { ...globalRule(perfMail), isEnabled: false, position: 0 }, b: { ...globalRule(bobMail), position: 1 } } }, 'c']]))[0][1].created;
+  await openFilters(page);
+  const c = fwd(page);
+  await expect(c.getByLabel('À', { exact: true })).toHaveValue(bobMail);
+  await jmap([['x:MailRule/set', { update: { [created.b.id]: { isEnabled: false }, [created.a.id]: { isEnabled: true } } }, 'u']]);
+  await c.getByLabel('À', { exact: true }).fill(dest);
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  const d = page.getByRole('alertdialog');
+  await expect(d.getByText(`Tous vos messages seront transférés à ${dest}.`)).toBeVisible();
+  await page.waitForTimeout(500); // laisser un éventuel remontage se produire
+  await expect(d).toBeVisible();
+  await d.getByRole('button', { name: 'Transférer' }).click();
+  await expect(page.getByText('Transfert enregistré')).toBeVisible();
+  await expect.poll(async () => (await rulesOf()).filter((r: { isEnabled: boolean }) => r.isEnabled).map((r: any) => Object.keys(r.actions.redirect.addresses)[0])).toEqual([dest]);
+});
