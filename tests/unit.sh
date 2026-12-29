@@ -1967,6 +1967,21 @@ t "restore : INT pendant restore_backup → consigne avec l'archive d'avant" bas
   do_backup() { echo backups/avant.tar.gz; }; compose() { :; }; health_check_on_disk() { :; }
   out=$( (me=$BASHPID; restore_backup() { kill -INT "$me"; sleep 1; }; STALMAIL_ASSUME_YES=1 cmd_restore "$1") 2>&1 )
   [[ $out == *"backups/avant.tar.gz"* && $out != *"restaurée"* ]] || { echo "$out"; exit 1; }' _ "$rsd/20261229T101500Z.tar.gz"
+# Coupure SSH pendant la restauration des volumes : ignorée, la restauration va au bout et le journal la consigne
+t "restore : HUP pendant restore_backup → ignoré, restauration terminée" bash -c '
+  source ./install.sh; set +e
+  d=$(mktemp -d); cd "$d"; mkdir backups; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env; : >"$ENV_FILE"; echo 1.7.1 >VERSION
+  load_env() { :; }; migration_interrupted_check() { :; }; setup_alive() { return 1; }
+  do_backup() { echo backups/avant.tar.gz; }; compose() { :; }; health_check_on_disk() { :; }
+  out=$( (me=$BASHPID; restore_backup() { kill -HUP "$me"; sleep 1; }; STALMAIL_ASSUME_YES=1 cmd_restore "$1") 2>&1 ); rc=$?
+  [[ $rc == 0 && $out == *"restaurée"* ]] && grep -q "terminée.*backups/avant.tar.gz" backups/restore.log || { echo "rc=$rc $out"; exit 1; }' _ "$rsd/20261229T101500Z.tar.gz"
+t "restore : échec consigné dans backups/restore.log" bash -c '
+  source ./install.sh; set +e
+  d=$(mktemp -d); cd "$d"; mkdir backups; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env; : >"$ENV_FILE"; echo 1.7.1 >VERSION
+  load_env() { :; }; migration_interrupted_check() { :; }; setup_alive() { return 1; }
+  do_backup() { echo backups/avant.tar.gz; }; compose() { :; }; health_check_on_disk() { return 1; }; restore_backup() { :; }
+  (STALMAIL_ASSUME_YES=1 cmd_restore "$1") >/dev/null 2>&1
+  grep -q "inachevée.*backups/avant.tar.gz" backups/restore.log' _ "$rsd/20261229T101500Z.tar.gz"
 t "restore : sous-commande" grep -q '^    restore) shift; cmd_restore' install.sh
 
 echo "# $PASS ok, $FAIL échec(s)"

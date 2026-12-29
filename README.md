@@ -98,7 +98,7 @@ Depuis 0.4.2, `upgrade` n'installe que des versions signées par une clé listé
 
 - **Serveur neuf** : installez d'abord stalmail (`./install.sh`), puis restaurez.
 - **Pas de sauvegarde planifiée pendant une restauration** : suspendez une éventuelle tâche cron de `./install.sh backup` le temps de l'opération.
-- **En cas d'échec**, le message donne la commande à relancer et l'archive de l'état d'avant ; la restauration peut être relancée.
+- **En cas d'échec**, le message donne la commande à relancer et l'archive de l'état d'avant ; la restauration peut être relancée. Une coupure SSH n'interrompt pas la restauration : son résultat (ou la consigne de reprise) est aussi écrit dans `backups/restore.log`.
 - **Revenir ensuite à la dernière version** : `./install.sh upgrade latest` (le courrier reçu entre-temps est gardé).
 
 ### Clés DKIM

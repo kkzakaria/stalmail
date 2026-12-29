@@ -1949,6 +1949,10 @@ cmd_upgrade() {
   if [[ $steps == *$'\n'* ]]; then info "Mise à jour vers $target terminée"; fi
 }
 
+# Ligne horodatée dans backups/restore.log (sans effet si l'écriture échoue).
+restore_log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" 2>/dev/null >>backups/restore.log || true; }
+restore_log_die() { restore_log "$*"; die "$*"; }
+
 # Restauration de la sauvegarde $1, sur la version de stalmail qui l'a écrite (git checkout si elle diffère de VERSION).
 # Tous les contrôles avant toute modification ; l'état actuel est sauvegardé avant d'être écrasé.
 cmd_restore() {
@@ -1966,6 +1970,7 @@ cmd_restore() {
   dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # copie de .env (secrets) : supprimée par le trap EXIT
   backup_extract "$archive" "$dir" || die "sauvegarde $archive illisible : rien n'a été modifié"
   ver=$(env_get STALMAIL_VERSION "$dir/env")
+  rm -rf "$dir" # restore_backup extrait l'archive à nouveau : pas de double occupation, copie des secrets effacée tôt
   [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "sauvegarde $archive sans STALMAIL_VERSION valide : rien n'a été modifié"
   ! version_lt 1.0.0 "$ver" \
     || die "sauvegarde de stalmail $ver, d'avant la 1.0.0 : elle ne se restaure pas avec cette commande, voir « Sauvegarde d'avant la 1.0.0 » dans le README"
@@ -1990,19 +1995,23 @@ cmd_restore() {
   confirm "Restaurer la sauvegarde $when (stalmail $ver) ? Les données actuelles, dont le courrier reçu depuis, seront remplacées (elles sont d'abord sauvegardées)."
   before=$(do_backup) || die "sauvegarde de l'état actuel impossible : restauration annulée, rien n'a été modifié"
   manual="restauration de $archive inachevée ; l'état d'avant est sauvegardé dans $before. Pour réessayer : ${prev_ref:+git checkout $prev_ref, puis }./install.sh restore $archive ; pour revenir à l'état d'avant : ${prev_ref:+git checkout $prev_ref, puis }./install.sh restore $before"
-  trap 'trap - INT TERM HUP; die "$manual"' INT TERM HUP
-  compose down >/dev/null || die "$manual"
+  # Coupure SSH ignorée (aussi par docker, compose et health-check) : la restauration va au bout ; messages aussi
+  # écrits dans backups/restore.log, puisque le terminal peut être mort.
+  trap 'trap - INT TERM; restore_log_die "$manual"' INT TERM
+  trap '' HUP
+  compose down >/dev/null || restore_log_die "$manual"
   if [[ -n $prev_ref ]] && ! git checkout -q "v$ver"; then
     compose up -d --wait >/dev/null 2>&1 || true
-    die "impossible de passer à la version $ver (modifications locales du dépôt ? git status) : rien n'a été restauré, services relancés sur la version $cur (docker compose ps pour vérifier)"
+    restore_log_die "impossible de passer à la version $ver (modifications locales du dépôt ? git status) : rien n'a été restauré, services relancés sur la version $cur (docker compose ps pour vérifier)"
   fi
   # Sous-shell : un die de restore_backup doit aussi afficher la consigne de reprise.
-  (restore_backup "$archive") || die "$manual"
+  (restore_backup "$archive") || restore_log_die "$manual"
   # Image du webmail de la version restaurée reconstruite si elle a été supprimée (STALMAIL_VERSION du .env restauré).
-  compose up -d --build --force-recreate --wait >/dev/null || die "$manual"
+  compose up -d --build --force-recreate --wait >/dev/null || restore_log_die "$manual"
   # Santé jugée par le install.sh de la version restaurée.
-  health_check_on_disk || die "$manual"
+  health_check_on_disk || restore_log_die "$manual"
   trap - INT TERM HUP
+  restore_log "restauration de $archive terminée (stalmail $ver) ; état d'avant : $before"
   info "Sauvegarde $archive restaurée (stalmail $ver) ; l'état d'avant est sauvegardé dans $before"
   [[ -z $prev_ref ]] || info "Pour revenir ensuite à la dernière version : ./install.sh upgrade latest"
 }
