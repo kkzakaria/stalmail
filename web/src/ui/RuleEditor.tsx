@@ -35,6 +35,10 @@ export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onS
 
   const boxName = (id: string) =>
     id === ARCHIVE_PENDING ? t.folders.archive : mailboxes.find((m) => m.id === id)?.name ?? labels.find((l) => l.id === id)?.name ?? null;
+  const ghostName = (id: string) => {
+    const m = mailboxes.find((x) => x.id === id);
+    return m ? (m.role && m.role in t.folders ? t.folders[m.role as keyof typeof t.folders] : m.name) : L.editor.deletedLabel;
+  };
   const noCopy = fwdOn && !keep; // rien n'est gardé : ranger, étiquettes, lu et favori n'ont plus d'objet
   const draft = (values: string[]): RuleForm => ({
     name, field, op, values, moveTo: !noCopy && moveTo || null, labels: noCopy ? [] : lbls, seen: !noCopy && seen, flag: !noCopy && flag,
@@ -104,7 +108,7 @@ export function RuleEditor({ initial, mailboxes, labels, roles, mine, title, onS
                 ))}
                 {ghosts.map((id) => (
                   <label key={id} style={{ display: 'block' }}>
-                    <input type="checkbox" disabled={noCopy} checked={lbls.includes(id)} onChange={(e) => setLbls(e.target.checked ? [...lbls, id] : lbls.filter((x) => x !== id))} /> {L.editor.deletedLabel}
+                    <input type="checkbox" disabled={noCopy} checked={lbls.includes(id)} onChange={(e) => setLbls(e.target.checked ? [...lbls, id] : lbls.filter((x) => x !== id))} /> {ghostName(id)}
                   </label>
                 ))}
               </fieldset>

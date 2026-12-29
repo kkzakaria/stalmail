@@ -158,8 +158,8 @@ export function MailApp({ client, store, contacts, calendar, onLogout }: { clien
       // Annuler ne réécrit que l'interrupteur, puis relit l'état réel (la règle a pu changer entre-temps).
       const undo = async () => { await filtersApi.updateRule(id, { isEnabled: true }); readForward(); readVacation(); };
       show(t.filters.forward.off, { label: t.toast.undo, run: () => void undo().catch(() => show(t.toast.undoFailed)) }, 10_000);
-    } catch {
-      show(t.filters.forward.offFailed);
+    } catch (e) {
+      show(e instanceof JmapError && e.type === 'forbidden' ? t.filters.forward.forbidden : t.filters.forward.offFailed);
     }
   };
   const stopVacation = async () => {

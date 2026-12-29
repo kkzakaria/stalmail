@@ -304,7 +304,11 @@ export function createFiltersApi(client: Pick<Client, 'request' | 'download' | '
       return { id: r.created!.n.id, address };
     },
     async removeSender(kind, id) {
-      setResult(await stalwart([[`${OBJECT[kind]}/set`, { destroy: [id] }, 'd']]), 'd');
+      try {
+        setResult(await stalwart([[`${OBJECT[kind]}/set`, { destroy: [id] }, 'd']]), 'd');
+      } catch (e) {
+        if (!(e instanceof JmapError && e.type === 'notFound')) throw e; // déjà retirée ailleurs : but atteint
+      }
     },
     async rules() {
       const all = await list<MailRule>('x:MailRule/get', [STALWART]);

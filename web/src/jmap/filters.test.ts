@@ -333,3 +333,11 @@ test('sameForm : ce que l’éditeur sait écrire, valeurs et étiquettes comme 
   expect(sameForm(null, f)).toBe(false);
   expect(sameForm(f, null)).toBe(false);
 });
+test('removeSender : refus notFound → résout', async () => {
+  const f = fake((c) => [[c[0][0], { notDestroyed: { s1: { type: 'notFound' } } }, c[0][2]]]);
+  await expect(f.api.removeSender('safe', 's1')).resolves.toBeUndefined();
+});
+test('removeSender : refus forbidden → rejette', async () => {
+  const f = fake((c) => [[c[0][0], { notDestroyed: { s1: { type: 'forbidden' } } }, c[0][2]]]);
+  await expect(f.api.removeSender('safe', 's1')).rejects.toBeInstanceOf(JmapError);
+});
