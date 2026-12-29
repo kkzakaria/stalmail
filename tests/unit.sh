@@ -1874,5 +1874,100 @@ t "install (ligne de commande) : pas de marqueur" bash -c '! bash -c '"'"'source
     compose() { :; }; services_sync() { :; }; wait_http() { :; }; bootstrap_stalwart() { :; }; provision() { :; }
     cron_cleanup() { :; }; print_dns() { :; }; print_summary() { :; }; cmd_install'"'"' 2>&1 | grep -q stalmail-web-stable'
 
+# --- restore ---
+# rs_archive FICHIER CONTENU_ENV : archive de sauvegarde de test (volumes.tar.gz valide) ; CONTENU_ENV « - » : pas de env.
+rs_archive() {
+  local d; d=$(mktemp -d)
+  echo x >"$d/f"; tar czf "$d/volumes.tar.gz" -C "$d" f
+  if [[ $2 == - ]]; then tar czf "$1" -C "$d" volumes.tar.gz; else printf '%s\n' "$2" >"$d/env"; tar czf "$1" -C "$d" volumes.tar.gz env; fi
+}
+# rs ARCHIVE : cmd_restore avec des faux ; sortie, « rc=N », puis « -- » et les appels qui modifient quelque chose.
+# Réglages : RS_NOENV=1 (pas de .env), RS_TAG=0 (étiquette absente), RS_ANC=0 (non ancêtre), RS_CO=1 (checkout en échec), RS_RB=1 / RS_HC=1
+# (restore_backup / santé en échec), RS_NO=1 (confirmation refusée, invite affichée), RS_SETUP=1 (assistant actif).
+rs() {
+  RS_ARCHIVE=$1 bash -c '
+    source ./install.sh; set +e
+    d=$(mktemp -d); cd "$d"; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env
+    [[ ${RS_NOENV:-} == 1 ]] || : >"$ENV_FILE"
+    echo 1.7.1 >VERSION
+    calls=$(mktemp)
+    load_env() { API_URL=http://x; }; migration_interrupted_check() { :; }; setup_alive() { [[ ${RS_SETUP:-} == 1 ]]; }
+    git() { case $1 in
+        rev-parse) [[ ${RS_TAG:-1} == 1 ]] ;; merge-base) [[ ${RS_ANC:-1} == 1 ]] ;; symbolic-ref) echo main ;;
+        *) echo "git $*" >>"$calls"; [[ ${RS_CO:-} != 1 ]] ;; esac; }
+    if [[ ${RS_NO:-} == 1 ]]; then confirm() { echo "invite : $1"; die annulé; }; fi
+    do_backup() { echo do_backup >>"$calls"; echo backups/avant.tar.gz; }
+    compose() { echo "compose $*" >>"$calls"; }
+    restore_backup() { echo "restore_backup $1" >>"$calls"; [[ ${RS_RB:-} != 1 ]]; }
+    health_check_on_disk() { echo health >>"$calls"; [[ ${RS_HC:-} != 1 ]]; }
+    out=$( (cmd_restore "$RS_ARCHIVE") 2>&1 ); rc=$?
+    printf "%s\nrc=%s\n--\n" "$out" "$rc"; cat "$calls"'
+}
+rsd=$(mktemp -d)
+rs_archive "$rsd/20261229T101500Z.tar.gz" "STALMAIL_VERSION='1.7.1'"
+rs_archive "$rsd/autre.tar.gz" "STALMAIL_VERSION='1.7.0'"
+rs_archive "$rsd/ancienne.tar.gz" "STALMAIL_VERSION='0.4.2'"
+rs_archive "$rsd/sans-env.tar.gz" -
+rs_archive "$rsd/sans-version.tar.gz" "MAIL_HOSTNAME='m'"
+head -c 100 "$rsd/autre.tar.gz" >"$rsd/corrompue.tar.gz"
+# Refus : message attendu, code ≠ 0, aucun appel qui modifie (rien après « -- »).
+rs_refused() { local o=$1 want=$2; [[ $o == *"$want"* && $o != *$'\nrc=0\n'* && $o == *$'\n--' ]] || { printf '%s\n' "$o"; return 1; }; }
+t "restore : sans argument → usage" rs_refused "$(rs "")" "usage : "
+t "restore : archive absente → refus" rs_refused "$(rs "$rsd/absente.tar.gz")" "absente.tar.gz"
+t "restore : archive illisible → refus" rs_refused "$(rs "$rsd/corrompue.tar.gz")" "illisible"
+t "restore : archive sans env → refus" rs_refused "$(rs "$rsd/sans-env.tar.gz")" "illisible"
+t "restore : env sans STALMAIL_VERSION → refus" rs_refused "$(rs "$rsd/sans-version.tar.gz")" "STALMAIL_VERSION"
+rs_old() { local o; o=$(RS_NOENV=1 rs "$rsd/ancienne.tar.gz"); rs_refused "$o" "Sauvegarde d'avant la 1.0.0" && [[ $o != *"installez d"* ]]; }
+t "restore : version 0.4.2 → renvoi au README, avant la consigne d'installation" rs_old
+t "restore : pas de .env → installez d'abord" rs_refused "$(RS_NOENV=1 rs "$rsd/autre.tar.gz")" "installez d'abord : ./install.sh, puis relancez"
+t "restore : assistant web actif → refus" rs_refused "$(RS_SETUP=1 rs "$rsd/autre.tar.gz")" "assistant"
+t "restore : étiquette absente → git fetch --tags" rs_refused "$(RS_TAG=0 rs "$rsd/autre.tar.gz")" "git fetch --tags"
+t "restore : étiquette non ancêtre → refus" rs_refused "$(RS_ANC=0 rs "$rsd/autre.tar.gz")" "1.7.0"
+out=$(RS_NO=1 rs "$rsd/20261229T101500Z.tar.gz")
+t "restore : confirmation refusée → rien modifié" rs_refused "$out" "annulé"
+t "restore : invite avec la date, la version et l'avertissement" bash -c \
+  '[[ $1 == *"invite : "*"29/12/2026 à 10:15"*"1.7.1"*"courrier reçu depuis"* ]] || { echo "$1"; exit 1; }' _ "$out"
+out=$(STALMAIL_ASSUME_YES=1 rs "$rsd/20261229T101500Z.tar.gz")
+t "restore même version : sauvegarde, restauration, redémarrage, santé, sans checkout" eq "${out#*$'\n'rc=}" "0
+--
+do_backup
+compose down
+restore_backup $rsd/20261229T101500Z.tar.gz
+compose up -d --build --force-recreate --wait
+health"
+out=$(STALMAIL_ASSUME_YES=1 rs "$rsd/autre.tar.gz")
+t "restore autre version : checkout entre compose down et restore_backup" eq "${out#*$'\n'rc=}" "0
+--
+do_backup
+compose down
+git checkout -q v1.7.0
+restore_backup $rsd/autre.tar.gz
+compose up -d --build --force-recreate --wait
+health"
+t "restore autre version : retour à la dernière version annoncé" bash -c '[[ $1 == *"upgrade latest"* ]]' _ "$out"
+out=$(RS_RB=1 STALMAIL_ASSUME_YES=1 rs "$rsd/autre.tar.gz")
+t "restore : restore_backup en échec → rc ≠ 0, archive d'avant nommée, pas de santé" bash -c \
+  '[[ $1 == *"backups/avant.tar.gz"* && $1 == *"git checkout main"* && $1 != *$'"'"'\nrc=0\n'"'"'* && $1 != *health* ]] || { echo "$1"; exit 1; }' _ "$out"
+out=$(RS_HC=1 STALMAIL_ASSUME_YES=1 rs "$rsd/autre.tar.gz")
+t "restore : santé en échec → rc ≠ 0, archive d'avant nommée" bash -c \
+  '[[ $1 == *"backups/avant.tar.gz"* && $1 != *$'"'"'\nrc=0\n'"'"'* && $1 == *health ]] || { echo "$1"; exit 1; }' _ "$out"
+out=$(RS_CO=1 STALMAIL_ASSUME_YES=1 rs "$rsd/autre.tar.gz")
+t "restore : git checkout en échec → services relancés, rien restauré" eq "${out#*$'\n'rc=}" "1
+--
+do_backup
+compose down
+git checkout -q v1.7.0
+compose up -d --wait"
+t "restore : git checkout en échec → modifications locales évoquées" bash -c '[[ $1 == *"git status"* ]]' _ "$out"
+# Ctrl-C pendant la restauration des volumes : consigne de reprise avec l'archive d'avant
+t "restore : INT pendant restore_backup → consigne avec l'archive d'avant" bash -c '
+  source ./install.sh; set +e
+  d=$(mktemp -d); cd "$d"; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env; : >"$ENV_FILE"; echo 1.7.1 >VERSION
+  load_env() { :; }; migration_interrupted_check() { :; }; setup_alive() { return 1; }
+  do_backup() { echo backups/avant.tar.gz; }; compose() { :; }; health_check_on_disk() { :; }
+  out=$( (me=$BASHPID; restore_backup() { kill -INT "$me"; sleep 1; }; STALMAIL_ASSUME_YES=1 cmd_restore "$1") 2>&1 )
+  [[ $out == *"backups/avant.tar.gz"* && $out != *"restaurée"* ]] || { echo "$out"; exit 1; }' _ "$rsd/20261229T101500Z.tar.gz"
+t "restore : sous-commande" grep -q '^    restore) shift; cmd_restore' install.sh
+
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

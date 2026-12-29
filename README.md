@@ -77,6 +77,7 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 | `./install.sh dns` | Publication automatique des enregistrements DNS par Stalwart chez votre fournisseur (voir ci-dessous) |
 | `./install.sh mta-sts enforce` | MTA-STS en mode strict, après observation des rapports TLS-RPT (`testing` pour revenir) |
 | `./install.sh backup` | Arrêt de Stalwart quelques secondes, archive `backups/<date>.tar.gz` (données, configuration, `.env`) |
+| `./install.sh restore backups/<date>.tar.gz` | Remplace les données actuelles par celles d'une sauvegarde, sur la version de stalmail qui l'a écrite (voir ci-dessous) |
 | `docker compose logs stalwart` | Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC |
 | `./install.sh upgrade <version>` ou `upgrade latest` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec. Les versions intermédiaires obligatoires sont passées automatiquement, avec une seule confirmation ; en cas d'échec, l'installation s'arrête sur la dernière version saine |
 
@@ -87,6 +88,18 @@ Depuis 0.4.2, `upgrade` n'installe que des versions signées par une clé listé
 ### Sauvegardes hors du serveur
 
 `backups/` reste sur le serveur : copiez les archives ailleurs, par exemple avec [restic](https://restic.net) ou [rclone](https://rclone.org). Elles contiennent `.env` (secrets) : chiffrez la destination.
+
+### Restaurer une sauvegarde
+
+1. Copiez l'archive dans `backups/` si elle n'y est plus (par exemple depuis votre copie hors du serveur).
+2. `./install.sh restore backups/<date>.tar.gz`, puis confirmez.
+
+`restore` vérifie l'archive et refuse avant tout changement si elle est illisible, si elle vient d'une version d'avant la 1.0.0 (voir « Sauvegarde d'avant la 1.0.0 » plus bas), si l'assistant web est en cours ou si la version qui l'a écrite n'est pas une version antérieure de cette installation (étiquette absente : `git fetch --tags`, puis relancez). Ensuite il sauvegarde l'état actuel dans `backups/` (archive nommée à l'écran), arrête les services, repasse le dépôt sur la version qui a écrit l'archive si elle diffère de la version actuelle (`git checkout v<version>`), remplace les données et `.env`, redémarre et vérifie l'installation. Le courrier reçu depuis la date de l'archive est remplacé : il reste dans la sauvegarde de l'état actuel.
+
+- **Serveur neuf** : installez d'abord stalmail (`./install.sh`), puis restaurez.
+- **Pas de sauvegarde planifiée pendant une restauration** : suspendez une éventuelle tâche cron de `./install.sh backup` le temps de l'opération.
+- **En cas d'échec**, le message donne la commande à relancer et l'archive de l'état d'avant ; la restauration peut être relancée.
+- **Revenir ensuite à la dernière version** : `./install.sh upgrade latest` (le courrier reçu entre-temps est gardé).
 
 ### Clés DKIM
 
