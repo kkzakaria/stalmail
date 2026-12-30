@@ -5,7 +5,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
-## [1.7.1] - 2026-12-29
+## [1.7.1] - 2026-12-30
 
 ### Corrigé
 - Webmail : retirer un expéditeur déjà retiré ailleurs compte comme réussi.
