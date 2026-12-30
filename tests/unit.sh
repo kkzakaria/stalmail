@@ -281,7 +281,7 @@ t "INT pendant la sauvegarde : Stalwart redémarré" bash -c '
   source ./install.sh; set +e
   STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
   calls=$(mktemp)
-  compose() { echo "compose $*" >>"$calls"; }
+  compose() { [[ $1 == ps ]] && { echo id; return; }; echo "compose $*" >>"$calls"; }
   docker() { kill -INT "$BASHPID"; sleep 1; }
   wait_http() { :; }
   ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
@@ -293,7 +293,7 @@ t "INT pendant compose start : Stalwart redémarré de nouveau" bash -c '
   source ./install.sh; set +e
   STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
   calls=$(mktemp); flag=$(mktemp -u)
-  compose() { echo "compose $*" >>"$calls"; if [[ $1 == start && ! -e $flag ]]; then : >"$flag"; kill -INT "$BASHPID"; sleep 1; fi; }
+  compose() { [[ $1 == ps ]] && { echo id; return; }; echo "compose $*" >>"$calls"; if [[ $1 == start && ! -e $flag ]]; then : >"$flag"; kill -INT "$BASHPID"; sleep 1; fi; }
   docker() { :; }
   wait_http() { :; }
   ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
@@ -305,7 +305,7 @@ t "INT pendant compose stop : Stalwart redémarré" bash -c '
   source ./install.sh; set +e
   STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
   calls=$(mktemp)
-  compose() { echo "compose $*" >>"$calls"; if [[ $1 == stop ]]; then kill -INT "$BASHPID"; fi; }
+  compose() { [[ $1 == ps ]] && { echo id; return; }; echo "compose $*" >>"$calls"; if [[ $1 == stop ]]; then kill -INT "$BASHPID"; fi; }
   docker() { :; }
   wait_http() { :; }
   ( cd "$(mktemp -d)" && do_backup ) >/dev/null 2>&1
@@ -1301,7 +1301,7 @@ t "HUP pendant la sauvegarde : Stalwart redémarré" bash -c '
   source ./install.sh; set +e
   STALMAIL_DIR=$PWD; ENV_FILE=$(mktemp); API_URL=http://x
   calls=$(mktemp)
-  compose() { echo "compose $*" >>"$calls"; }
+  compose() { [[ $1 == ps ]] && { echo id; return; }; echo "compose $*" >>"$calls"; }
   docker() { kill -HUP "$BASHPID"; sleep 1; }
   wait_http() { :; }
   ( cd "$(mktemp -d)" && do_backup stalwart-etc stalwart-data ) >/dev/null 2>&1
@@ -1883,11 +1883,12 @@ rs_archive() {
 }
 # rs ARCHIVE : cmd_restore avec des faux ; sortie, « rc=N », puis « -- » et les appels qui modifient quelque chose.
 # Réglages : RS_NOENV=1 (pas de .env), RS_TAG=0 (étiquette absente), RS_ANC=0 (non ancêtre), RS_CO=1 (checkout en échec), RS_RB=1 / RS_HC=1
-# (restore_backup / santé en échec), RS_NO=1 (confirmation refusée, invite affichée), RS_SETUP=1 (assistant actif).
+# (restore_backup / santé en échec), RS_NO=1 (confirmation refusée, invite affichée), RS_SETUP=1 (assistant actif),
+# RS_BK=1 (do_backup en échec), RS_LOG=1 (backups/restore.log affiché à la fin).
 rs() {
   RS_ARCHIVE=$1 bash -c '
     source ./install.sh; set +e
-    d=$(mktemp -d); cd "$d"; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env
+    d=$(mktemp -d); cd "$d"; mkdir backups; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env
     [[ ${RS_NOENV:-} == 1 ]] || : >"$ENV_FILE"
     echo 1.7.1 >VERSION
     calls=$(mktemp)
@@ -1896,12 +1897,13 @@ rs() {
         rev-parse) [[ ${RS_TAG:-1} == 1 ]] ;; merge-base) [[ ${RS_ANC:-1} == 1 ]] ;; symbolic-ref) echo main ;;
         *) echo "git $*" >>"$calls"; [[ ${RS_CO:-} != 1 ]] ;; esac; }
     if [[ ${RS_NO:-} == 1 ]]; then confirm() { echo "invite : $1"; die annulé; }; fi
-    do_backup() { echo do_backup >>"$calls"; echo backups/avant.tar.gz; }
+    do_backup() { echo do_backup >>"$calls"; [[ ${RS_BK:-} != 1 ]] && echo backups/avant.tar.gz; }
     compose() { echo "compose $*" >>"$calls"; }
     restore_backup() { echo "restore_backup $1" >>"$calls"; [[ ${RS_RB:-} != 1 ]]; }
     health_check_on_disk() { echo health >>"$calls"; [[ ${RS_HC:-} != 1 ]]; }
     out=$( (cmd_restore "$RS_ARCHIVE") 2>&1 ); rc=$?
-    printf "%s\nrc=%s\n--\n" "$out" "$rc"; cat "$calls"'
+    printf "%s\nrc=%s\n--\n" "$out" "$rc"; cat "$calls"
+    [[ ${RS_LOG:-} != 1 ]] || cat backups/restore.log'
 }
 rsd=$(mktemp -d)
 rs_archive "$rsd/20261229T101500Z.tar.gz" "STALMAIL_VERSION='1.7.1'"
@@ -1945,6 +1947,13 @@ restore_backup $rsd/autre.tar.gz
 compose up -d --build --force-recreate --wait
 health"
 t "restore autre version : retour à la dernière version annoncé" bash -c '[[ $1 == *"upgrade latest"* ]]' _ "$out"
+t "restore autre version : annulation par git checkout de la version d'avant" \
+  has "$out" "git checkout main, puis ./install.sh restore backups/avant.tar.gz"
+t "restore autre version : version d'avant dans la ligne « terminée » du journal" bash -c \
+  '[[ $1 == *"terminée"*"git checkout main, puis ./install.sh restore"* ]] || { echo "$1"; exit 1; }' _ "$(RS_LOG=1 STALMAIL_ASSUME_YES=1 rs "$rsd/autre.tar.gz")"
+out=$(RS_BK=1 STALMAIL_ASSUME_YES=1 rs "$rsd/autre.tar.gz")
+t "restore : do_backup en échec → refus, état de Stalwart à vérifier, aucun compose down" bash -c \
+  '[[ $1 == *"docker compose ps"* && $1 != *$'"'"'\nrc=0\n'"'"'* && ${1#*$'"'"'\n--\n'"'"'} == do_backup ]] || { echo "$1"; exit 1; }' _ "$out"
 out=$(RS_RB=1 STALMAIL_ASSUME_YES=1 rs "$rsd/autre.tar.gz")
 t "restore : restore_backup en échec → rc ≠ 0, archive d'avant nommée, pas de santé" bash -c \
   '[[ $1 == *"backups/avant.tar.gz"* && $1 == *"git checkout main"* && $1 != *$'"'"'\nrc=0\n'"'"'* && $1 != *health* ]] || { echo "$1"; exit 1; }' _ "$out"
@@ -1975,6 +1984,24 @@ t "restore : HUP pendant restore_backup → ignoré, restauration terminée" bas
   do_backup() { echo backups/avant.tar.gz; }; compose() { :; }; health_check_on_disk() { :; }
   out=$( (me=$BASHPID; restore_backup() { kill -HUP "$me"; sleep 1; }; STALMAIL_ASSUME_YES=1 cmd_restore "$1") 2>&1 ); rc=$?
   [[ $rc == 0 && $out == *"restaurée"* ]] && grep -q "terminée.*backups/avant.tar.gz" backups/restore.log || { echo "rc=$rc $out"; exit 1; }' _ "$rsd/20261229T101500Z.tar.gz"
+# Coupure d'une session sans terminal : SIGPIPE ignoré, la restauration va au bout
+t "restore : PIPE pendant restore_backup → ignoré, restauration terminée" bash -c '
+  source ./install.sh; set +e
+  d=$(mktemp -d); cd "$d"; mkdir backups; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env; : >"$ENV_FILE"; echo 1.7.1 >VERSION
+  load_env() { :; }; migration_interrupted_check() { :; }; setup_alive() { return 1; }
+  do_backup() { echo backups/avant.tar.gz; }; compose() { :; }; health_check_on_disk() { :; }
+  out=$( (me=$BASHPID; restore_backup() { kill -PIPE "$me"; sleep 1; }; STALMAIL_ASSUME_YES=1 cmd_restore "$1") 2>&1 ); rc=$?
+  [[ $rc == 0 && $out == *"restaurée"* ]] || { echo "rc=$rc $out"; exit 1; }' _ "$rsd/20261229T101500Z.tar.gz"
+# Vrai do_backup sur une pile arrêtée (docker compose down, reprise de restore) : archive écrite, Stalwart non relancé
+t "do_backup : pile arrêtée → archive écrite, pas de compose start ni d'attente" bash -c '
+  source ./install.sh; set +e
+  d=$(mktemp -d); cd "$d"; STALMAIL_DIR=$d; ENV_FILE=$d/.env; echo "STALMAIL_VERSION=1.7.1" >"$ENV_FILE"; API_URL=http://x
+  calls=$(mktemp)
+  compose() { echo "compose $*" >>"$calls"; [[ $1 != start ]]; }
+  docker() { echo volumes; }
+  wait_http() { echo wait_http >>"$calls"; }
+  a=$(do_backup 2>/dev/null); rc=$?
+  [[ $rc == 0 && -s $a ]] && tar tzf "$a" | grep -qx env && ! grep -qE "compose start|wait_http" "$calls" || { echo "rc=$rc"; cat "$calls"; exit 1; }'
 t "restore : échec consigné dans backups/restore.log" bash -c '
   source ./install.sh; set +e
   d=$(mktemp -d); cd "$d"; mkdir backups; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env; : >"$ENV_FILE"; echo 1.7.1 >VERSION

@@ -353,6 +353,12 @@ t "restore : santé OK" healthy
 t "restore : état d'avant sauvegardé (une archive de plus)" test "$(nb_archives)" = "$((before + 1))"
 t "restore : état d'avant nommé" grep -q "état d'avant est sauvegardé dans backups/" out-restore.txt
 t "restore : même version, pas de changement de commit" test "$(git rev-parse HEAD)" = "$head_before"
+# Reprise sur une pile arrêtée (après un échec ou un docker compose down) : la sauvegarde d'avant ne relance pas Stalwart
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; compose down' >/dev/null 2>&1
+t "restore pile arrêtée : aucun conteneur avant" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; [[ -z $(compose ps -aq) ]]'
+if ./install.sh restore "$archive" >out-restore-down.txt 2>&1; then rc=0; else rc=$?; cat out-restore-down.txt; fi
+t "restore pile arrêtée : réussi" test "$rc" = 0
+t "restore pile arrêtée : santé OK" healthy
 add_user restoretest
 before=$(nb_archives)
 archive_as "$archive" "$TMPDIR/ancienne.tar.gz" 0.4.2

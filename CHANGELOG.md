@@ -12,7 +12,7 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 - Webmail : une règle qui copie vers un dossier affiche le nom du dossier ; une étiquette supprimée est signalée comme telle.
 - Webmail : « Arrêter le transfert » refusé faute de droit le dit clairement.
 - Webmail : les cartes « Réponse automatique » et « Transfert » sont à jour après « Annuler » d'un rappel.
-- Webmail : la confirmation du transfert est conservée.
+- Webmail : la confirmation du transfert reste affichée quand l'enregistrement relit une règle modifiée ailleurs.
 - Webmail : la note « Modification non enregistrée » est annoncée aux lecteurs d'écran.
 
 ### Ajouté

@@ -1421,24 +1421,29 @@ ALPINE=alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e2
 
 # Volumes de Stalwart $1 et $2 (par défaut ceux de la 1.0 ; la migration sauvegarde ceux de la 0.16).
 do_backup() {
-  local etc=${1:-stalwart-v1-etc} data=${2:-stalwart-v1-data} ts dir out
+  local etc=${1:-stalwart-v1-etc} data=${2:-stalwart-v1-data} ts dir out ps running=1
   ts=$(date -u +%Y%m%dT%H%M%SZ) || die "date indisponible"
   mkdir -p backups || die "création de backups/ impossible"
   dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
   out=$(backup_path backups "$ts") || die "nom d'archive impossible"
+  # Pile arrêtée (restore après un échec, docker compose down) : Stalwart n'est pas relancé, compose start échouerait
+  # faute de conteneur. ps en échec : relancé comme avant.
+  if ps=$(compose ps -q --status running stalwart 2>/dev/null) && [[ -z $ps ]]; then running=""; fi
   info "Sauvegarde : arrêt de Stalwart…" >&2
   # Armé avant l'arrêt (gracieux, plusieurs secondes) : compose start sur un conteneur actif ne fait rien.
-  trap 'compose start stalwart >/dev/null 2>&1; exit 130' INT TERM HUP
+  trap '[[ -z $running ]] || compose start stalwart >/dev/null 2>&1; exit 130' INT TERM HUP
   compose stop stalwart >/dev/null || { trap - INT TERM HUP; die "impossible d'arrêter Stalwart : sauvegarde annulée"; }
   if ! docker run --rm -v "${PROJECT}_$etc:/v/etc:ro" -v "${PROJECT}_$data:/v/data:ro" "$ALPINE" \
       tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
-    compose start stalwart >/dev/null
+    [[ -z $running ]] || compose start stalwart >/dev/null
     trap - INT TERM HUP
     die "sauvegarde des volumes impossible"
   fi
-  compose start stalwart >/dev/null || { trap - INT TERM HUP; die "Stalwart ne redémarre pas après la sauvegarde"; }
+  if [[ -n $running ]]; then
+    compose start stalwart >/dev/null || { trap - INT TERM HUP; die "Stalwart ne redémarre pas après la sauvegarde"; }
+  fi
   trap - INT TERM HUP
-  wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
+  [[ -z $running ]] || wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
   if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
     rm -f "$out.part"
     die "écriture de l'archive de sauvegarde impossible (espace disque ?)"
@@ -1956,7 +1961,7 @@ restore_log_die() { restore_log "$*"; die "$*"; }
 # Restauration de la sauvegarde $1, sur la version de stalmail qui l'a écrite (git checkout si elle diffère de VERSION).
 # Tous les contrôles avant toute modification ; l'état actuel est sauvegardé avant d'être écrasé.
 cmd_restore() {
-  local archive=${1:-} self dir ver cur when prev_ref="" before manual
+  local archive=${1:-} self dir ver cur when prev_ref="" before manual undo
   [[ -n $archive ]] || die "usage : $0 restore <archive>"
   # git checkout peut réécrire ce script : on s'exécute depuis une copie.
   if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
@@ -1993,12 +1998,12 @@ cmd_restore() {
     when="$archive"
   fi
   confirm "Restaurer la sauvegarde $when (stalmail $ver) ? Les données actuelles, dont le courrier reçu depuis, seront remplacées (elles sont d'abord sauvegardées)."
-  before=$(do_backup) || die "sauvegarde de l'état actuel impossible : restauration annulée, rien n'a été modifié"
+  before=$(do_backup) || die "sauvegarde de l'état actuel impossible : restauration annulée, données non modifiées ; vérifiez que Stalwart tourne (docker compose ps)"
   manual="restauration de $archive inachevée ; l'état d'avant est sauvegardé dans $before. Pour réessayer : ${prev_ref:+git checkout $prev_ref, puis }./install.sh restore $archive ; pour revenir à l'état d'avant : ${prev_ref:+git checkout $prev_ref, puis }./install.sh restore $before"
   # Coupure SSH ignorée (aussi par docker, compose et health-check) : la restauration va au bout ; messages aussi
-  # écrits dans backups/restore.log, puisque le terminal peut être mort.
+  # écrits dans backups/restore.log, puisque le terminal peut être mort. PIPE : coupure d'une session sans terminal.
   trap 'trap - INT TERM; restore_log_die "$manual"' INT TERM
-  trap '' HUP
+  trap '' HUP PIPE
   compose down >/dev/null || restore_log_die "$manual"
   if [[ -n $prev_ref ]] && ! git checkout -q "v$ver"; then
     compose up -d --wait >/dev/null 2>&1 || true
@@ -2010,10 +2015,11 @@ cmd_restore() {
   compose up -d --build --force-recreate --wait >/dev/null || restore_log_die "$manual"
   # Santé jugée par le install.sh de la version restaurée.
   health_check_on_disk || restore_log_die "$manual"
-  trap - INT TERM HUP
-  restore_log "restauration de $archive terminée (stalmail $ver) ; état d'avant : $before"
+  trap - INT TERM HUP PIPE
+  undo="${prev_ref:+ ; pour annuler ou restaurer une autre sauvegarde : git checkout $prev_ref, puis ./install.sh restore <archive>}"
+  restore_log "restauration de $archive terminée (stalmail $ver) ; état d'avant : $before$undo"
   info "Sauvegarde $archive restaurée (stalmail $ver) ; l'état d'avant est sauvegardé dans $before"
-  [[ -z $prev_ref ]] || info "Pour revenir ensuite à la dernière version : ./install.sh upgrade latest"
+  [[ -z $prev_ref ]] || info "Pour annuler ou restaurer une autre sauvegarde : git checkout $prev_ref, puis ./install.sh restore $before (ou une autre archive) ; pour revenir à la dernière version : ./install.sh upgrade latest"
 }
 
 # Contrôle de santé seul (sous-commande interne health-check : bilan d'échec de cmd_upgrade d'une autre version).
