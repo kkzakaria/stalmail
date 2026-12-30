@@ -14,21 +14,21 @@ import { ConfirmModal } from './Modal';
 import { RuleEditor } from './RuleEditor';
 import { Card, Row, Switch } from './Settings';
 
-interface Loaded<T> { data: T | null; failed: boolean }
+interface Loaded<T> { data: T | null; failed: boolean; n: number } // n : numéro de la dernière lecture réussie
 
 type Setter<T> = (v: T | ((prev: T) => T)) => void;
 
-function useLoad<T>(load: () => Promise<T>, dep: unknown): [Loaded<T>, (v: T | ((prev: T) => T)) => void] {
-  const [s, setS] = useState<Loaded<T>>({ data: null, failed: false });
+function useLoad<T>(load: () => Promise<T>, dep: unknown[]): [Loaded<T>, (v: T | ((prev: T) => T)) => void] {
+  const [s, setS] = useState<Loaded<T>>({ data: null, failed: false, n: 0 });
   useEffect(() => {
     let off = false;
     load().then(
-      (data) => !off && setS({ data, failed: false }),
-      () => !off && setS({ data: null, failed: true }),
+      (data) => !off && setS((p) => ({ data, failed: false, n: p.n + 1 })),
+      () => !off && setS((p) => (p.data == null ? { ...p, failed: true } : p)), // relecture en échec : on garde la donnée chargée
     );
     return () => { off = true; };
-  }, [dep]); // eslint-disable-line react-hooks/exhaustive-deps
-  return [s, (v) => setS((p) => ({ data: typeof v === 'function' ? (v as (prev: T) => T)(p.data as T) : v, failed: false }))];
+  }, dep); // eslint-disable-line react-hooks/exhaustive-deps
+  return [s, (v) => setS((p) => ({ ...p, data: typeof v === 'function' ? (v as (prev: T) => T)(p.data as T) : v, failed: false }))];
 }
 
 // Carte titrée (région nommée) ; chargement en cours ou échec : phrase à la place du contenu.
@@ -90,7 +90,7 @@ function VacationForm({ api, initial, onToast, onChange }: { api: FiltersApi; in
       <Row title={t.filters.vacationEnable} desc={t.filters.vacationEnableDesc}>
         <Switch on={on} label={t.filters.vacationEnable} onChange={setOn} />
       </Row>
-      {on !== saved && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{t.filters.unsaved}</div>}
+      <div className="set-row-desc" role="status" style={{ padding: on !== saved ? '0 16px 8px' : 0 }}>{on !== saved && t.filters.unsaved}</div>
       <Row title={t.filters.datesDesc}>
         <label>{t.filters.from} <input type="date" className="set-input" style={{ minWidth: 0 }} value={from} onChange={(e) => setFrom(e.target.value)} /></label>{' '}
         <label>{t.filters.to} <input type="date" className="set-input" style={{ minWidth: 0 }} value={to} onChange={(e) => setTo(e.target.value)} /></label>
@@ -144,10 +144,9 @@ function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChan
       const cur = globalForward(fresh);
       const adds = !cur || !cur.rule.isEnabled;
       if (adds && !canAddForward(fresh.filter((r) => r.id !== cur?.rule.id), 1)) return setErr(L.max);
-      setRules(fresh);
       // confirmation à l'activation, au changement d'adresse ou quand la copie est retirée ; sinon on enregistre directement
       if (adds || cur!.to !== p.to || (!keep && cur!.keepCopy)) setConfirm(p.to);
-      else await apply(p.to);
+      else { setRules(fresh); await apply(p.to); }
     } catch (e) {
       setErr(forwardError(e));
     } finally {
@@ -183,7 +182,7 @@ function ForwardForm({ api, rules, setRules, mine, foreignSieve, onToast, onChan
       <Row title={L.enable} desc={L.enableDesc}>
         <Switch on={on} label={L.enable} onChange={setOn} />
       </Row>
-      {on !== saved && <div className="set-row-desc" style={{ padding: '0 16px 8px' }}>{t.filters.unsaved}</div>}
+      <div className="set-row-desc" role="status" style={{ padding: on !== saved ? '0 16px 8px' : 0 }}>{on !== saved && t.filters.unsaved}</div>
       <Row stacked title={L.to}>
         <input className="set-input" type="email" aria-label={L.to} value={to} onChange={(e) => { setTo(e.target.value); setErr(null); }} />
       </Row>
@@ -438,13 +437,13 @@ function Rules({ api, rules, setRules, mine, mailboxes, labels, ensureArchive, e
 
 export function FiltersPanel(p: {
   api: FiltersApi; mailboxes: Mailbox[]; labels: Label[]; onToast: (m: string, action?: ToastAction) => void; mine: string[];
-  onVacationChange: (v: Vacation) => void; onForwardChange: (f: GlobalForward | null) => void; editRule: RuleForm | null; onEditRuleDone: () => void; ensureArchive: () => Promise<string>;
+  onVacationChange: (v: Vacation) => void; onForwardChange: (f: GlobalForward | null) => void; editRule: RuleForm | null; onEditRuleDone: () => void; ensureArchive: () => Promise<string>; vacationRev: number; rulesRev: number;
 }) {
-  const [sieve] = useLoad(() => p.api.foreignSieve(), p.api);
-  const [vacation] = useLoad(() => p.api.vacation(), p.api);
-  const [rules, setRules] = useLoad(() => p.api.rules(), p.api);
-  const [blocked, setBlocked] = useLoad(() => p.api.senders('blocked'), p.api);
-  const [safe, setSafe] = useLoad(() => p.api.senders('safe'), p.api);
+  const [sieve] = useLoad(() => p.api.foreignSieve(), [p.api]);
+  const [vacation] = useLoad(() => p.api.vacation(), [p.api, p.vacationRev]);
+  const [rules, setRules] = useLoad(() => p.api.rules(), [p.api, p.rulesRev]);
+  const [blocked, setBlocked] = useLoad(() => p.api.senders('blocked'), [p.api]);
+  const [safe, setSafe] = useLoad(() => p.api.senders('safe'), [p.api]);
   return (
     <>
       {sieve.data && (
@@ -454,10 +453,10 @@ export function FiltersPanel(p: {
         </div>
       )}
       <Section title={t.filters.vacation} state={vacation}>
-        {(v) => <VacationForm api={p.api} initial={v} onToast={p.onToast} onChange={p.onVacationChange} />}
+        {(v) => <VacationForm api={p.api} key={vacation.n} initial={v} onToast={p.onToast} onChange={p.onVacationChange} />}
       </Section>
       <Section title={t.filters.forward.title} state={rules}>
-        {(list) => <ForwardForm key={globalForward(list)?.rule.id ?? 'new'} api={p.api} rules={list} setRules={setRules} mine={p.mine} foreignSieve={!!sieve.data} onToast={p.onToast} onChange={p.onForwardChange} />}
+        {(list) => <ForwardForm key={`${globalForward(list)?.rule.id ?? 'new'}-${rules.n}`} api={p.api} rules={list} setRules={setRules} mine={p.mine} foreignSieve={!!sieve.data} onToast={p.onToast} onChange={p.onForwardChange} />}
       </Section>
       <Rules api={p.api} rules={rules} setRules={setRules} mine={p.mine} mailboxes={p.mailboxes} labels={p.labels} ensureArchive={p.ensureArchive} editRule={p.editRule} onEditRuleDone={p.onEditRuleDone} />
       <SenderCard api={p.api} kind="blocked" own={blocked} setOwn={setBlocked} other={safe} setOther={setSafe} onToast={p.onToast} />

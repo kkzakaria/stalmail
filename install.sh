@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stalmail — installe et exploite un serveur mail Stalwart + le webmail stalmail-web.
-# Usage : ./install.sh [install|setup-web|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]
+# Usage : ./install.sh [install|setup-web|status|dns|mta-sts <enforce|testing>|backup|restore <archive>|upgrade <version|latest>]
 # shellcheck disable=SC2154,SC2034  # variables de .env chargées dynamiquement par load_env; PROJECT utilisé par les tâches suivantes
 set -euo pipefail
 umask 077
@@ -1421,24 +1421,29 @@ ALPINE=alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e2
 
 # Volumes de Stalwart $1 et $2 (par défaut ceux de la 1.0 ; la migration sauvegarde ceux de la 0.16).
 do_backup() {
-  local etc=${1:-stalwart-v1-etc} data=${2:-stalwart-v1-data} ts dir out
+  local etc=${1:-stalwart-v1-etc} data=${2:-stalwart-v1-data} ts dir out ps running=1
   ts=$(date -u +%Y%m%dT%H%M%SZ) || die "date indisponible"
   mkdir -p backups || die "création de backups/ impossible"
   dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
   out=$(backup_path backups "$ts") || die "nom d'archive impossible"
+  # Aucun conteneur Stalwart (docker compose down, restore après un échec) : pas de relance, compose start échouerait.
+  # Conteneur présent dans tout autre état (restarting, paused, exited…) ou ps en échec : relancé comme avant.
+  if ps=$(compose ps -aq stalwart 2>/dev/null) && [[ -z $ps ]]; then running=""; fi
   info "Sauvegarde : arrêt de Stalwart…" >&2
   # Armé avant l'arrêt (gracieux, plusieurs secondes) : compose start sur un conteneur actif ne fait rien.
-  trap 'compose start stalwart >/dev/null 2>&1; exit 130' INT TERM HUP
+  trap '[[ -z $running ]] || compose start stalwart >/dev/null 2>&1; exit 130' INT TERM HUP
   compose stop stalwart >/dev/null || { trap - INT TERM HUP; die "impossible d'arrêter Stalwart : sauvegarde annulée"; }
   if ! docker run --rm -v "${PROJECT}_$etc:/v/etc:ro" -v "${PROJECT}_$data:/v/data:ro" "$ALPINE" \
       tar czf - -C /v etc data >"$dir/volumes.tar.gz"; then
-    compose start stalwart >/dev/null
+    [[ -z $running ]] || compose start stalwart >/dev/null
     trap - INT TERM HUP
     die "sauvegarde des volumes impossible"
   fi
-  compose start stalwart >/dev/null || { trap - INT TERM HUP; die "Stalwart ne redémarre pas après la sauvegarde"; }
+  if [[ -n $running ]]; then
+    compose start stalwart >/dev/null || { trap - INT TERM HUP; die "Stalwart ne redémarre pas après la sauvegarde"; }
+  fi
   trap - INT TERM HUP
-  wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
+  [[ -z $running ]] || wait_http "$API_URL/.well-known/jmap" || warn "Stalwart tarde à redémarrer après la sauvegarde"
   if ! { cp "$ENV_FILE" "$dir/env" && (umask 077; tar czf "$out.part" -C "$dir" volumes.tar.gz env) && mv "$out.part" "$out"; }; then
     rm -f "$out.part"
     die "écriture de l'archive de sauvegarde impossible (espace disque ?)"
@@ -1448,11 +1453,15 @@ do_backup() {
   printf '%s\n' "$out"
 }
 
+# Archive $1 extraite dans $2 et vérifiée (volumes.tar.gz valide, env non vide).
+backup_extract() {
+  { tar xzf "$1" -C "$2" && gzip -t "$2/volumes.tar.gz" && tar tzf "$2/volumes.tar.gz" >/dev/null && [[ -s $2/env ]]; } 2>/dev/null
+}
+
 restore_backup() {
   local archive=$1 etc=${2:-stalwart-v1-etc} data=${3:-stalwart-v1-data} dir
   dir=$(mktemp -d -p "$WORKDIR") || return 1
-  { tar xzf "$archive" -C "$dir" && gzip -t "$dir/volumes.tar.gz" && tar tzf "$dir/volumes.tar.gz" >/dev/null && [[ -s $dir/env ]]; } 2>/dev/null \
-    || die "sauvegarde $archive illisible : volumes non modifiés"
+  backup_extract "$archive" "$dir" || die "sauvegarde $archive illisible : volumes non modifiés"
   compose stop stalwart >/dev/null 2>&1 || { warn "impossible d'arrêter Stalwart : volumes non modifiés"; return 1; }
   docker run --rm -i -v "${PROJECT}_$etc:/v/etc" -v "${PROJECT}_$data:/v/data" "$ALPINE" \
     sh -c 'find /v/etc /v/data -mindepth 1 -delete && tar xzf - -C /v' <"$dir/volumes.tar.gz" \
@@ -1945,6 +1954,74 @@ cmd_upgrade() {
   if [[ $steps == *$'\n'* ]]; then info "Mise à jour vers $target terminée"; fi
 }
 
+# Ligne horodatée dans backups/restore.log (sans effet si l'écriture échoue).
+restore_log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" 2>/dev/null >>backups/restore.log || true; }
+restore_log_die() { restore_log "$*"; die "$*"; }
+
+# Restauration de la sauvegarde $1, sur la version de stalmail qui l'a écrite (git checkout si elle diffère de VERSION).
+# Tous les contrôles avant toute modification ; l'état actuel est sauvegardé avant d'être écrasé.
+cmd_restore() {
+  local archive=${1:-} self dir ver cur when prev_ref="" before manual undo
+  [[ -n $archive ]] || die "usage : $0 restore <archive>"
+  # git checkout peut réécrire ce script : on s'exécute depuis une copie.
+  if [[ -z ${STALMAIL_SELF_COPY:-} ]]; then
+    self=$(mktemp)
+    cp "$STALMAIL_DIR/install.sh" "$self"
+    rm -rf "$WORKDIR" # exec ne déclenche pas le trap EXIT
+    STALMAIL_SELF_COPY=$self STALMAIL_DIR=$STALMAIL_DIR exec bash "$self" restore "$archive"
+  fi
+  TMPFILES+=("$STALMAIL_SELF_COPY")
+  [[ -f $archive ]] || die "sauvegarde introuvable : $archive"
+  dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # copie de .env (secrets) : supprimée par le trap EXIT
+  backup_extract "$archive" "$dir" || die "sauvegarde $archive illisible : rien n'a été modifié"
+  ver=$(env_get STALMAIL_VERSION "$dir/env")
+  rm -rf "$dir" # restore_backup extrait l'archive à nouveau : pas de double occupation, copie des secrets effacée tôt
+  [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "sauvegarde $archive sans STALMAIL_VERSION valide : rien n'a été modifié"
+  ! version_lt 1.0.0 "$ver" \
+    || die "sauvegarde de stalmail $ver, d'avant la 1.0.0 : elle ne se restaure pas avec cette commande, voir « Sauvegarde d'avant la 1.0.0 » dans le README"
+  [[ -f $ENV_FILE ]] || die "aucune installation de stalmail ici : installez d'abord : ./install.sh, puis relancez ./install.sh restore $archive"
+  load_env
+  migration_interrupted_check
+  ! setup_alive || die "l'assistant web (./install.sh setup-web) est en cours : attendez qu'il se termine, puis relancez"
+  cur=$(<VERSION)
+  if [[ $ver != "$cur" ]]; then
+    git rev-parse -q --verify "refs/tags/v$ver" >/dev/null \
+      || die "version $ver (celle de la sauvegarde) introuvable dans le dépôt : récupérez les versions (git fetch --tags), puis relancez"
+    # Version déjà passée par cette installation, donc de confiance (pas de vérification de signature).
+    git merge-base --is-ancestor "v$ver^{commit}" HEAD \
+      || die "la version $ver (celle de la sauvegarde) n'est pas une version antérieure de cette installation : restauration refusée"
+    prev_ref=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
+  fi
+  if [[ ${archive##*/} =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2}) ]]; then
+    when="du ${BASH_REMATCH[3]}/${BASH_REMATCH[2]}/${BASH_REMATCH[1]} à ${BASH_REMATCH[4]}:${BASH_REMATCH[5]} UTC"
+  else
+    when="$archive"
+  fi
+  confirm "Restaurer la sauvegarde $when (stalmail $ver) ? Les données actuelles, dont le courrier reçu depuis, seront remplacées (elles sont d'abord sauvegardées)."
+  before=$(do_backup) || die "sauvegarde de l'état actuel impossible : restauration annulée, données non modifiées ; vérifiez que Stalwart tourne (docker compose ps)"
+  manual="restauration de $archive inachevée ; l'état d'avant est sauvegardé dans $before. Pour réessayer : ${prev_ref:+git checkout $prev_ref, puis }./install.sh restore $archive ; pour revenir à l'état d'avant : ${prev_ref:+git checkout $prev_ref, puis }./install.sh restore $before"
+  # Coupure SSH ignorée (aussi par docker, compose et health-check) : la restauration va au bout ; messages aussi
+  # écrits dans backups/restore.log, puisque le terminal peut être mort. PIPE : coupure d'une session sans terminal.
+  trap 'trap - INT TERM; restore_log_die "$manual"' INT TERM
+  trap '' HUP PIPE
+  compose down >/dev/null || restore_log_die "$manual"
+  if [[ -n $prev_ref ]] && ! git checkout -q "v$ver"; then
+    compose up -d --wait >/dev/null 2>&1 || true
+    restore_log_die "impossible de passer à la version $ver (modifications locales du dépôt ? git status) : rien n'a été restauré, services relancés sur la version $cur (docker compose ps pour vérifier)"
+  fi
+  # Sous-shell : un die de restore_backup doit aussi afficher la consigne de reprise.
+  (restore_backup "$archive") || restore_log_die "$manual"
+  # Image du webmail de la version restaurée reconstruite si elle a été supprimée (STALMAIL_VERSION du .env restauré).
+  compose up -d --build --force-recreate --wait >/dev/null || restore_log_die "$manual"
+  # Santé jugée par le install.sh de la version restaurée.
+  health_check_on_disk || restore_log_die "$manual"
+  trap - INT TERM HUP PIPE
+  undo="${prev_ref:+ ; pour annuler ou restaurer une autre sauvegarde : git checkout $prev_ref, puis ./install.sh restore <archive>}"
+  restore_log "restauration de $archive terminée (stalmail $ver) ; état d'avant : $before$undo"
+  info "Sauvegarde $archive restaurée (stalmail $ver) ; l'état d'avant est sauvegardé dans $before"
+  [[ -z $prev_ref ]] || info "Pour annuler ou restaurer une autre sauvegarde : git checkout $prev_ref, puis ./install.sh restore $before (ou une autre archive) ; pour revenir à la dernière version : ./install.sh upgrade latest"
+}
+
 # Contrôle de santé seul (sous-commande interne health-check : bilan d'échec de cmd_upgrade d'une autre version).
 cmd_health_check() {
   load_env
@@ -2421,6 +2498,7 @@ main() {
     mta-sts) shift; cmd_mta_sts "$@" ;;
     backup) cmd_backup ;;
     upgrade) shift; cmd_upgrade "$@" ;;
+    restore) shift; cmd_restore "$@" ;;
     post-upgrade) cmd_post_upgrade ;;
     wizard) shift; cmd_wizard "$@" ;; # interne
     health-check) cmd_health_check ;; # interne
@@ -2431,7 +2509,7 @@ main() {
       TMPFILES+=("$STALMAIL_SELF_COPY")
       cmd_apply_upgrade "$@" ;;
     setup-web) cmd_setup_web ;;
-    *) die "usage : $0 [install|setup-web|status|dns|mta-sts <enforce|testing>|backup|upgrade <version|latest>]" ;;
+    *) die "usage : $0 [install|setup-web|status|dns|mta-sts <enforce|testing>|backup|restore <archive>|upgrade <version|latest>]" ;;
   esac
 }
 

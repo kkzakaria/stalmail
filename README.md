@@ -77,6 +77,7 @@ Mode non interactif : exportez `MAIL_HOSTNAME`, `MAIL_DOMAIN`, `ADMIN_EMAIL` (et
 | `./install.sh dns` | Publication automatique des enregistrements DNS par Stalwart chez votre fournisseur (voir ci-dessous) |
 | `./install.sh mta-sts enforce` | MTA-STS en mode strict, après observation des rapports TLS-RPT (`testing` pour revenir) |
 | `./install.sh backup` | Arrêt de Stalwart quelques secondes, archive `backups/<date>.tar.gz` (données, configuration, `.env`) |
+| `./install.sh restore backups/<date>.tar.gz` | Remplace les données actuelles par celles d'une sauvegarde, sur la version de stalmail qui l'a écrite (voir ci-dessous) |
 | `docker compose logs stalwart` | Journaux de Stalwart : connexions, remises, contrôles SPF/DKIM/DMARC |
 | `./install.sh upgrade <version>` ou `upgrade latest` | Contrôle de santé, notes de migration, téléchargement des images, sauvegarde, mise à jour ; retour automatique à l'état précédent en cas d'échec. Les versions intermédiaires obligatoires sont passées automatiquement, avec une seule confirmation ; en cas d'échec, l'installation s'arrête sur la dernière version saine |
 
@@ -87,6 +88,20 @@ Depuis 0.4.2, `upgrade` n'installe que des versions signées par une clé listé
 ### Sauvegardes hors du serveur
 
 `backups/` reste sur le serveur : copiez les archives ailleurs, par exemple avec [restic](https://restic.net) ou [rclone](https://rclone.org). Elles contiennent `.env` (secrets) : chiffrez la destination.
+
+### Restaurer une sauvegarde
+
+1. Copiez l'archive dans `backups/` si elle n'y est plus (par exemple depuis votre copie hors du serveur).
+2. `./install.sh restore backups/<date>.tar.gz`, puis confirmez.
+
+`restore` vérifie l'archive et refuse avant tout changement si elle est illisible, si elle vient d'une version d'avant la 1.0.0 (voir « Sauvegarde d'avant la 1.0.0 » plus bas), si l'assistant web est en cours ou si la version qui l'a écrite n'est pas une version antérieure de cette installation (étiquette absente : `git fetch --tags`, puis relancez). Ensuite il sauvegarde l'état actuel dans `backups/` (archive nommée à l'écran), arrête les services, repasse le dépôt sur la version qui a écrit l'archive si elle diffère de la version actuelle (`git checkout v<version>`), remplace les données et `.env`, redémarre et vérifie l'installation. Le courrier et le webmail sont arrêtés pendant l'opération (les serveurs expéditeurs réessaient plus tard). Comptes, mots de passe et réglages reviennent à la date de l'archive ; le courrier reçu depuis est remplacé : il reste dans la sauvegarde de l'état actuel.
+
+- **Serveur neuf** : installez d'abord stalmail (`./install.sh`), puis restaurez.
+- **Pas de sauvegarde planifiée pendant une restauration** : suspendez une éventuelle tâche cron de `./install.sh backup` le temps de l'opération.
+- **En cas d'échec**, le message donne la commande à relancer et l'archive de l'état d'avant ; la restauration peut être relancée, même services arrêtés. Une coupure SSH n'interrompt pas la restauration : son résultat (ou la consigne de reprise) est aussi écrit dans `backups/restore.log`.
+- **Archive de l'état d'origine** : chaque essai sauvegarde l'état du moment. Après une reprise, l'« état d'avant » annoncé est celui de l'essai interrompu ; l'archive de l'état d'origine est celle de la première ligne « inachevée » de `backups/restore.log`.
+- **Après une restauration vers une version antérieure**, la commande `restore` n'existe plus sur le disque (versions avant la 1.7.1) : pour l'annuler ou restaurer une autre archive, `git checkout <référence affichée>` (aussi dans `backups/restore.log`), puis `./install.sh restore <archive>`.
+- **Revenir ensuite à la dernière version** : `./install.sh upgrade latest` (le courrier reçu entre-temps est gardé).
 
 ### Clés DKIM
 
@@ -131,7 +146,7 @@ Stalwart bannit automatiquement une adresse IP qui enchaîne les mauvais mots de
 
 - `install.sh` relève le plafond de transferts du serveur à l'installation et à chaque mise à jour : au plus 5 adresses de transfert et 10 messages sortants (réponse automatique comprise) par message reçu. Une valeur déjà plus haute n'est jamais abaissée.
 - Un transfert qui échoue (adresse erronée, boîte de destination qui refuse) n'est signalé à personne, ni à l'utilisateur ni à l'expéditeur : sans « Garder une copie », le message est perdu.
-- Pour retirer à un compte le droit de transférer, désactivez dans la console d'administration ses trois permissions `jmapSieveScriptCreate`, `jmapSieveScriptUpdate` et `sievePutScript` : une seule ne suffit pas.
+- Pour retirer à un compte le droit de transférer, dans la console d'administration (Directory → Accounts → le compte → Groups & Roles → Permissions), choisissez « Permissions are combined with inherited permissions » puis ajoutez ses trois permissions `jmapSieveScriptCreate`, `jmapSieveScriptUpdate` et `sievePutScript` à « Disabled Permissions » : une seule ne suffit pas. Un transfert déjà en place reste actif : l'utilisateur peut encore le désactiver, le renommer ou le supprimer, seul le changement d'adresse est refusé. Pour arrêter un transfert existant, désactivez-le aussi (ou demandez-le à l'utilisateur).
 
 ### Corbeille et Indésirables
 

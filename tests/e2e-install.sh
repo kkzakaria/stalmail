@@ -327,6 +327,51 @@ t "backup : volumes etc et data" bash -c 'tar xzf "$1" -O volumes.tar.gz | tar t
 t "backup : Stalwart redémarré" bash -c 'source ./install.sh; load_env; [[ $(auth_status "$STALWART_ADMIN") == 200 ]]'
 t "backup : aucun répertoire temporaire résiduel" bash -c '[[ -z $(find backups -mindepth 1 ! -name "*.tar.gz") ]]'
 
+# --- restore (même version) : état d'avant sauvegardé, données de l'archive remises ; refus sans rien modifier ---
+acct_count() { echo '[["x:Account/query",{"filter":{"name":"'"$1"'"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length'; }
+nb_archives() { find backups -maxdepth 1 -name '*.tar.gz' | wc -l; }
+add_user() {
+  local d; d=$(echo '[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
+  jq -cn --arg d "$d" --arg n "$1" --arg p "$(openssl rand -hex 16)" '[["x:Account/set",{create:{b:{"@type":"User",name:$n,domainId:$d,
+    credentials:{"0":{"@type":"Password",secret:$p}}}}},"c"]]' | api >/dev/null
+}
+# Copie de l'archive $1 dont env porte STALMAIL_VERSION='$3', écrite dans $2 (hors de backups/ : ne compte pas parmi les sauvegardes).
+archive_as() {
+  local d; d=$(mktemp -d)
+  tar xzf "$1" -C "$d" && sed -i "s/^STALMAIL_VERSION=.*/STALMAIL_VERSION='$3'/" "$d/env" && tar czf "$2" -C "$d" volumes.tar.gz env
+  rm -rf "$d"
+}
+healthy() { bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; health_check'; }
+add_user restoretest
+t "restore : restoretest créé après la sauvegarde" test "$(acct_count restoretest)" = 1
+before=$(nb_archives) head_before=$(git rev-parse HEAD)
+if ./install.sh restore "$archive" >out-restore.txt 2>&1; then rc=0; else rc=$?; cat out-restore.txt; fi
+t "restore : réussi" test "$rc" = 0
+t "restore : restoretest disparu" test "$(acct_count restoretest)" = 0
+t "restore : alice conservée" test "$(acct_count alice)" = 1
+t "restore : santé OK" healthy
+t "restore : état d'avant sauvegardé (une archive de plus)" test "$(nb_archives)" = "$((before + 1))"
+t "restore : état d'avant nommé" grep -q "état d'avant est sauvegardé dans backups/" out-restore.txt
+t "restore : même version, pas de changement de commit" test "$(git rev-parse HEAD)" = "$head_before"
+# Reprise sur une pile arrêtée (après un échec ou un docker compose down) : la sauvegarde d'avant ne relance pas Stalwart
+bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; compose down' >/dev/null 2>&1
+t "restore pile arrêtée : aucun conteneur avant" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; [[ -z $(compose ps -aq) ]]'
+if ./install.sh restore "$archive" >out-restore-down.txt 2>&1; then rc=0; else rc=$?; cat out-restore-down.txt; fi
+t "restore pile arrêtée : réussi" test "$rc" = 0
+t "restore pile arrêtée : santé OK" healthy
+add_user restoretest
+before=$(nb_archives)
+archive_as "$archive" "$TMPDIR/ancienne.tar.gz" 0.4.2
+if ./install.sh restore "$TMPDIR/ancienne.tar.gz" >out-restore-old.txt 2>&1; then rc=0; else rc=$?; fi
+t "restore 0.4.2 : refusé" test "$rc" != 0
+t "restore 0.4.2 : renvoi au README" grep -q "Sauvegarde d'avant la 1.0.0" out-restore-old.txt
+archive_as "$archive" "$TMPDIR/sans-etiquette.tar.gz" 89.0.0
+if ./install.sh restore "$TMPDIR/sans-etiquette.tar.gz" >out-restore-tag.txt 2>&1; then rc=0; else rc=$?; fi
+t "restore sans étiquette : refusé" test "$rc" != 0
+t "restore sans étiquette : git fetch --tags" grep -q "git fetch --tags" out-restore-tag.txt
+t "restore refusé : rien modifié (restoretest présent)" test "$(acct_count restoretest)" = 1
+t "restore refusé : aucune sauvegarde" test "$(nb_archives)" = "$before"
+
 # --- upgrade vers la même version (spec §8.4) ---
 cur=$(cat VERSION)
 run out-upgrade.txt ./install.sh upgrade "$cur"
@@ -336,7 +381,6 @@ t "upgrade même version : santé OK" bash -c 'source ./install.sh; STALMAIL_DIR
 # --- même version, installation qui échoue au contrôle de santé : réparation tentée (1.0.0 : voie de réparation après une
 # bascule inachevée), puis retour arrière sur la sauvegarde qu'elle vient de prendre ; une autre version est refusée avant
 # toute sauvegarde (tests/unit.sh) ---
-nb_archives() { find backups -maxdepth 1 -name '*.tar.gz' | wc -l; }
 good_pass=$(envv ADMIN_EMAIL_PASSWORD)
 before=$(nb_archives)
 bash -c 'source ./install.sh; env_set ADMIN_EMAIL_PASSWORD faux-mot-de-passe'
@@ -540,7 +584,6 @@ t "non signée : rien appliqué" test "$(envv STALMAIL_VERSION)" = 93.0.1
 t "non signée : aucune sauvegarde" test "$(nb_archives)" = "$before"
 
 # --- restauration réelle (le rollback ci-dessus n'atteint pas les données) ---
-acct_count() { echo '[["x:Account/query",{"filter":{"name":"'"$1"'"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids | length'; }
 run out-backup2.txt ./install.sh backup
 archive=$(find backups -maxdepth 1 -name '*.tar.gz' | sort | tail -n 1)
 did=$(echo '[["x:Domain/query",{"filter":{"name":"example.test"}},"q"]]' | api | jq -r '.methodResponses[0][1].ids[0]')
@@ -554,6 +597,25 @@ head -c 200 "$archive" >backups/corrompu.tar.gz
 t "restauration : archive corrompue refusée (illisible)" bash -c 'source ./install.sh; STALMAIL_DIR=$PWD; load_env; ! out=$(restore_backup backups/corrompu.tar.gz 2>&1) || exit 1; grep -q illisible <<<"$out"'
 t "restauration : volumes intacts après archive corrompue (alice)" test "$(acct_count alice)" = 1
 rm -f backups/corrompu.tar.gz
+
+# --- restore d'une archive écrite par une autre version (92.0.1, ancêtre de HEAD) : bascule de version, image reconstruite ---
+old92=$(for f in backups/*.tar.gz; do if tar xzf "$f" -O env | grep -qx "STALMAIL_VERSION='92.0.1'"; then echo "$f"; fi; done | sort | tail -n 1)
+t "restore autre version : archive de la 92.0.1 trouvée" test -n "$old92"
+t "restore autre version : image stalmail-web:92.0.1 supprimée avant" bash -c '! docker image inspect stalmail-web:92.0.1 >/dev/null 2>&1'
+archive_as "$old92" "$TMPDIR/non-ancetre.tar.gz" 91.0.1 # v91.0.1 : branche voisine, jamais installée sur cette lignée
+before=$(nb_archives)
+if ./install.sh restore "$TMPDIR/non-ancetre.tar.gz" >out-restore-anc.txt 2>&1; then rc=0; else rc=$?; fi
+t "restore non ancêtre : refusé" bash -c '[[ $1 != 0 ]] && grep -q "pas une version antérieure" out-restore-anc.txt' _ "$rc"
+t "restore non ancêtre : aucune sauvegarde" test "$(nb_archives)" = "$before"
+if ./install.sh restore "$old92" >out-restore-92.txt 2>&1; then rc=0; else rc=$?; cat out-restore-92.txt; fi
+t "restore autre version : réussi" test "$rc" = 0
+t "restore autre version : VERSION du dépôt = 92.0.1" test "$(cat VERSION)" = 92.0.1
+t "restore autre version : HEAD sur v92.0.1" test "$(git rev-parse HEAD)" = "$(git rev-parse 'v92.0.1^{commit}')"
+t "restore autre version : STALMAIL_VERSION=92.0.1" test "$(envv STALMAIL_VERSION)" = 92.0.1
+t "restore autre version : webmail en stalmail-web:92.0.1 (reconstruite)" test "$(webmail_image)" = stalmail-web:92.0.1
+t "restore autre version : alice présente" test "$(acct_count alice)" = 1
+t "restore autre version : santé OK" healthy
+t "restore autre version : retour à la dernière version annoncé" grep -q "upgrade latest" out-restore-92.txt
 
 echo "# $PASS ok, $FAIL échec(s)"
 ((FAIL == 0))

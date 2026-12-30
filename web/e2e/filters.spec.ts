@@ -269,6 +269,50 @@ test('réglages : échange bloqué ↔ sûr annulable', async ({ page }) => {
   await expect(blocked.getByText(addr, { exact: true })).toHaveCount(0);
 });
 
+test('carte des expéditeurs : relance après échange partiel, entrée déjà retirée ailleurs → succès', async ({ page }) => {
+  const addr = 'partiel@exemple.com';
+  await jmap([['x:BlockedSender/set', { create: { n: { address: addr } } }, 'c']]);
+  const sf = (await jmap([['x:SafeSender/set', { create: { n: { address: addr } } }, 'c']]))[0][1].created.n.id as string;
+  await openFilters(page);
+  const blocked = card(page, 'Expéditeurs bloqués'), safe = card(page, 'Expéditeurs sûrs');
+  await expect(safe.getByText(addr, { exact: true })).toBeVisible();
+  await expect(blocked.getByText(addr, { exact: true })).toBeVisible();
+  await jmap([['x:SafeSender/set', { destroy: [sf] }, 'd']]); // retirée ailleurs, la page ne le sait pas
+  await blocked.getByLabel('Adresse ou @domaine').fill(addr);
+  await blocked.getByRole('button', { name: 'Bloquer', exact: true }).click();
+  await expect(safe.getByText(addr, { exact: true })).toHaveCount(0);
+  await expect(blocked.getByText(addr, { exact: true })).toBeVisible();
+  await expect(page.getByText('Enregistrement impossible. Votre saisie est conservée, réessayez.')).toHaveCount(0);
+  expect(await list('x:BlockedSender')).toEqual([addr]);
+  expect(await list('x:SafeSender')).toEqual([]);
+});
+
+test('carte des expéditeurs : échange interrompu puis relance', async ({ page }) => {
+  const addr = 'interrompu@exemple.com';
+  await jmap([['x:SafeSender/set', { create: { s: { address: addr } } }, 'c']]);
+  await openFilters(page);
+  const blocked = card(page, 'Expéditeurs bloqués'), safe = card(page, 'Expéditeurs sûrs');
+  await expect(safe.getByText(addr, { exact: true })).toBeVisible();
+  let fail = true;
+  const handler = async (route: import('@playwright/test').Route) => {
+    const data = route.request().postData() ?? '';
+    if (fail && route.request().method() === 'POST' && data.includes('x:SafeSender/set') && data.includes('destroy')) return route.fulfill({ status: 500, contentType: 'text/plain', body: 'boom' });
+    return route.continue();
+  };
+  await page.route((u) => /\/jmap\/?$/.test(u.pathname), handler);
+  await blocked.getByLabel('Adresse ou @domaine').fill(addr);
+  await blocked.getByRole('button', { name: 'Bloquer', exact: true }).click();
+  await expect(page.getByText('Enregistrement impossible. Votre saisie est conservée, réessayez.')).toBeVisible();
+  await expect(blocked.getByText(addr, { exact: true })).toBeVisible();
+  await expect(safe.getByText(addr, { exact: true })).toBeVisible();
+  fail = false;
+  await blocked.getByLabel('Adresse ou @domaine').fill(addr);
+  await blocked.getByRole('button', { name: 'Bloquer', exact: true }).click();
+  await expect(safe.getByText(addr, { exact: true })).toHaveCount(0);
+  await expect.poll(() => list('x:BlockedSender')).toEqual([addr]);
+  await expect.poll(() => list('x:SafeSender')).toEqual([]);
+});
+
 test('bloquer tout le domaine : @domaine bloqué, conversation dans Indésirables', async ({ page }) => {
   const subject = `domaine-e2e-${Date.now()}`;
   sendFromDomain(env('E2E_ALICE_EMAIL'), subject, 'info@external.test');
@@ -736,6 +780,21 @@ test('rappel : boutons explicites, transfert arrêté puis rétabli par Annuler'
   expect((await vacationOf()).isEnabled).toBe(true);
 });
 
+test('rappel : Arrêter le transfert refusé (forbidden) → message du droit retiré', async ({ page }) => {
+  await jmap([['x:MailRule/set', { create: { g: globalRule(env('E2E_BOB_EMAIL')) } }, 'c']]);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  const banner = page.getByRole('status').filter({ hasText: 'Vos messages sont transférés à' });
+  await expect(banner).toBeVisible();
+  await page.route((u) => /\/jmap\/?$/.test(u.pathname), async (route) => {
+    if (route.request().method() !== 'POST' || !route.request().postData()?.includes('x:MailRule/set')) return route.continue();
+    const id = Object.keys(route.request().postDataJSON().methodCalls[0][1].update ?? {})[0];
+    await route.fulfill({ json: { methodResponses: [['x:MailRule/set', { updated: null, notUpdated: { [id]: { type: 'forbidden' } } }, route.request().postDataJSON().methodCalls[0][2]]], sessionState: 's' } });
+  });
+  await banner.getByRole('button', { name: 'Arrêter le transfert', exact: true }).click();
+  await expect(page.locator('.toast')).toContainText('Votre administrateur n’a pas autorisé le transfert pour ce compte.');
+});
+
 test('rappel : réponse automatique désactivée puis rétablie par Annuler', async ({ page }) => {
   await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
   await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
@@ -812,6 +871,16 @@ test('éditeur : étiquette supprimée décochable', async ({ page }) => {
   const r = (await jmap([['x:MailRule/get', { ids: [id] }, 'g']]))[0][1].list[0];
   expect(nonEmpty(r.actions)).toEqual(['addKeywords']);
   expect(Object.keys(r.actions.copyTo ?? {})).toEqual([]);
+});
+
+test('éditeur : règle qui copie vers la boîte de réception → nom du dossier', async ({ page }) => {
+  const word = `regle-inbox-e2e-${Date.now()}`;
+  await jmap([['x:MailRule/set', { create: { n: subjectRule('Vers réception', word, { copyTo: { [(await roleId('inbox'))!]: true } }) } }, 'c']]);
+  await openFilters(page);
+  await card(page, 'Règles').getByRole('button', { name: /^Modifier/ }).click();
+  const e = page.getByRole('dialog', { name: 'Modifier la règle' });
+  await expect(e.getByRole('checkbox', { name: 'Boîte de réception' })).toBeChecked();
+  await expect(e.getByText('Étiquette supprimée')).toHaveCount(0);
 });
 
 test('éditeur : règle modifiée ailleurs, rien n’est écrasé', async ({ page }) => {
@@ -892,4 +961,72 @@ test('éditeur : copie retirée', async ({ page }) => {
   } finally {
     await jmap([['Mailbox/set', { destroy: [labelId], onDestroyRemoveEmails: true }, 'd']]);
   }
+});
+
+// --- 1.7.1 : cartes à jour après « Annuler », confirmation conservée, note annoncée ---
+
+async function gotoFilters(page: Page) {
+  await page.getByRole('button', { name: 'Menu du compte' }).click();
+  await page.getByRole('button', { name: 'Réglages' }).click();
+  await page.getByRole('navigation', { name: 'Réglages' }).getByRole('button', { name: /Tri et alertes/ }).click();
+  await expect(page).toHaveURL(/\/settings\/filters$/);
+}
+
+test('Annuler depuis Tri et alertes ouvert : carte Transfert à jour, saisie de la réponse automatique conservée', async ({ page }) => {
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
+  await jmap([['x:MailRule/set', { create: { g: globalRule(env('E2E_BOB_EMAIL')) } }, 'c']]);
+  await expect.poll(async () => (await vacationOf()).isEnabled).toBe(true);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.getByRole('status').filter({ hasText: 'Vos messages sont transférés' }).getByRole('button', { name: 'Arrêter le transfert', exact: true }).click();
+  const toast = page.locator('.toast');
+  await expect(toast).toContainText('Transfert arrêté');
+  await gotoFilters(page);
+  await expect(fwd(page).getByRole('switch', { name: 'Transférer tous mes messages' })).toHaveAttribute('aria-checked', 'false');
+  await card(page, 'Réponse automatique').getByLabel('Objet').fill('Saisie en cours');
+  await toast.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(fwd(page).getByRole('switch', { name: 'Transférer tous mes messages' })).toHaveAttribute('aria-checked', 'true');
+  await expect(fwd(page).getByText('Modification non enregistrée')).toHaveCount(0);
+  await expect(card(page, 'Réponse automatique').getByLabel('Objet')).toHaveValue('Saisie en cours');
+});
+
+test('Annuler depuis Tri et alertes ouvert : carte Réponse automatique à jour, saisie du transfert conservée', async ({ page }) => {
+  await jmap([['VacationResponse/set', { update: { singleton: { isEnabled: true, subject: 'Absent', textBody: 'Je suis absent.' } } }, 'v']]);
+  await signIn(page, env('E2E_ALICE_EMAIL'), env('E2E_ALICE_PASSWORD'));
+  await expectInbox(page);
+  await page.getByRole('status').filter({ hasText: 'Réponse automatique active' }).getByRole('button', { name: 'Désactiver la réponse automatique', exact: true }).click();
+  const toast = page.locator('.toast');
+  await expect(toast).toContainText('Réponse automatique désactivée');
+  await gotoFilters(page);
+  const vac = card(page, 'Réponse automatique');
+  await expect(vac.getByRole('switch', { name: 'Répondre automatiquement' })).toHaveAttribute('aria-checked', 'false');
+  await fwd(page).getByLabel('À', { exact: true }).fill('saisie@example.test');
+  await toast.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(vac.getByRole('switch', { name: 'Répondre automatiquement' })).toHaveAttribute('aria-checked', 'true');
+  await expect(vac.getByText('Modification non enregistrée')).toHaveCount(0);
+  await expect(fwd(page).getByLabel('À', { exact: true })).toHaveValue('saisie@example.test');
+});
+
+test('note Modification non enregistrée annoncée', async ({ page }) => {
+  await openFilters(page);
+  await fwd(page).getByRole('switch', { name: 'Transférer tous mes messages' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Modification non enregistrée' })).toBeVisible();
+});
+
+test('transfert : confirmation conservée quand la relecture change la règle visée', async ({ page }) => {
+  const bobMail = env('E2E_BOB_EMAIL'), perfMail = env('E2E_PERF_EMAIL'), dest = 'dest-e2e@example.test';
+  const created = (await jmap([['x:MailRule/set', { create: { a: { ...globalRule(perfMail), isEnabled: false, position: 0 }, b: { ...globalRule(bobMail), position: 1 } } }, 'c']]))[0][1].created;
+  await openFilters(page);
+  const c = fwd(page);
+  await expect(c.getByLabel('À', { exact: true })).toHaveValue(bobMail);
+  await jmap([['x:MailRule/set', { update: { [created.b.id]: { isEnabled: false }, [created.a.id]: { isEnabled: true } } }, 'u']]);
+  await c.getByLabel('À', { exact: true }).fill(dest);
+  await c.getByRole('button', { name: 'Enregistrer' }).click();
+  const d = page.getByRole('alertdialog');
+  await expect(d.getByText(`Tous vos messages seront transférés à ${dest}.`)).toBeVisible();
+  await page.waitForTimeout(500); // laisser un éventuel remontage se produire
+  await expect(d).toBeVisible();
+  await d.getByRole('button', { name: 'Transférer' }).click();
+  await expect(page.getByText('Transfert enregistré')).toBeVisible();
+  await expect.poll(async () => (await rulesOf()).filter((r: { isEnabled: boolean }) => r.isEnabled).map((r: any) => Object.keys(r.actions.redirect.addresses)[0])).toEqual([dest]);
 });

@@ -5,6 +5,25 @@ Chaque version a une section « Migration », affichée par `./install.sh upgrad
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-30
+
+### Corrigé
+- Webmail : retirer un expéditeur déjà retiré ailleurs compte comme réussi.
+- Webmail : une règle qui copie vers un dossier affiche le nom du dossier ; une étiquette supprimée est signalée comme telle.
+- Webmail : « Arrêter le transfert » refusé faute de droit le dit clairement.
+- Webmail : les cartes « Réponse automatique » et « Transfert » sont à jour après « Annuler » d'un rappel.
+- Webmail : la confirmation du transfert reste affichée quand l'enregistrement relit une règle modifiée ailleurs.
+- Webmail : la note « Modification non enregistrée » est annoncée aux lecteurs d'écran.
+
+### Ajouté
+- `./install.sh restore <archive>` : sauvegarde l'état actuel, bascule sur la version de l'archive puis restaure (journal : `backups/restore.log`). Voir le README, « Restaurer une sauvegarde ».
+
+### Documentation
+- Droit de transférer : chemin des trois permissions à désactiver dans la console d'administration.
+
+### Migration
+- Rien à faire : `./install.sh upgrade latest`.
+
 ## [1.7.0] - 2026-12-24
 
 ### Modifié
