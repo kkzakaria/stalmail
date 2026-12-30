@@ -1426,9 +1426,9 @@ do_backup() {
   mkdir -p backups || die "création de backups/ impossible"
   dir=$(mktemp -d -p "$WORKDIR") || die "répertoire temporaire impossible" # dans WORKDIR : supprimé par le trap EXIT (copie de .env = secrets)
   out=$(backup_path backups "$ts") || die "nom d'archive impossible"
-  # Pile arrêtée (restore après un échec, docker compose down) : Stalwart n'est pas relancé, compose start échouerait
-  # faute de conteneur. ps en échec : relancé comme avant.
-  if ps=$(compose ps -q --status running stalwart 2>/dev/null) && [[ -z $ps ]]; then running=""; fi
+  # Aucun conteneur Stalwart (docker compose down, restore après un échec) : pas de relance, compose start échouerait.
+  # Conteneur présent dans tout autre état (restarting, paused, exited…) ou ps en échec : relancé comme avant.
+  if ps=$(compose ps -aq stalwart 2>/dev/null) && [[ -z $ps ]]; then running=""; fi
   info "Sauvegarde : arrêt de Stalwart…" >&2
   # Armé avant l'arrêt (gracieux, plusieurs secondes) : compose start sur un conteneur actif ne fait rien.
   trap '[[ -z $running ]] || compose start stalwart >/dev/null 2>&1; exit 130' INT TERM HUP

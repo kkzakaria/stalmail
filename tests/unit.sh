@@ -2002,6 +2002,16 @@ t "do_backup : pile arrêtée → archive écrite, pas de compose start ni d'att
   wait_http() { echo wait_http >>"$calls"; }
   a=$(do_backup 2>/dev/null); rc=$?
   [[ $rc == 0 && -s $a ]] && tar tzf "$a" | grep -qx env && ! grep -qE "compose start|wait_http" "$calls" || { echo "rc=$rc"; cat "$calls"; exit 1; }'
+# Conteneur présent mais pas en marche (restarting, exited) : Stalwart relancé après la sauvegarde
+t "do_backup : conteneur présent mais pas running → compose start appelé" bash -c '
+  source ./install.sh; set +e
+  d=$(mktemp -d); cd "$d"; STALMAIL_DIR=$d; ENV_FILE=$d/.env; echo "STALMAIL_VERSION=1.7.1" >"$ENV_FILE"; API_URL=http://x
+  calls=$(mktemp)
+  compose() { echo "compose $*" >>"$calls"; [[ $1 == ps && $* != *running* && $* == *-a* ]] && echo id; return 0; }
+  docker() { echo volumes; }
+  wait_http() { echo wait_http >>"$calls"; }
+  a=$(do_backup 2>/dev/null); rc=$?
+  [[ $rc == 0 && -s $a ]] && grep -q "compose start stalwart" "$calls" && grep -q wait_http "$calls" || { echo "rc=$rc"; cat "$calls"; exit 1; }'
 t "restore : échec consigné dans backups/restore.log" bash -c '
   source ./install.sh; set +e
   d=$(mktemp -d); cd "$d"; mkdir backups; STALMAIL_DIR=$d STALMAIL_SELF_COPY=$(mktemp); ENV_FILE=$d/.env; : >"$ENV_FILE"; echo 1.7.1 >VERSION
